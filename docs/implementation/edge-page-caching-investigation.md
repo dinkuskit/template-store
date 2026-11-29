@@ -100,4 +100,3 @@ In production the MISS pays origin cost; HITs skip DB/Commerce entirely.
 - Proof harness: `scripts/edge-caching-verify.mjs`, `scripts/edge-caching-benchmark.mjs`
 - Guards: `tests/unit/edge-caching-no-store.test.ts`
 - Footprint: `src/features/store-shell/StoreFooter.astro`, `src/features/commerce-catalog/installed.ts`, `src/middleware.ts`, `src/worker.ts`
-
