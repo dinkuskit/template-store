@@ -58,8 +58,10 @@ adds no steps of its own.
    then approve the connection once, as Connect describes. Payments and
    shipping services are reached through that connection, under your own
    addresses.
-4. Add a product (Name, SKU, Regular price) and reload the Shop to confirm
-   the catalog lists it, the same check as a hosted store.
+4. Add a product (Name, SKU, Regular price), publish the product page, then
+   reload the Shop to confirm the catalog lists it, the same check as a
+   hosted store. A new page starts as a draft and stays off the Shop until
+   it is published, so the publish step comes before the Shop check.
 
 If Commerce is not installed, or Connect has not finished, the storefront
 fails closed — an empty shop and unavailable checkout — rather than falling

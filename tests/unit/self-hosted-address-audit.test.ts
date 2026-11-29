@@ -107,4 +107,17 @@ describe("self-hosted store address audit", () => {
     expect(request.url).not.toMatch(HOSTED_HOST);
     expect([...request.headers]).toEqual([]);
   });
+
+  it("tells owners to publish the product page before checking the Shop", () => {
+    // A new product page starts as a draft and stays off the public Shop
+    // until its owner publishes it (see the catalog browser test), so the
+    // owner guides name that action before the Shop check.
+    const guide = readFileSync(resolve("docs/self-hosting.md"), "utf8");
+    const step = guide.slice(guide.indexOf("4. Add a product"), guide.indexOf("4. Add a product") + 600);
+    const lowered = step.toLowerCase();
+    expect(lowered).toContain("publish the product page");
+    expect(lowered.indexOf("publish the product page")).toBeLessThan(lowered.indexOf("reload the shop"));
+    expect(readFileSync(resolve("docs/v1-setup.md"), "utf8")).toMatch(/publish the product page/i);
+    expect(readFileSync(resolve("README.md"), "utf8")).toMatch(/publish the product page/i);
+  });
 });
