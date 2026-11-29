@@ -75,7 +75,9 @@ if (Astro.request.method === "POST") {
       error = { field: null, message: blocked.message ?? "Check your discount codes, then continue." };
     } else {
       // Each code is checked again and holds a use for this cart; a code refused now stops here, so the shopper sees why.
-      const checked = typed ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true) : null;
+      // Resuming an already-open payment skips that recheck: Commerce already priced the payment, and Coupons
+      // being unavailable must not block returning to it (template-store#286).
+      const checked = typed && !page.openPayment ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true) : null;
       if (checked) coupons = checked.box;
       const started = checked && !checked.ok
         ? null
@@ -94,8 +96,8 @@ if (Astro.request.method === "POST") {
     }
   }
   // Pay stopped before Coupons was asked (a contact field, or checkout closed): keep the codes and redraw what they
-  // take off, holding nothing, so the next Pay still carries them.
-  if (typed && !typed.applying && typed.codes.length && !coupons.results.length && !coupons.message) {
+  // take off, holding nothing, so the next Pay still carries them. An open payment resumes without a recheck.
+  if (typed && !typed.applying && typed.codes.length && !page.openPayment && !coupons.results.length && !coupons.message) {
     const email = read?.values.email ?? "";
     coupons = (await checkCoupons(cartContext, page, typed.codes, /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) ? email : undefined, false)).box;
   }

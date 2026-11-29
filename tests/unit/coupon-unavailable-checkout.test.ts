@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 let askResult: unknown = null;
+const askCalls: string[] = [];
 vi.mock("../../src/features/coupons/index.js", async (original) => ({
   ...(await original<typeof import("../../src/features/coupons/index.js")>()),
-  askCoupons: vi.fn(async () => askResult),
+  askCoupons: vi.fn(async () => { askCalls.push("ask"); return askResult; }),
   releaseCoupons: vi.fn(async () => {}),
 }));
 vi.mock("../../src/features/coupons/lines.js", () => ({ couponLines: vi.fn(async () => [{ item: "mug", product: "mug", price: "1800", quantity: 1, sale: false, categories: [] }]) }));
@@ -27,8 +28,9 @@ const priced = { from: "dinkus-coupons", ref: "h_1.c_2", codes: ["FIELD25"], lin
 
 /**
  * The checkout page's Pay sequence, as src/pages/checkout/index.astro runs it: parse the posted coupon
- * fields, ask for the box that stops Pay when codes were submitted while Coupons is unavailable, and only
- * start checkout when nothing blocks it. startCheckout stands in for startServerCheckout and counts attempts.
+ * fields, ask for the box that stops Pay when codes were submitted while Coupons is unavailable, skip the
+ * coupon recheck entirely when resuming an already-open payment, and only start checkout when nothing
+ * blocks it. The starts list stands in for startServerCheckout and counts attempts.
  */
 async function paySequence(
   typed: ReturnType<typeof readCouponForm>,
@@ -39,18 +41,21 @@ async function paySequence(
   const starts: unknown[] = [];
   const blocked = blockCouponPay(typed, boxOn, openPayment);
   if (blocked) return { status: 422, blocked, starts, checked: null };
-  const checked = await checkCoupons(ctx, page, typed.codes, email, true);
-  const started = !checked.ok ? null : (starts.push(checked.answer ? [checked.answer] : []), true);
+  const checked = !openPayment ? await checkCoupons(ctx, page, typed.codes, email, true) : null;
+  const started = checked && !checked.ok ? null : (starts.push(checked?.answer ? [checked.answer] : []), true);
   return { status: started ? 303 : 422, blocked: null, starts, checked };
 }
 
 describe("Pay with discount codes while Coupons is unavailable (#286)", () => {
+  beforeEach(() => { askCalls.length = 0; });
+
   it("stops Pay, keeps the code unchecked, and starts no payment", async () => {
     askResult = null;
     const typed = readCouponForm(form([["coupon", "FIELD25"], ["email", "shopper@example.test"]]));
     const outcome = await paySequence(typed, false, null);
     expect(outcome.status).toBe(422);
     expect(outcome.starts).toEqual([]);
+    expect(askCalls).toEqual([]);
     expect(outcome.blocked?.codes).toEqual(["FIELD25"]);
     expect(outcome.blocked?.results).toEqual([]);
     expect(outcome.blocked?.discountMinor).toBeNull();
@@ -101,13 +106,27 @@ describe("Pay with discount codes while Coupons is unavailable (#286)", () => {
     expect(outcome.status).toBe(303);
   });
 
-  it("an already-open payment goes ahead even with codes submitted", async () => {
+  it("resuming an already-open payment skips coupon revalidation and reaches checkout, even with FIELD25 on a stale form while Coupons is unavailable", async () => {
     askResult = null;
-    const typed = readCouponForm(form([["coupon", "FIELD25"]]));
+    const typed = readCouponForm(form([["coupon", "FIELD25"], ["email", "shopper@example.test"]]));
     const outcome = await paySequence(typed, false, "https://checkout.example/pay/c1");
     expect(outcome.blocked).toBeNull();
-    // The ordinary coupon check still runs for the open payment; only the unavailable block is skipped.
-    expect(outcome.checked).not.toBeNull();
+    // No coupon refusal: Coupons is never asked, so its unavailability cannot block the resume.
+    expect(outcome.checked).toBeNull();
+    expect(askCalls).toEqual([]);
+    // The ordinary checkout/resume path runs exactly once, with no fresh coupon answer.
+    expect(outcome.starts).toEqual([[]]);
+    expect(outcome.status).toBe(303);
+  });
+
+  it("without an open payment, the same stale FIELD25 form while Coupons is unavailable still blocks before checkout starts", async () => {
+    askResult = null;
+    const typed = readCouponForm(form([["coupon", "FIELD25"], ["email", "shopper@example.test"]]));
+    const outcome = await paySequence(typed, false, null);
+    expect(outcome.status).toBe(422);
+    expect(outcome.starts).toEqual([]);
+    expect(askCalls).toEqual([]);
+    expect(outcome.blocked?.codes).toEqual(["FIELD25"]);
   });
 
   it("without submitted codes there is nothing to block", () => {
@@ -122,5 +141,15 @@ describe("Pay with discount codes while Coupons is unavailable (#286)", () => {
     expect(pageAstro.indexOf("blockCouponPay(")).toBeGreaterThan(-1);
     expect(pageAstro.indexOf("startServerCheckout(")).toBeGreaterThan(pageAstro.indexOf("blockCouponPay("));
     expect(pageAstro).toContain("if (!typed?.applying) Astro.response.status = 422;");
+  });
+
+  it("the checkout page skips the Pay recheck when an open payment is being resumed", () => {
+    const pageAstro = readFileSync("src/pages/checkout/index.astro", "utf8");
+    // The holding recheck on the Pay path is gated on there being no open payment to resume.
+    expect(pageAstro).toContain("const checked = typed && !page.openPayment ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true) : null;");
+    // The redraw after a stopped Pay likewise never rechecks codes for an open payment.
+    expect(pageAstro).toContain("typed.codes.length && !page.openPayment && !coupons.results.length");
+    // A skipped recheck falls through to the ordinary checkout/resume start with no coupon answer.
+    expect(pageAstro.indexOf("startServerCheckout(")).toBeGreaterThan(pageAstro.indexOf("const checked = typed && !page.openPayment"));
   });
 });
