@@ -69,9 +69,9 @@ Cart-count cookie (`dk_cart_count`) is readable; cart key (`dk_cart`) is HttpOnl
 
 Add to regression suite: `tests/unit/edge-caching-no-store.test.ts`. It fails if a private page drops the header, if a handler lacks `prerender=false`, or if any private page calls `Astro.cache.set`.
 
-## 5. Reproducible measurement (local, no deploys)
+## 5. Illustrative cost model (NOT measured performance)
 
-`scripts/edge-caching-benchmark.mjs` simulates the real handler cost (observed read counts: home 3 EmDash + 1 Commerce; product 4+1; category 3+1) with exact HIT simulation through `AstroCache` + default provider headers. Deterministic, zero live traffic.
+`scripts/edge-caching-benchmark.mjs` is an illustrative cost model, not measured performance and not local-replay timings. It runs no storefront handler, database read, cache lookup, or elapsed-time measurement; latency and read counts are assumed constants and every iteration after the first is declared a cache hit. The savings it prints are a consequence of those assumptions, so they would be unchanged even if real caching were broken. Deterministic, zero live traffic. Real cache-header behavior is covered separately by unit tests that exercise the provider's header function (`tests/unit/edge-caching-cache-headers.test.ts`). Live/real storefront cache measurement (elapsed time, origin reads, hit rate on a deployed provider) remains explicitly outstanding and is not satisfied by this model.
 
 ```sh
 # with Node 24.22.0 on PATH
@@ -79,13 +79,13 @@ node scripts/edge-caching-benchmark.mjs
 node scripts/edge-caching-verify.mjs
 ```
 
-Illustrative output (200 iterations):
+Illustrative model output (200 iterations, assumed not measured):
 
 ```text
-home: OFF originReads=800 avgLatency=42.0ms -> ON originReads=4 avgLatency=2.3ms (-95% reads, -95% latency)
+home (assumed, not measured): OFF originReads=800 avgLatency=42ms -> ON originReads=4 avgLatency=2.2ms (assumed saving -99.5% reads, -94.8% latency)
 ```
 
-In production the MISS pays origin cost; HITs skip DB/Commerce entirely.
+In production the MISS would pay origin cost and HITs would skip DB/Commerce; this model only illustrates that arithmetic. It does not measure it.
 
 ## Prerequisites for the follow-up GrillTrack slice
 
@@ -97,6 +97,6 @@ In production the MISS pays origin cost; HITs skip DB/Commerce entirely.
 
 ## Links
 
-- Proof harness: `scripts/edge-caching-verify.mjs`, `scripts/edge-caching-benchmark.mjs`
-- Guards: `tests/unit/edge-caching-no-store.test.ts`
+- Proof harness: `scripts/edge-caching-verify.mjs`; illustrative cost model (not measured performance): `scripts/edge-caching-benchmark.mjs`
+- Guards: `tests/unit/edge-caching-no-store.test.ts`; real provider header tests: `tests/unit/edge-caching-cache-headers.test.ts`
 - Footprint: `src/features/store-shell/StoreFooter.astro`, `src/features/commerce-catalog/installed.ts`, `src/middleware.ts`, `src/worker.ts`

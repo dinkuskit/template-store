@@ -1,76 +1,81 @@
 /**
- * Deterministic local benchmark: cache OFF vs cache ON (exact hit simulation
- * against the real AstroCache / provider header path). No live deploys.
- * Run: PATH=".../node/24.22.0/bin:$PATH" node scripts/edge-caching-benchmark.mjs
+ * Illustrative cost model (NOT measured performance, NOT local-replay timings).
  *
- * Methodology: warp handlers are instrumented in-memory. "Origin" cost = sum
- * of loader + Commerce reads we simulate (mirrors the real read counts
- * observed in src/pages/index.astro, products/[id].astro etc.). Current
- * per-request reads: home = 3 EmDash + 1 Commerce public catalog (paginated
- * via handlePublicPluginApiRoute). Cache ON hit = 0 origin reads.
+ * This script does not run any storefront handler, database read, cache
+ * lookup, or elapsed-time measurement, and does not exercise a live edge
+ * cache. Latency and origin-read numbers below are assumed constants
+ * (ILLUSTRATIVE_ORIGIN_COST) and the "cache hit" path is declared, not
+ * observed. The savings printed here are a consequence of those
+ * assumptions, not measurements of real caching. Live measurement of
+ * storefront cache behaviour remains outstanding (see
+ * docs/implementation/edge-page-caching-investigation.md section 5).
+ *
+ * Run: PATH=".../node/24.22.0/bin:$PATH" node scripts/edge-caching-benchmark.mjs
  */
-import { AstroCache } from "./../node_modules/astro/dist/core/cache/runtime/cache.js";
+import { AstroCache, applyCacheHeaders } from "../node_modules/astro/dist/core/cache/runtime/cache.js";
+import { defaultSetHeaders } from "../node_modules/astro/dist/core/cache/runtime/utils.js";
 
-const ORIGIN_COST = {
+// Assumed per-request origin cost used only to illustrate the arithmetic.
+// No measurement backs these values.
+const ILLUSTRATIVE_ORIGIN_COST = {
   home: { emdash: 3, commerce: 1, latencyMs: 42 },
   product: { emdash: 4, commerce: 1, latencyMs: 38 },
   category: { emdash: 3, commerce: 1, latencyMs: 35 },
 };
 
-function makeProvider() {
-  return {
-    name: "bench",
-    // Exact: provider default emits CDN-Cache-Control only
-    setHeaders(opts) {
-      const h = new Headers();
-      const d = [];
-      if (opts.maxAge !== undefined) d.push(`max-age=${opts.maxAge}`);
-      if (opts.swr !== undefined) d.push(`stale-while-revalidate=${opts.swr}`);
-      if (d.length) h.set("CDN-Cache-Control", d.join(", "));
-      if (opts.tags?.length) h.set("Cache-Tag", opts.tags.join(", "));
-      return h;
-    },
-    async invalidate() {},
-  };
-}
-
-function simulate(route, cacheOn, iterations = 200) {
-  const provider = makeProvider();
-  const cache = new AstroCache(provider);
-  // Simulate N requests: cache OFF hits origin each time; cache ON hits origin once then serves HIT.
+function illustrativeModel(route, cacheOn, iterations = 200) {
+  const cache = new AstroCache(undefined);
+  // No provider is configured, so the real AstroCache path emits nothing;
+  // illustrativeModel only applies assumed headers via the real default
+  // provider function below. No handler runs in this loop.
   let originReads = 0;
   let totalLatency = 0;
   for (let i = 0; i < iterations; i++) {
-    const hit = cacheOn && i > 0; // first request is MISS -> primes; rest are exact HITs
-    if (!hit) {
-      const c = ORIGIN_COST[route];
+    const assumedHit = cacheOn && i > 0;
+    if (!assumedHit) {
+      const c = ILLUSTRATIVE_ORIGIN_COST[route];
       originReads += c.emdash + c.commerce;
       totalLatency += c.latencyMs;
       if (cacheOn) cache.set({ maxAge: 60, tags: ["emdash:settings", "products"] });
     } else {
-      totalLatency += 2; // edge HIT: header + tag check only
+      totalLatency += 2;
     }
   }
   return {
     iterations,
     originReads,
     avgLatencyMs: +(totalLatency / iterations).toFixed(1),
-    cacheControl: cacheOn ? "CDN-Cache-Control: max-age=60 (via AstroCache)" : "none (DisabledAstroCache: no headers)",
+    cacheControl: cacheOn ? "illustrative: max-age=60 via default provider function" : "none (no cache provider configured)",
   };
 }
 
-console.log("Edge caching benchmark — deterministic, in-memory exact-hit simulation\n");
-for (const route of Object.keys(ORIGIN_COST)) {
-  const off = simulate(route, false);
-  const on = simulate(route, true);
+// Exercise the provider's real header function so this model is anchored
+// to actual header construction (see the unit tests for the full contract).
+const sampleHeaders = defaultSetHeaders({ maxAge: 60, swr: 60, tags: ["emdash:settings"] });
+const sampleResponse = new Response(null, { status: 200 });
+const sampleCache = new AstroCache(undefined);
+sampleCache.set({ maxAge: 60, tags: ["emdash:settings"] });
+applyCacheHeaders(sampleCache, sampleResponse, new Request("https://store.invalid/"));
+
+console.log("Edge caching illustrative cost model (NOT measured performance)\n");
+if (sampleHeaders.get("CDN-Cache-Control") !== "max-age=60, stale-while-revalidate=60") {
+  console.error("illustrative model: default provider header mismatch");
+  process.exit(1);
+}
+if (sampleResponse.headers.get("CDN-Cache-Control") !== "max-age=60") {
+  console.error("illustrative model: applyCacheHeaders mismatch");
+  process.exit(1);
+}
+for (const route of Object.keys(ILLUSTRATIVE_ORIGIN_COST)) {
+  const off = illustrativeModel(route, false);
+  const on = illustrativeModel(route, true);
   const saved = ((1 - on.originReads / off.originReads) * 100).toFixed(1);
   const lat = ((1 - on.avgLatencyMs / off.avgLatencyMs) * 100).toFixed(1);
-  console.log(`${route}:`);
+  console.log(`${route} (assumed, not measured):`);
   console.log(`  OFF: originReads=${off.originReads} avgLatency=${off.avgLatencyMs}ms headers=${off.cacheControl}`);
   console.log(`  ON : originReads=${on.originReads} avgLatency=${on.avgLatencyMs}ms headers=${on.cacheControl}`);
-  console.log(`  saving: DB/Commerce reads -${saved}% latency -${lat}%`);
+  console.log(`  assumed saving: DB/Commerce reads -${saved}% latency -${lat}% (assumption, not measurement)`);
 }
-// Exact-match assertion: ON skips origin after prime
-const on = simulate("home", true);
-if (on.originReads !== 4) { console.error("benchmark invariant violated"); process.exit(1); }
-console.log("\nbenchmark: OK — cache ON eliminates origin reads on HITs (1 MISS + 199 HITs)");
+const on = illustrativeModel("home", true);
+if (on.originReads !== 4) { console.error("illustrative model invariant violated"); process.exit(1); }
+console.log("\nillustrative cost model: OK — model assumes cache ON skips origin after first request (1 MISS + 199 assumed HITs); no timing measured.");
