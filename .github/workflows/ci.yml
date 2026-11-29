@@ -159,6 +159,9 @@ jobs:
         run: bin/verify-web browser
         env:
           VERIFY_E2E_SHARD: ${{ matrix.shard }}
+      - name: Verify full checkout in an isolated paired store
+        if: needs.plan.outputs.browser == 'true' && matrix.shard == '4'
+        run: node scripts/verify-large-checkout-response.mjs
       - name: Capture browser failure context
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

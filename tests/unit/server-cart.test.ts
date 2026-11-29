@@ -150,6 +150,17 @@ describe("server cart", () => {
     expect(commerce.calls.map((call) => call.route)).toEqual(["prepare", "cart"]);
   });
 
+  it("keeps the smaller UTF-8 response limit when preparing a cart key", async () => {
+    const commerce = fakeCommerce();
+    const dispatch = commerce.dispatch;
+    commerce.dispatch = async (...args) => ({ ...await dispatch(...args), fixturePadding: "山".repeat(22_000) });
+    const ctx = context(commerce);
+    expect(await addToServerCart(ctx, { catalogItemId: "item_hat", quantity: 1 }))
+      .toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(commerce.calls.map(call => call.route)).toEqual(["prepare"]);
+    expect(ctx.jar.set).toHaveLength(0);
+  });
+
   it("adds to, changes and removes from the same cart, quoting what it read", async () => {
     const commerce = fakeCommerce();
     const jar = fakeCookies();
