@@ -30,6 +30,12 @@ Coupons counts a use when the store's courier brings Commerce's `order.paid` new
 
 The store refuses Coupons' answer unless it comes `from: "dinkus-coupons"`, names every line in the order sent with the price and quantity sent, and every amount is whole cents. A refused or missing answer shows "Discount codes can't be checked right now" and keeps checkout waiting.
 
+## A line's categories
+
+Each line's categories are its product page's published collections. EmDash pages a product's category references (50 links by default, at most 100 when asked), and a page is cut from the links before unpublished collections drop out, so a page can come back empty and a published collection can sit past the first page behind drafts. The store therefore walks every page by cursor with `getEmDashReferences` at 100 links a page, keeps only valid published slugs, drops repeats and sorts what is left. The walk is bounded: a cursor that repeats, or one still going after 20 pages (2,000 links), is not trusted, so no lines are made and the box says codes can't be checked — the store never sends a partial set that could wrongly refuse a collection code.
+
+Coupons takes at most 50 category slugs on a line and refuses the whole `checkout/answer` ask — codes for all products included — when a line carries more, and its ask has no scope or hint field to narrow a line by. So a product in more than 50 published collections sends the first 50 of its sorted slugs, the line is flagged `truncatedCategories` inside the store (the flag itself is never sent to Coupons), and the server logs the affected items. Codes for all products still apply to such a line; a collection code naming a collection left off the line does not match it until the product sits in fewer collections or Coupons takes more slugs. A product in 50 or fewer published collections always sends them all, however many drafts or pages they were spread over.
+
 ## Running it locally
 
 ```sh

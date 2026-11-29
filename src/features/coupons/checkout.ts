@@ -1,7 +1,7 @@
 import { visitorIp } from "../playground-checkout/index.js";
 import { cartKeyId, readCartKey, trustedStoreOrigin, type ServerCartContext } from "../guest-cart/server-cart.js";
 import type { ServerCartPage } from "../guest-cart/server-view.js";
-import { askCoupons, couponsInstalled, releaseCoupons, type AddonAnswer, type CouponResult } from "./index.js";
+import { askCoupons, COUPON_LINE_CATEGORIES_MAX, couponsInstalled, releaseCoupons, type AddonAnswer, type CouponResult } from "./index.js";
 import { couponLines } from "./lines.js";
 
 /** What the coupon box shows: whether it takes codes, each code's result, and what the codes take off. */
@@ -44,6 +44,12 @@ export async function checkCoupons(
     return { box: { ...COUPONS_OFF, on: true }, answer: null, ok: true };
   }
   const lines = await couponLines(page, { runtime: ctx.locals.emdash as never, request: ctx.request });
+  const truncated = lines?.filter((line) => line.truncatedCategories).map((line) => line.item) ?? [];
+  if (truncated.length) {
+    console.warn("[coupons] a product's published collections pass what a Coupons line can carry; the rest were left off its line", {
+      items: truncated, limit: COUPON_LINE_CATEGORIES_MAX, truncatedCategories: true,
+    });
+  }
   const asked = lines ? await askCoupons(origin, {
     cart,
     ...(visitorIp(ctx.request) ? { connection: visitorIp(ctx.request)! } : {}),

@@ -1,10 +1,53 @@
-import { getEmDashCollection, getEmDashEntry } from "emdash";
+import { getEmDashCollection, getEmDashReferences } from "emdash";
 
 import { readCommerceCatalog } from "../commerce-catalog/index.js";
 import type { ServerCartPage } from "../guest-cart/server-view.js";
-import type { CouponLine } from "./index.js";
+import { COUPON_LINE_CATEGORIES_MAX, type CouponLine } from "./index.js";
 
 type CatalogContext = Parameters<typeof readCommerceCatalog>[0];
+
+const CATEGORY_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+/** EmDash's largest reference page; links are paged before drafts drop out, so a page can come back empty. */
+const REFERENCE_PAGE_LIMIT = 100;
+/** A product page's category walk stops here (2,000 links) rather than following a runaway cursor forever. */
+const MAX_REFERENCE_PAGES = 20;
+
+type CategorySet = Readonly<{ categories: readonly string[]; truncatedCategories: boolean }>;
+
+/**
+ * A product page's published collection slugs for Coupons: every reference page walked by cursor, drafts and
+ * invalid slugs left out, repeats dropped and the rest sorted, then capped at the most a Coupons line takes
+ * (COUPON_LINE_CATEGORIES_MAX) with the overflow flagged instead of hidden. Null when the walk cannot be
+ * trusted (a failed page, a repeated cursor, or still paging at the bound): never a partial set, which could
+ * wrongly refuse a collection code, and never more slugs than Coupons takes, which would fail the whole ask.
+ */
+async function publishedCategories(entryId: string): Promise<CategorySet | null> {
+  const found = new Set<string>();
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_REFERENCE_PAGES; page++) {
+    const result = await getEmDashReferences<Record<string, unknown>>("products", entryId, "categories", {
+      limit: REFERENCE_PAGE_LIMIT,
+      ...(cursor ? { cursor } : {}),
+    }).catch(() => null);
+    if (!result || result.error) return null;
+    for (const category of result.entries) {
+      // A public read resolves published references only; this keeps a draft out even if one is ever resolved here.
+      const status = category.data?.status;
+      if (typeof status === "string" && status !== "published") continue;
+      if (CATEGORY_SLUG.test(category.id)) found.add(category.id);
+    }
+    const next = result.nextCursor;
+    if (next === undefined) {
+      const sorted = [...found].sort((a, b) => a.localeCompare(b));
+      return { categories: sorted.slice(0, COUPON_LINE_CATEGORIES_MAX), truncatedCategories: sorted.length > COUPON_LINE_CATEGORIES_MAX };
+    }
+    if (!next || cursors.has(next)) return null;
+    cursors.add(next);
+    cursor = next;
+  }
+  return null;
+}
 
 /**
  * The cart's lines as Coupons takes them, in Commerce's line order (cart lines sorted by catalog item id), with each
@@ -20,24 +63,30 @@ export async function couponLines(page: ServerCartPage, context: CatalogContext)
   const productOf = (item: string) => catalog.find((product) => product.id === item || product.variants?.some((member) => member.id === item));
   const pages = await getEmDashCollection<"products", Record<string, unknown>>("products", { status: "published" }).catch(() => null);
   if (!pages) return null;
-  const categoriesOf = new Map<string, string[]>();
+  const categoriesOf = new Map<string, CategorySet>();
   const lines: CouponLine[] = [];
   for (const { catalogItemId: item, quantity } of [...cart].sort((a, b) => a.catalogItemId.localeCompare(b.catalogItemId))) {
     const snapshot = snapshots.get(item);
     const price = snapshot?.found ? snapshot.price.unitMinor : null;
     if (!snapshot?.found || !price || !/^\d{1,10}$/u.test(price)) return null;
     const product = productOf(item);
-    let categories: string[] = [];
+    let categories: readonly string[] = [];
+    let truncatedCategories = false;
     if (product?.page) {
       if (!categoriesOf.has(product.page)) {
         const entry = pages.entries.find((candidate) => candidate.data.id === product.page);
-        const full = entry ? await getEmDashEntry("products", entry.id, { references: { categories: true } }).catch(() => undefined) : null;
-        if (full === undefined) return null;
-        categoriesOf.set(product.page, full?.entry?.references?.categories?.entries.map((category) => category.id) ?? []);
+        const set = entry ? await publishedCategories(entry.id) : { categories: [], truncatedCategories: false };
+        if (!set) return null;
+        categoriesOf.set(product.page, set);
       }
-      categories = categoriesOf.get(product.page)!;
+      const set = categoriesOf.get(product.page)!;
+      categories = set.categories;
+      truncatedCategories = set.truncatedCategories;
     }
-    lines.push({ item, product: product?.id ?? item, price, quantity, sale: snapshot.price.onSale === true, categories });
+    lines.push({
+      item, product: product?.id ?? item, price, quantity, sale: snapshot.price.onSale === true, categories,
+      ...(truncatedCategories ? { truncatedCategories: true as const } : {}),
+    });
   }
   return lines;
 }
