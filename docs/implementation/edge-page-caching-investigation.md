@@ -15,13 +15,13 @@ Do not enable production storefront edge caching by default in `astro.config.mjs
 
 **What happens if a provider is added.** `AstroCache` merges `maxAge/swr/tags/lastModified/etag` and `applyCacheHeaders` calls `provider.setHeaders` or the default. The default emits **`CDN-Cache-Control: max-age=…, stale-while-revalidate=…`** and **`Cache-Tag: …`** — it never emits `Cache-Control:`. Cloudflare's Worker cache is enabled by the adapter only when `config.cache.provider.name === "cloudflare"` (`wrangler.js: cache: { enabled: true }`). There is no first-party `@astrojs/cloudflare/cache` provider entrypoint shipped in this install; enabling requires supplying a custom `cache.provider.entrypoint`.
 
-**Gap.** No route is marked cacheable via `routeRules` or `prerender`. Every `.astro` storefront page is SSR (`output: "server"`) with no `prerender = false` except mutating handlers. The only active `Astro.cache.set` calls are footer chrome (settings/menus/widget areas). Product, category, home, CMS `[slug]`, `/search` never call `set()` — so even with a provider on, those routes emit no cache headers.
+**Gap.** No route is marked cacheable via `routeRules` or `prerender`. Every `.astro` storefront page is SSR (`output: "server"`) with no `prerender = false` except mutating handlers. Two separate hint sources must be distinguished. (a) Component-contributed tag hints: every storefront page mounts `StoreFooter` (`src/features/store-shell/StoreFooter.astro`), which calls `Astro.cache.set` for settings, both footer menus, and the footer widget area when the provider is enabled. With a provider on, those merged tag-only hints produce a `Cache-Tag` header on public pages even when the page file itself contains no `Astro.cache.set` call — absence of a call in the page file does not establish an inactive response cache. (b) Missing page-level policy: home, product, category, and CMS `[slug]` page files never call `set()` with catalog/entry tags and never supply explicit freshness (`maxAge`/`swr`), so a provider-on response for those routes carries only footer `Cache-Tag` and no `CDN-Cache-Control` freshness (the default provider omits `CDN-Cache-Control` for tag-only hints; see `tests/unit/edge-caching-cache-headers.test.ts`).
 
 **Proof.** `PATH="…/node/24.22.0/bin:$PATH" node scripts/edge-caching-verify.mjs`
 
 ## 2. CMS publish/unpublish cache invalidation
 
-**Read side.** EmDash live-collection loader (`loader-*.mjs`, `query-*.mjs`) returns a `cacheHint` per entry: `{ tags: [entryId] }` for single entries and `{ tags: [collectionType] }` for collections. Chrome helpers return stable tags `emdash:settings`, `emdash:menu:<name>`, `emdash:taxonomy:<name>`, `emdash:widget-area:<name>` (`chrome-tags.mjs`). Storefront code only consumes chrome hints in StoreFooter; product/category/home read via `getEmDashEntry`/`getEmDashCollection` without `Astro.cache.set`, so those hints are dropped today.
+**Read side.** EmDash live-collection loader (`loader-*.mjs`, `query-*.mjs`) returns a `cacheHint` per entry: `{ tags: [entryId] }` for single entries and `{ tags: [collectionType] }` for collections. Chrome helpers return stable tags `emdash:settings`, `emdash:menu:<name>`, `emdash:taxonomy:<name>`, `emdash:widget-area:<name>` (`chrome-tags.mjs`). Storefront code only consumes chrome hints in StoreFooter; product/category/home read via `getEmDashEntry`/`getEmDashCollection` without `Astro.cache.set`, so those entry/collection hints are dropped today (footer chrome hints above are consumed separately).
 
 **Write side.** Admin content/media writes call `invalidateRouteCache(cache, tags)` (`route-cache-*.mjs`) which does `await cache.invalidate({ tags })` when `cache.enabled`. It never throws — a failed purge leaves pages cached until `maxAge`. System cleanup also purges removed media keys via `mediaCacheTag`. Object-cache invalidation (`invalidateObjectCache`, `invalidateCollectionCache`, etc.) is per-isolate in-memory; it does not purge the edge.
 
@@ -50,7 +50,7 @@ Cart-count cookie (`dk_cart_count`) is readable; cart key (`dk_cart`) is HttpOnl
 **Required invalidation contract (before enabling).**
 - **Option A (preferred): tag purge on every Commerce write.** Commerce write routes (price, stockStatus, variants, `page`, onSale) emit a purge for tags `product:<itemId>`, `collection:catalog`, plus per-variant `variant:<memberId>`. Storefront pages call `Astro.cache.set({ maxAge, swr, tags: [...] })` with those tags. Short `maxAge` (e.g. 30–60s) + `swr` as safety net.
 - **Option B:** versioned cache key. Commerce returns a monotonic `catalogVersion` (or `updatedAt` per item); pages include it in `etag`/`lastModified` and the edge revalidates via 304.
-- **Minimum viable:** short `maxAge` (30s) + `swr: 60` + tag purge on publish. No indefinite caching. Also `Vary: Cookie` is **not** used — cached HTML carries no per-shopper state; cart count renders client-side from cookie.
+- **Minimum viable:** short `maxAge` (30s) + `swr: 60` + tag purge on publish. No indefinite caching. Cookie handling is **not** waived: the shared footer reads the theme and preset cookies and renders `aria-pressed` from them, so shared cached HTML would serve another visitor's selected controls (visible before hydration or without JavaScript). Removing that server-rendered per-shopper output, varying the cached response safely by cookie, or reconciling it client-side is a mandatory prerequisite before enabling shared edge HTML caching (see Prerequisites).
 
 **No webhook today.** The pinned Commerce emits no `cache.purge` or `publish` event the template subscribes to. The template will need a contract from Commerce (hook or webhook) defined before the GrillTrack slice.
 
@@ -93,7 +93,8 @@ In production the MISS would pay origin cost and HITs would skip DB/Commerce; th
 2. **Storefront wires `Astro.cache.set`** on home/product/category/CMS pages with those tags + `maxAge:30-60`, `swr:60`.
 3. **Provider selected** (`@astrojs/cloudflare/cache` or custom `cache.provider.entrypoint`) and `output` stays `server`.
 4. **Private-route suite green** (this brief ships it).
-5. **Owner approval** to flip `astro.config.mjs` — default stays off until then.
+5. **Cookie-dependent footer output resolved.** Remove the server-rendered theme/preset `aria-pressed` values from the shared footer, vary the cached response safely by cookie, or reconcile them client-side, so a shared cached HTML response never carries another visitor's selections. Mandatory prerequisite before enabling shared edge HTML caching (not optional).
+6. **Owner approval** to flip `astro.config.mjs` — default stays off until then.
 
 ## Links
 

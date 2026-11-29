@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { GET } from "../../src/pages/api/guest-cart/snapshot.js";
@@ -160,5 +162,50 @@ describe("bypass rules: public cacheable pages vs cart, checkout, and authentica
     expect(evaluatePublicBoundary("GET", "/search", "?q=hoodie").allowed).toBe(true);
     expect(evaluatePublicBoundary("GET", "/search", "?status=draft").status).toBe(403);
     expect(evaluatePublicBoundary("GET", "/search", "?collections=orders").status).toBe(403);
+  });
+});
+
+describe("component-contributed footer hints vs page-level freshness policy", () => {
+  const root = resolve(import.meta.dirname, "..", "..");
+  const read = (path: string): string => readFileSync(resolve(root, path), "utf8");
+
+  it("StoreFooter contributes four gated tag-only hints (settings, both menus, widget area)", () => {
+    const footer = read("src/features/store-shell/StoreFooter.astro");
+    expect(footer.match(/Astro\.cache\.set\(/g)?.length).toBe(4);
+    expect(footer).toContain("settingsResult.cacheHint");
+    expect(footer).toContain("shopMenuResult.cacheHint");
+    expect(footer).toContain("policiesMenuResult.cacheHint");
+    expect(footer).toContain("footerAreaResult.cacheHint");
+    expect(footer).toMatch(/Astro\.cache\?\.\s*enabled/);
+  });
+
+  it("footer tag-only hints emit Cache-Tag without CDN-Cache-Control freshness", () => {
+    const headers = defaultSetHeaders({
+      tags: ["emdash:settings", "emdash:menu:footer_shop", "emdash:menu:footer_policies", "emdash:widget-area:footer"],
+    });
+    expect(headers.get("Cache-Tag")).toBe(
+      "emdash:settings, emdash:menu:footer_shop, emdash:menu:footer_policies, emdash:widget-area:footer",
+    );
+    expect(headers.get("CDN-Cache-Control")).toBeNull();
+  });
+
+  it("public page files add no page-level tags or freshness policy", () => {
+    for (const path of [
+      "src/pages/index.astro",
+      "src/pages/products/[id].astro",
+      "src/pages/categories/[slug].astro",
+      "src/pages/[slug].astro",
+    ]) {
+      expect(read(path), path).not.toContain("Astro.cache.set");
+      expect(read(path), path).toContain("<StoreFooter profile={profile} />");
+    }
+  });
+
+  it("StoreFooter renders cookie-dependent aria-pressed (shared-cache prerequisite)", () => {
+    const footer = read("src/features/store-shell/StoreFooter.astro");
+    expect(footer).toContain("Astro.cookies.get(THEME_COOKIE_NAME)");
+    expect(footer).toContain("Astro.cookies.get(PRESET_COOKIE_NAME)");
+    expect(footer).toContain("aria-pressed={activeTheme");
+    expect(footer).toContain("aria-pressed={activePreset");
   });
 });
