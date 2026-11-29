@@ -7,11 +7,14 @@ import {
   type GuestCartView,
 } from "./present.js";
 import { cartErrorText, cartKeyId, readServerCart, type ServerCartContext, type ServerCartResult } from "./server-cart.js";
+import { reviewedCartFingerprint } from "./reviewed-cart.js";
 
 export type ServerCartPage = Readonly<{
   result: ServerCartResult;
   view: GuestCartView;
   snapshots: readonly GuestCartCatalogSnapshot[] | null;
+  /** The stamp of the cart as rendered: the checkout form must submit this back to place an order. */
+  reviewToken: string;
   /** The checkout attempt can still hold the cart after its payment link stops working. */
   paymentHeld: boolean;
   /** A usable Stripe page to go back to, when Commerce still supplies one. */
@@ -75,6 +78,10 @@ export async function loadServerCartPage(ctx: ServerCartContext, checkoutAdmitte
     result,
     view,
     snapshots,
+    reviewToken: reviewedCartFingerprint(
+      result.cart ?? { lines: [], version: null, expiresAt: 0, itemCount: 0 },
+      snapshots ?? [],
+    ),
     paymentHeld: paymentHoldsCart(result),
     openPayment: openPaymentUrl(result),
     notice: added && /^\d{1,2}$/u.test(added) ? "Added to your cart."

@@ -12,6 +12,7 @@ import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../../features/playground/flat-ra
 import { storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { loadServerCartPage, openPaymentUrl } from "../../features/guest-cart/server-view.js";
 import { readBoundedForm, readContactForm, sameStoreRequest, startServerCheckout, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
+import { REVIEWED_CART_CHANGED_MESSAGE, readReviewedToken, reviewedCartStale } from "../../features/guest-cart/reviewed-cart.js";
 import { COUPONS_OFF, checkCoupons, couponBoxOn, type CouponBox } from "../../features/coupons/checkout.js";
 import { readCouponForm } from "../../features/coupons/index.js";
 import "../../features/store-shell/global.css";
@@ -63,6 +64,13 @@ if (Astro.request.method === "POST") {
   } else if (!admitted || !page.view.checkoutEnabled) {
     values = read.values;
     error = { field: null, message: page.view.checkoutReason };
+  } else if (reviewedCartStale(readReviewedToken(form), page.reviewToken)) {
+    // The cart changed since this form was rendered (another tab, an agent): never place
+    // the order the shopper reviewed. Redraw the current cart with its fresh stamp and
+    // the contact details they typed, so they review before ordering again (#287).
+    values = read.values;
+    error = { field: null, message: REVIEWED_CART_CHANGED_MESSAGE };
+    page = await loadServerCartPage(cartContext, admitted);
   } else {
     // Each code is checked again and holds a use for this cart; a code refused now stops here, so the shopper sees why.
     const checked = typed ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true) : null;

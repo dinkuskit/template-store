@@ -97,6 +97,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
       </div>
     ) : (
     <form class="guest-checkout-vault" method="post" action="/checkout" data-checkout-vault data-checkout-form novalidate>
+      <input type="hidden" name="reviewToken" value={page.reviewToken} data-reviewed-cart />
       <div class="guest-checkout-vault__header">
         <p class="guest-checkout-vault__eyebrow">Secure Checkout Vault</p>
         <h2>Contact &amp; Delivery</h2>
