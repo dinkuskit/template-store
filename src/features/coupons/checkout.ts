@@ -24,6 +24,20 @@ export async function couponBoxOn(isPlayground: boolean): Promise<CouponBox> {
 }
 
 /**
+ * The unchecked box that stops Pay from starting a full-price checkout when the posted form carries coupon
+ * codes while Coupons is unavailable (template-store#286), or null to go ahead. The shopper keeps the codes,
+ * each with a Remove control, and can retry or remove them before paying. An already-open payment proceeds.
+ */
+export function blockCouponPay(
+  parsed: Readonly<{ codes: readonly string[] }> | null,
+  boxOn: boolean,
+  openPayment: string | null | undefined,
+): CouponBox | null {
+  if (!parsed || !parsed.codes.length || boxOn || openPayment) return null;
+  return { ...COUPONS_OFF, on: true, codes: [...parsed.codes], message: UNAVAILABLE };
+}
+
+/**
  * Asks Coupons about the codes for this cart. With `hold`, as checkout starts, each code that applies holds a use
  * for this cart and the answer goes to Commerce; `ok` is false when a code was refused or Coupons did not answer,
  * so checkout waits for the shopper.
