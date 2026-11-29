@@ -11,6 +11,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   playgroundNow,
+  type PlaygroundCheckoutBindingRecord,
   type PlaygroundCheckoutBindingStore,
 } from "./binding-auth.js";
 export { playgroundAttemptBelongsToVisitor } from "./binding-auth.js";
@@ -26,6 +27,9 @@ import {
 export const PAYMENTS_PLAYGROUND_BINDING_REF = "playground";
 export { PAYMENTS_STRIPE_ACCOUNT_ENV, playgroundCheckoutConfigured, playgroundEnvOf } from "./index.js";
 const MAX_PAYMENTS_RESPONSE_BYTES = 128 * 1024;
+const BINDING_WRITE_ATTEMPTS = 3;
+/** Long enough for one upstream session call, short of a permanent owner until Payments names a deadline. */
+const CLAIM_LEASE_MS = 1_860_000;
 
 type EnvLike = Record<string, unknown>;
 /** Per-request visitor context, set by the store middleware around checkout routes. */
@@ -72,15 +76,6 @@ export function playgroundPaymentsFetch(
     if (!attemptId) throw new Error("Checkout attempt unavailable");
     const bindingStore = currentVisitor.bindings;
     if (!bindingStore) throw new Error("Visitor binding store unavailable");
-    const binding = await bindingStore.get(attemptId);
-    if (binding && binding.expiresAt <= playgroundNow(env)) {
-      throw new Error("Checkout attempt expired");
-    } else if (binding && binding.sessionId !== currentVisitor.sessionId) {
-      throw new Error("Checkout visitor mismatch");
-    }
-    if (target.pathname === "/v1/checkout/lookup" && !binding) {
-      throw new Error("Checkout attempt is not bound to this visitor");
-    }
     // Payments requires the visitor IP to create a session (per-IP limit); a
     // lookup forwards it when known.
     if (!clientIp && target.pathname === "/v1/checkout/session") throw new Error("Visitor IP unavailable");
@@ -89,40 +84,191 @@ export function playgroundPaymentsFetch(
     const localTarget = env.DINKUS_LOCAL_PROOF === "1" && typeof env.PAYMENTS_LOCAL_HTTP_URL === "string"
       ? new URL(target.pathname + target.search, env.PAYMENTS_LOCAL_HTTP_URL)
       : target;
-    const response = await (deps.fetchImpl ?? fetch)(localTarget.href, { ...init, headers, redirect: "manual" });
-    if (target.pathname === "/v1/checkout/session" && response.ok) {
-      // Consume the one response stream with a hard bound, then hand Commerce a
-      // rebuilt Response. No clone/tee: an oversized body is rejected at once
-      // instead of waiting on an unread sibling branch.
-      const bytes = await readBoundedPaymentsResponse(response);
-      if (bytes === null) throw new Error("Payments response too large");
-      const responseBody = new TextDecoder().decode(bytes);
-      let result: { attemptId?: unknown; session?: { expiresAt?: unknown } };
-      try {
-        result = JSON.parse(responseBody) as { attemptId?: unknown; session?: { expiresAt?: unknown } };
-      } catch {
-        throw new Error("Payments response invalid");
-      }
-      if (typeof result.attemptId !== "string" || result.attemptId !== attemptId) {
-        throw new Error("Payments attempt identity mismatch");
-      }
-      const expiresAt = typeof result.session?.expiresAt === "number"
-        ? result.session.expiresAt * 1000
-        : null;
-      if (expiresAt === null) throw new Error("Payments expiry unavailable");
-      await bindingStore.put(attemptId, {
-        recordKind: "playground-checkout-binding",
+    const callUpstream = () => (deps.fetchImpl ?? fetch)(localTarget.href, { ...init, headers, redirect: "manual" });
+    if (target.pathname === "/v1/checkout/session") {
+      return withAttemptFlight(attemptId, () => bindPlaygroundSession({
+        env,
+        bindingStore,
         attemptId,
         sessionId: currentVisitor.sessionId,
-        expiresAt,
-      });
-      const rebuiltHeaders = new Headers(response.headers);
-      rebuiltHeaders.delete("content-length");
-      rebuiltHeaders.delete("content-encoding");
-      return new Response(bytes.buffer as ArrayBuffer, { status: response.status, statusText: response.statusText, headers: rebuiltHeaders });
+        callUpstream,
+      }));
     }
-    return response;
+    const binding = await bindingStore.get(attemptId);
+    if (binding && binding.expiresAt <= playgroundNow(env)) {
+      throw new Error("Checkout attempt expired");
+    } else if (binding && binding.sessionId !== currentVisitor.sessionId) {
+      throw new Error("Checkout visitor mismatch");
+    }
+    if (!binding) throw new Error("Checkout attempt is not bound to this visitor");
+    return callUpstream();
   };
+}
+
+const attemptFlights = new Map<string, Promise<void>>();
+
+function withAttemptFlight<T>(attemptId: string, run: () => Promise<T>): Promise<T> {
+  const previous = attemptFlights.get(attemptId) ?? Promise.resolve();
+  const current = previous.then(run, run);
+  const settled = current.then(() => undefined, () => undefined);
+  attemptFlights.set(attemptId, settled);
+  void settled.then(() => {
+    if (attemptFlights.get(attemptId) === settled) attemptFlights.delete(attemptId);
+  });
+  return current;
+}
+
+type OwnedBinding = { value: PlaygroundCheckoutBindingRecord; revision: string | null };
+
+async function readOwned(store: PlaygroundCheckoutBindingStore, attemptId: string): Promise<OwnedBinding | null> {
+  if (store.getVersioned) {
+    const versioned = await store.getVersioned(attemptId);
+    return versioned ? { value: versioned.value, revision: versioned.revision } : null;
+  }
+  const value = await store.get(attemptId);
+  return value ? { value, revision: null } : null;
+}
+
+function sameBinding(
+  value: PlaygroundCheckoutBindingRecord | null | undefined,
+  expected: PlaygroundCheckoutBindingRecord,
+): boolean {
+  return Boolean(value
+    && value.attemptId === expected.attemptId
+    && value.sessionId === expected.sessionId
+    && value.expiresAt === expected.expiresAt);
+}
+
+async function releaseClaim(store: PlaygroundCheckoutBindingStore, owned: OwnedBinding): Promise<void> {
+  if (!owned.revision || !store.compareAndDelete) return;
+  await store.compareAndDelete(owned.value.attemptId, owned.revision);
+}
+
+function convertedDeadline(value: unknown, env: EnvLike): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const expiresAt = value * 1000;
+  if (!Number.isFinite(expiresAt) || expiresAt <= playgroundNow(env)) return null;
+  return expiresAt;
+}
+
+async function persistBinding(
+  store: PlaygroundCheckoutBindingStore,
+  basis: OwnedBinding | null,
+  next: PlaygroundCheckoutBindingRecord,
+  env: EnvLike,
+): Promise<boolean> {
+  let expectedRevision = basis?.revision ?? null;
+  for (let attempt = 0; attempt < BINDING_WRITE_ATTEMPTS; attempt += 1) {
+    try {
+      if (store.compareAndSet) {
+        const result = await store.compareAndSet(next.attemptId, expectedRevision, next);
+        if (!result.applied) {
+          const current = await readOwned(store, next.attemptId);
+          if (sameBinding(current?.value, next)) return true;
+          if (!current?.revision || current.value.sessionId !== next.sessionId || current.value.expiresAt <= playgroundNow(env)) {
+            return false;
+          }
+          expectedRevision = current.revision;
+          continue;
+        }
+      } else {
+        await store.put(next.attemptId, next);
+      }
+      if (sameBinding(await store.get(next.attemptId), next)) return true;
+    } catch {
+      // A failed or lost write is retried so a created Payments session still gets a local owner.
+    }
+  }
+  return false;
+}
+
+async function bindPlaygroundSession(input: {
+  env: EnvLike;
+  bindingStore: PlaygroundCheckoutBindingStore;
+  attemptId: string;
+  sessionId: string;
+  callUpstream: () => Promise<Response>;
+}): Promise<Response> {
+  const { env, bindingStore, attemptId, sessionId, callUpstream } = input;
+  let owned = await readOwned(bindingStore, attemptId);
+  if (owned && owned.value.expiresAt <= playgroundNow(env)) throw new Error("Checkout attempt expired");
+  if (owned && owned.value.sessionId !== sessionId) throw new Error("Checkout visitor mismatch");
+  let createdClaim = false;
+  if (!owned && bindingStore.compareAndSet) {
+    const claim = {
+      recordKind: "playground-checkout-binding" as const,
+      attemptId,
+      sessionId,
+      expiresAt: playgroundNow(env) + CLAIM_LEASE_MS,
+    };
+    const inserted = await bindingStore.compareAndSet(attemptId, null, claim);
+    if (inserted.applied) {
+      owned = { value: claim, revision: inserted.revision };
+      createdClaim = true;
+    } else {
+      owned = await readOwned(bindingStore, attemptId);
+      if (!owned) throw new Error("Checkout binding was not stored");
+      if (owned.value.expiresAt <= playgroundNow(env)) throw new Error("Checkout attempt expired");
+      if (owned.value.sessionId !== sessionId) throw new Error("Checkout visitor mismatch");
+    }
+  }
+  let response: Response;
+  try {
+    response = await callUpstream();
+  } catch (error) {
+    if (createdClaim && owned) await releaseClaim(bindingStore, owned);
+    throw error;
+  }
+  if (!response.ok) {
+    if (createdClaim && owned) await releaseClaim(bindingStore, owned);
+    return response;
+  }
+  let accepted = false;
+  try {
+    // Consume the one response stream with a hard bound, then hand Commerce a
+    // rebuilt Response. No clone/tee: an oversized body is rejected at once
+    // instead of waiting on an unread sibling branch.
+    const bytes = await readBoundedPaymentsResponse(response);
+    if (bytes === null) throw new Error("Payments response too large");
+    let result: { attemptId?: unknown; session?: { expiresAt?: unknown } };
+    try {
+      result = JSON.parse(new TextDecoder().decode(bytes)) as { attemptId?: unknown; session?: { expiresAt?: unknown } };
+    } catch {
+      throw new Error("Payments response invalid");
+    }
+    if (typeof result.attemptId !== "string" || result.attemptId !== attemptId) {
+      throw new Error("Payments attempt identity mismatch");
+    }
+    const expiresAt = convertedDeadline(result.session?.expiresAt, env);
+    if (expiresAt === null) throw new Error("Payments expiry unavailable");
+    const fresh = await readOwned(bindingStore, attemptId);
+    if (fresh && fresh.value.expiresAt <= playgroundNow(env)) throw new Error("Checkout attempt expired");
+    if (fresh && fresh.value.sessionId !== sessionId) throw new Error("Checkout visitor mismatch");
+    const next = {
+      recordKind: "playground-checkout-binding" as const,
+      attemptId,
+      sessionId,
+      expiresAt,
+    };
+    accepted = true;
+    if (!(await persistBinding(bindingStore, fresh ?? owned, next, env))) {
+      throw new Error("Checkout binding was not stored");
+    }
+    const rebuiltHeaders = new Headers(response.headers);
+    rebuiltHeaders.delete("content-length");
+    rebuiltHeaders.delete("content-encoding");
+    return new Response(bytes.buffer as ArrayBuffer, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: rebuiltHeaders,
+    });
+  } catch (error) {
+    if (createdClaim && owned && !accepted) {
+      const current = await readOwned(bindingStore, attemptId);
+      if (current && sameBinding(current.value, owned.value)) await releaseClaim(bindingStore, current);
+    }
+    throw error;
+  }
 }
 
 function readAttemptId(body: BodyInit | null | undefined): string | null {

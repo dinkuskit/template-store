@@ -209,6 +209,40 @@ function parseDelivery(value: unknown): GuestCheckoutDelivery | undefined {
   };
 }
 
+function parseMoney(value: unknown): GuestCheckoutMoney | undefined {
+  if (!isObject(value)) return undefined;
+  if (typeof value.currency !== "string" || value.currency.length === 0 || value.currency.length > 16) return undefined;
+  if (typeof value.minor !== "string" || !/^-?\d+$/u.test(value.minor)) return undefined;
+  return { currency: value.currency, minor: value.minor };
+}
+
+function parseCheckoutPricing(value: unknown): Record<string, unknown> | undefined {
+  if (!isObject(value)) return undefined;
+  const merchandiseSubtotal = parseMoney(value.merchandiseSubtotal);
+  const couponDiscount = parseMoney(value.couponDiscount);
+  const netMerchandise = parseMoney(value.netMerchandise);
+  const tax = parseMoney(value.tax);
+  const taxTotal = parseMoney(value.taxTotal);
+  const finalTotal = parseMoney(value.finalTotal);
+  const shippingCharge = isObject(value.shipping) ? parseMoney(value.shipping.charge) : undefined;
+  const shipping = isObject(value.shipping) && (value.shipping.mode === "free" || value.shipping.mode === "flat")
+    ? {
+        mode: value.shipping.mode,
+        ...(shippingCharge ? { charge: shippingCharge } : {}),
+      }
+    : undefined;
+  const pricing = {
+    ...(merchandiseSubtotal ? { merchandiseSubtotal } : {}),
+    ...(couponDiscount ? { couponDiscount } : {}),
+    ...(netMerchandise ? { netMerchandise } : {}),
+    ...(shipping ? { shipping } : {}),
+    ...(tax ? { tax } : {}),
+    ...(taxTotal ? { taxTotal } : {}),
+    ...(finalTotal ? { finalTotal } : {}),
+  };
+  return Object.keys(pricing).length > 0 ? pricing : undefined;
+}
+
 function parseContact(value: unknown, fallbackDelivery?: GuestCheckoutDelivery): GuestCheckoutContact | undefined {
   if (!isObject(value)) return undefined;
   const email = boundedText(value.email, 254);
@@ -307,8 +341,9 @@ function projectCheckout(value: unknown): GuestCheckoutProjection | null {
   if (value.state === "paid" && !order) return null;
   if (value.state === "released-retry" &&
       (!value.attemptId || value.retryAfter !== value.attemptId)) return null;
+  const pricing = parseCheckoutPricing(value.pricing);
+  const total = parseMoney(value.total);
   return {
-    ...value,
     schema: GUEST_CHECKOUT_PROJECTION_SCHEMA,
     state: value.state as GuestCheckoutProjection["state"],
     attemptId: value.attemptId as string | null,
@@ -317,6 +352,8 @@ function projectCheckout(value: unknown): GuestCheckoutProjection | null {
     ...(topContact ? { contact: topContact } : {}),
     ...(topDelivery && !topContact?.delivery ? { delivery: topDelivery } : {}),
     ...(topShippingMethod ? { shippingMethod: topShippingMethod } : {}),
+    ...(pricing ? { pricing } : {}),
+    ...(total ? { total } : {}),
     retryAfter: value.retryAfter as string | null,
   };
 }

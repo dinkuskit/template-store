@@ -38,6 +38,9 @@ import type {
   StockProofAdjustment,
 } from "./types.js";
 
+/** Idempotent proof commands kept for replay. Older ids are dropped so a long-lived runtime cannot grow without bound. */
+export const MAX_RETAINED_PROOF_ADJUSTMENTS = 64;
+
 const PROOF_SITE_ID = "dinkus-template-store";
 const POOL_ID = "dinkus-template-proof-pool";
 const LOCATION_ID = "dinkus-template-proof-location";
@@ -316,8 +319,44 @@ export function createManagedProductAvailabilityRuntime(): ManagedProductAvailab
   }
 
   function ensureBootstrap(): Promise<BootstrapState> {
-    bootstrapPromise ??= bootstrap();
+    if (bootstrapPromise === null) {
+      const pending = bootstrap().then(
+        (state) => state,
+        (error: unknown) => {
+          if (bootstrapPromise === pending) bootstrapPromise = null;
+          throw error;
+        },
+      );
+      bootstrapPromise = pending;
+    }
     return bootstrapPromise;
+  }
+
+  function rememberReplay(
+    commandId: string,
+    input: StockProofAdjustment,
+    command: AdjustStockCommandV1,
+  ): void {
+    adjustmentInputs.delete(commandId);
+    adjustmentCommands.delete(commandId);
+    adjustmentInputs.set(commandId, structuredClone(input));
+    adjustmentCommands.set(commandId, structuredClone(command));
+    while (adjustmentInputs.size > MAX_RETAINED_PROOF_ADJUSTMENTS) {
+      const oldest = adjustmentInputs.keys().next().value;
+      if (oldest === undefined) break;
+      adjustmentInputs.delete(oldest);
+      adjustmentCommands.delete(oldest);
+    }
+  }
+
+  function recallReplay(commandId: string): void {
+    const input = adjustmentInputs.get(commandId);
+    if (input === undefined) return;
+    const command = adjustmentCommands.get(commandId);
+    adjustmentInputs.delete(commandId);
+    adjustmentCommands.delete(commandId);
+    adjustmentInputs.set(commandId, input);
+    if (command !== undefined) adjustmentCommands.set(commandId, command);
   }
 
   async function readAvailability(): Promise<ManagedProductAvailability> {
@@ -380,6 +419,7 @@ export function createManagedProductAvailabilityRuntime(): ManagedProductAvailab
     input: StockProofAdjustment,
   ): Promise<ManagedProductAvailability> {
     validAdjustment(input);
+    recallReplay(input.commandId);
     const existingInput = adjustmentInputs.get(input.commandId);
     if (existingInput !== undefined && !sameAdjustment(existingInput, input)) {
       throw new ManagedProductAvailabilityError(
@@ -430,8 +470,7 @@ export function createManagedProductAvailabilityRuntime(): ManagedProductAvailab
           },
         ],
       };
-      adjustmentInputs.set(input.commandId, structuredClone(input));
-      adjustmentCommands.set(input.commandId, structuredClone(command));
+      rememberReplay(input.commandId, input, command);
     }
 
     const result = await adjustStock(command, { principal: systemPrincipal });
@@ -447,7 +486,8 @@ export function createManagedProductAvailabilityRuntime(): ManagedProductAvailab
   return {
     read: readAvailability,
     adjust(input) {
-      const run = mutationTail.then(() => executeAdjustment(input));
+      const snapshot = structuredClone(input);
+      const run = mutationTail.then(() => executeAdjustment(snapshot));
       mutationTail = run.then(
         () => undefined,
         () => undefined,

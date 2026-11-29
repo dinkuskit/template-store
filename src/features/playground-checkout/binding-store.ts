@@ -21,13 +21,27 @@ export function playgroundCheckoutBindingStore(
     PLAYGROUND_BINDINGS_COLLECTION,
     [],
   );
+  const readable = (value: PlaygroundCheckoutBindingRecord | null | undefined) =>
+    value?.recordKind === "playground-checkout-binding" ? value : null;
   return {
     async get(attemptId) {
-      const value = await repository.get(attemptId);
-      return value?.recordKind === "playground-checkout-binding" ? value : null;
+      return readable(await repository.get(attemptId));
     },
     async put(attemptId, value) {
       await repository.put(attemptId, value);
+    },
+    async getVersioned(attemptId) {
+      const versioned = await repository.getVersioned(attemptId);
+      const value = readable(versioned?.value);
+      return value && versioned ? { value, revision: versioned.revision } : null;
+    },
+    async compareAndSet(attemptId, expectedRevision, value) {
+      const result = await repository.compareAndSet(attemptId, expectedRevision, value);
+      return result.applied ? { applied: true, revision: result.revision } : { applied: false };
+    },
+    async compareAndDelete(attemptId, expectedRevision) {
+      const result = await repository.compareAndDelete(attemptId, expectedRevision);
+      return result.applied;
     },
   };
 }

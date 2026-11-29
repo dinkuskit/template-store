@@ -166,6 +166,127 @@ describe("the playground's checkout guard", () => {
   });
 });
 
+describe("playground checkout binding guards", () => {
+  const session = (
+    scoped: ReturnType<typeof playgroundPaymentsFetch>,
+    attemptId: string,
+    visitor = "visitor-a",
+    store: PlaygroundCheckoutBindingStore = bindings,
+  ) => withCheckoutVisitor("203.0.113.7", visitor, () => scoped("https://payments.dinkuskit.com/v1/checkout/session", {
+    method: "POST",
+    body: JSON.stringify({ attemptId }),
+  }), store);
+
+  it("lets only the first concurrent caller bind an attempt", async () => {
+    let started = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const upstream = vi.fn(async (_url: string, init: RequestInit) => {
+      started += 1;
+      if (started === 1) await gate;
+      return Response.json({
+        outcome: "open",
+        attemptId: JSON.parse(init.body as string).attemptId,
+        session: { sessionId: "cs_race", expiresAt: Math.floor(Date.now() / 1000) + 1800 },
+      });
+    });
+    const scoped = playgroundPaymentsFetch(env, { fetchImpl: upstream as never });
+    const first = session(scoped, "att_race", "visitor-a");
+    const second = session(scoped, "att_race", "visitor-b");
+    await vi.waitFor(() => expect(started).toBeGreaterThan(0));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    release();
+    const results = await Promise.allSettled([first, second]);
+    expect(upstream).toHaveBeenCalledTimes(1);
+    expect(await bindings.get("att_race")).toMatchObject({ sessionId: "visitor-a" });
+    expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
+  });
+
+  it("stores a local owner when the first binding write does not stick", async () => {
+    const records = new Map<string, Awaited<ReturnType<PlaygroundCheckoutBindingStore["get"]>>>();
+    let puts = 0;
+    const flaky: PlaygroundCheckoutBindingStore = {
+      get: async (id) => records.get(id) ?? null,
+      put: async (id, value) => {
+        puts += 1;
+        if (puts === 1) return;
+        records.set(id, value);
+      },
+    };
+    const expiresAt = Math.floor(Date.now() / 1000) + 1800;
+    const upstream = vi.fn(async () => Response.json({
+      outcome: "open", attemptId: "att_owner", session: { sessionId: "cs_owner", expiresAt },
+    }));
+    const scoped = playgroundPaymentsFetch(env, { fetchImpl: upstream as never });
+    const response = await session(scoped, "att_owner", "visitor-a", flaky);
+    expect(response.status).toBe(200);
+    expect(await flaky.get("att_owner")).toMatchObject({ sessionId: "visitor-a", expiresAt: expiresAt * 1000 });
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
+  it("stores a local owner when the first binding write throws", async () => {
+    const records = new Map<string, Awaited<ReturnType<PlaygroundCheckoutBindingStore["get"]>>>();
+    let puts = 0;
+    const flaky: PlaygroundCheckoutBindingStore = {
+      get: async (id) => records.get(id) ?? null,
+      put: async (id, value) => {
+        puts += 1;
+        if (puts === 1) throw new Error("transient binding write");
+        records.set(id, value);
+      },
+    };
+    const expiresAt = Math.floor(Date.now() / 1000) + 1800;
+    const upstream = vi.fn(async () => Response.json({
+      outcome: "open", attemptId: "att_retry", session: { sessionId: "cs_retry", expiresAt },
+    }));
+    const scoped = playgroundPaymentsFetch(env, { fetchImpl: upstream as never });
+    const response = await session(scoped, "att_retry", "visitor-a", flaky);
+    expect(response.status).toBe(200);
+    expect(await flaky.get("att_retry")).toMatchObject({ sessionId: "visitor-a", expiresAt: expiresAt * 1000 });
+  });
+
+  it("does not revive a binding that expires while the session update is in flight", async () => {
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const attemptId = "att_inflight";
+    const originalExpiry = now + 60_000;
+    await bindings.put(attemptId, {
+      recordKind: "playground-checkout-binding",
+      attemptId,
+      sessionId: "visitor-a",
+      expiresAt: originalExpiry,
+    });
+    const upstream = vi.fn(async () => {
+      vi.spyOn(Date, "now").mockReturnValue(now + 120_000);
+      return Response.json({
+        outcome: "open",
+        attemptId,
+        session: { sessionId: "cs_late", expiresAt: Math.floor((now + 120_000) / 1000) + 1800 },
+      });
+    });
+    const scoped = playgroundPaymentsFetch(env, { fetchImpl: upstream as never });
+    await expect(session(scoped, attemptId)).rejects.toThrow(/expired/);
+    expect(await bindings.get(attemptId)).toMatchObject({ expiresAt: originalExpiry });
+  });
+
+  it("rejects a non-finite or stale converted Payments deadline before storing it", async () => {
+    const now = 1_700_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const deadlines = [1e308, Math.floor(now / 1000) - 5, now / 1000];
+    for (const [index, expiresAt] of deadlines.entries()) {
+      const attemptId = `att_deadline_${index}`;
+      const upstream = vi.fn(async () => Response.json({
+        outcome: "open",
+        attemptId,
+        session: { sessionId: "cs_bad", expiresAt },
+      }));
+      const scoped = playgroundPaymentsFetch(env, { fetchImpl: upstream as never });
+      await expect(session(scoped, attemptId)).rejects.toThrow(/expir/);
+      expect(await bindings.get(attemptId)).toBeNull();
+    }
+  });
+});
+
 describe("playground Payments session response bounding", () => {
   function streamed(chunks: number, chunkBytes: number, onCancel: () => Promise<void> = () => new Promise(() => {})) {
     let sent = 0;

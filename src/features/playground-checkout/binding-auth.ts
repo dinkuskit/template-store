@@ -5,9 +5,26 @@ export type PlaygroundCheckoutBindingRecord = {
   expiresAt: number;
 };
 
+export type PlaygroundCheckoutBindingRevision = {
+  value: PlaygroundCheckoutBindingRecord;
+  revision: string;
+};
+
+export type PlaygroundCheckoutBindingWrite =
+  | { applied: true; revision: string }
+  | { applied: false };
+
 export type PlaygroundCheckoutBindingStore = {
   get(attemptId: string): Promise<PlaygroundCheckoutBindingRecord | null>;
   put(attemptId: string, value: PlaygroundCheckoutBindingRecord): Promise<void>;
+  /** Present when the store can insert or replace one binding without a lost update. */
+  getVersioned?(attemptId: string): Promise<PlaygroundCheckoutBindingRevision | null>;
+  compareAndSet?(
+    attemptId: string,
+    expectedRevision: string | null,
+    value: PlaygroundCheckoutBindingRecord,
+  ): Promise<PlaygroundCheckoutBindingWrite>;
+  compareAndDelete?(attemptId: string, expectedRevision: string): Promise<boolean>;
 };
 
 const BINDINGS_LOCAL = "__playgroundCheckoutBindings";
