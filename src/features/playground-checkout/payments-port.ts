@@ -139,11 +139,6 @@ function sameBinding(
     && value.expiresAt === expected.expiresAt);
 }
 
-async function releaseClaim(store: PlaygroundCheckoutBindingStore, owned: OwnedBinding): Promise<void> {
-  if (!owned.revision || !store.compareAndDelete) return;
-  await store.compareAndDelete(owned.value.attemptId, owned.revision);
-}
-
 function convertedDeadline(value: unknown, env: EnvLike): number | null {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   const expiresAt = value * 1000;
@@ -193,7 +188,6 @@ async function bindPlaygroundSession(input: {
   let owned = await readOwned(bindingStore, attemptId);
   if (owned && owned.value.expiresAt <= playgroundNow(env)) throw new Error("Checkout attempt expired");
   if (owned && owned.value.sessionId !== sessionId) throw new Error("Checkout visitor mismatch");
-  let createdClaim = false;
   if (!owned && bindingStore.compareAndSet) {
     const claim = {
       recordKind: "playground-checkout-binding" as const,
@@ -204,7 +198,6 @@ async function bindPlaygroundSession(input: {
     const inserted = await bindingStore.compareAndSet(attemptId, null, claim);
     if (inserted.applied) {
       owned = { value: claim, revision: inserted.revision };
-      createdClaim = true;
     } else {
       owned = await readOwned(bindingStore, attemptId);
       if (!owned) throw new Error("Checkout binding was not stored");
@@ -212,63 +205,48 @@ async function bindPlaygroundSession(input: {
       if (owned.value.sessionId !== sessionId) throw new Error("Checkout visitor mismatch");
     }
   }
-  let response: Response;
+  // A stored claim is never deleted on a failed or ambiguous outcome: Payments
+  // may already hold a session for this attempt, and freeing the attempt would
+  // let another visitor claim it. The lease bounds the claim, and only the
+  // owner's retry reconciles it into the binding Payments names.
+  const response = await callUpstream();
+  if (!response.ok) return response;
+  // Consume the one response stream with a hard bound, then hand Commerce a
+  // rebuilt Response. No clone/tee: an oversized body is rejected at once
+  // instead of waiting on an unread sibling branch.
+  const bytes = await readBoundedPaymentsResponse(response);
+  if (bytes === null) throw new Error("Payments response too large");
+  let result: { attemptId?: unknown; session?: { expiresAt?: unknown } };
   try {
-    response = await callUpstream();
-  } catch (error) {
-    if (createdClaim && owned) await releaseClaim(bindingStore, owned);
-    throw error;
+    result = JSON.parse(new TextDecoder().decode(bytes)) as { attemptId?: unknown; session?: { expiresAt?: unknown } };
+  } catch {
+    throw new Error("Payments response invalid");
   }
-  if (!response.ok) {
-    if (createdClaim && owned) await releaseClaim(bindingStore, owned);
-    return response;
+  if (typeof result.attemptId !== "string" || result.attemptId !== attemptId) {
+    throw new Error("Payments attempt identity mismatch");
   }
-  let accepted = false;
-  try {
-    // Consume the one response stream with a hard bound, then hand Commerce a
-    // rebuilt Response. No clone/tee: an oversized body is rejected at once
-    // instead of waiting on an unread sibling branch.
-    const bytes = await readBoundedPaymentsResponse(response);
-    if (bytes === null) throw new Error("Payments response too large");
-    let result: { attemptId?: unknown; session?: { expiresAt?: unknown } };
-    try {
-      result = JSON.parse(new TextDecoder().decode(bytes)) as { attemptId?: unknown; session?: { expiresAt?: unknown } };
-    } catch {
-      throw new Error("Payments response invalid");
-    }
-    if (typeof result.attemptId !== "string" || result.attemptId !== attemptId) {
-      throw new Error("Payments attempt identity mismatch");
-    }
-    const expiresAt = convertedDeadline(result.session?.expiresAt, env);
-    if (expiresAt === null) throw new Error("Payments expiry unavailable");
-    const fresh = await readOwned(bindingStore, attemptId);
-    if (fresh && fresh.value.expiresAt <= playgroundNow(env)) throw new Error("Checkout attempt expired");
-    if (fresh && fresh.value.sessionId !== sessionId) throw new Error("Checkout visitor mismatch");
-    const next = {
-      recordKind: "playground-checkout-binding" as const,
-      attemptId,
-      sessionId,
-      expiresAt,
-    };
-    accepted = true;
-    if (!(await persistBinding(bindingStore, fresh ?? owned, next, env))) {
-      throw new Error("Checkout binding was not stored");
-    }
-    const rebuiltHeaders = new Headers(response.headers);
-    rebuiltHeaders.delete("content-length");
-    rebuiltHeaders.delete("content-encoding");
-    return new Response(bytes.buffer as ArrayBuffer, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: rebuiltHeaders,
-    });
-  } catch (error) {
-    if (createdClaim && owned && !accepted) {
-      const current = await readOwned(bindingStore, attemptId);
-      if (current && sameBinding(current.value, owned.value)) await releaseClaim(bindingStore, current);
-    }
-    throw error;
+  const expiresAt = convertedDeadline(result.session?.expiresAt, env);
+  if (expiresAt === null) throw new Error("Payments expiry unavailable");
+  const fresh = await readOwned(bindingStore, attemptId);
+  if (fresh && fresh.value.expiresAt <= playgroundNow(env)) throw new Error("Checkout attempt expired");
+  if (fresh && fresh.value.sessionId !== sessionId) throw new Error("Checkout visitor mismatch");
+  const next = {
+    recordKind: "playground-checkout-binding" as const,
+    attemptId,
+    sessionId,
+    expiresAt,
+  };
+  if (!(await persistBinding(bindingStore, fresh ?? owned, next, env))) {
+    throw new Error("Checkout binding was not stored");
   }
+  const rebuiltHeaders = new Headers(response.headers);
+  rebuiltHeaders.delete("content-length");
+  rebuiltHeaders.delete("content-encoding");
+  return new Response(bytes.buffer as ArrayBuffer, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: rebuiltHeaders,
+  });
 }
 
 function readAttemptId(body: BodyInit | null | undefined): string | null {
