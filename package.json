@@ -60,6 +60,7 @@
     "verify": "bin/verify-web full",
     "verify:paired-product-on-sale": "node scripts/verify-paired-product-on-sale.mjs",
     "verify:access-routes": "pnpm prepare:sources && node scripts/verify-access-routes.mjs --check",
+    "access:bypasses": "node scripts/verify-access-routes.mjs --format=checklist",
     "verify:checkout-package": "node scripts/verify-checkout-package.mjs",
     "verify:paired-checkout": "node scripts/verify-paired-checkout.mjs",
     "verify:registry-checkout": "node scripts/verify-registry-checkout.mjs",

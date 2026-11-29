@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { dirname, resolve } from "node:path";
@@ -52,9 +55,9 @@ function listen(handler) {
   });
 }
 
-async function runVerifier(origin) {
+async function runVerifier(origin, extraArgs = []) {
   try {
-    const result = await execFileAsync(process.execPath, [verifySite, origin], {
+    const result = await execFileAsync(process.execPath, [verifySite, origin, ...extraArgs], {
       cwd: root,
       env: {
         ...process.env,
@@ -454,6 +457,72 @@ for (const scenario of [
       else assert.match(result.stdout, scenario.pass ? /PASS Feeds/ : /FAIL Feeds/);
     } finally {
       await new Promise((done) => server.close(done));
+    }
+  });
+}
+
+const ACCESS_BYPASSES = {
+  mode: "checkout-on",
+  bypasses: [
+    { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", methods: ["POST"], surface: "registry" },
+    { path: "/webhooks/stripe", methods: ["POST"], surface: "hosted", auth: "provider-signature" },
+  ],
+};
+
+function accessFixture(leakedStatus) {
+  return (req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const path = url.pathname;
+    if (serveSvgIfProductImage(path, res)) return;
+    if (path === "/") return res.writeHead(200, { "content-type": "text/html" }).end(html([]));
+    if (path === "/home") return res.writeHead(302, { location: "/", "cache-control": "no-store" }).end();
+    if (path === "/robots.txt") return res.writeHead(200).end("User-agent: *\nAllow: /\n");
+    if (path === "/sitemap.xml") {
+      return res.writeHead(200, { "content-type": "application/xml" })
+        .end(`<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></sitemapindex>`);
+    }
+    if (path === "/_emdash/api/plugins/__probe__") {
+      if (leakedStatus) return res.writeHead(leakedStatus).end("worker reached");
+      return res.writeHead(302, { location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" }).end();
+    }
+    if (path === "/_emdash/api/plugins/example-commerce/admin") {
+      return res.writeHead(403).end("access denied");
+    }
+    if (path === "/_emdash/api/plugins/example-commerce/checkout/guest/cart" || path === "/webhooks/stripe") {
+      return res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: "worker reached" }));
+    }
+    return res.writeHead(404).end();
+  };
+}
+
+test("verify-site Access check passes when only exact public routes reach the Worker", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "verify-site-access-"));
+  const { server, origin } = await listen(accessFixture(null));
+  try {
+    const policyFile = join(dir, "policy.json");
+    await writeFile(policyFile, JSON.stringify(ACCESS_BYPASSES));
+    const result = await runVerifier(origin, ["--check-access", `--access-bypasses=${policyFile}`]);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /PASS Cloudflare Access enforcement \(#45\)/);
+  } finally {
+    await new Promise((done) => server.close(done));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+for (const leakedStatus of [200, 404]) {
+  test(`verify-site Access check fails closed when a probe plugin path returns ${leakedStatus}`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "verify-site-access-leak-"));
+    const { server, origin } = await listen(accessFixture(leakedStatus));
+    try {
+      const policyFile = join(dir, "policy.json");
+      await writeFile(policyFile, JSON.stringify(ACCESS_BYPASSES));
+      const result = await runVerifier(origin, ["--check-access", `--access-bypasses=${policyFile}`]);
+      assert.notEqual(result.status, 0, result.stdout + result.stderr);
+      assert.match(result.stdout, /FAIL Cloudflare Access enforcement \(#45\) — \/_emdash\/api\/plugins\/__probe__ reached the Worker/);
+    } finally {
+      await new Promise((done) => server.close(done));
+      await rm(dir, { recursive: true, force: true });
     }
   });
 }

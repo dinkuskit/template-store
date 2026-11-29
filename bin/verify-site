@@ -26,6 +26,7 @@ registerHooks({
   },
 });
 
+const { accessCheckFailures, planAccessProbes } = await import("../scripts/lib/access-policy.mjs");
 const { DEMO_PRODUCTS } = await import("../scripts/demo-seed-policy.ts");
 const { demoPlaceholderImage, demoProductKind } = await import("../src/features/playground/demo-products.ts");
 const { buildMerchCollections } = await import("../src/features/store-shell/merch-catalog.ts");
@@ -33,10 +34,12 @@ const { buildMerchCollections } = await import("../src/features/store-shell/merc
 const REQUIRED_LANDED_CHECKS = true;
 const originArg = process.argv[2];
 const demoHost = process.argv.includes("--demo-host");
+const checkAccess = process.argv.includes("--check-access") || process.env.VERIFY_SITE_CHECK_ACCESS === "1";
+const accessBypassesArg = process.argv.find((value) => value.startsWith("--access-bypasses="));
 const timeoutMs = Number(process.env.VERIFY_SITE_TIMEOUT_MS ?? 15_000);
 
 if (!originArg || originArg.startsWith("-")) {
-  console.error("usage: bin/verify-site <origin> [--demo-host]");
+  console.error("usage: bin/verify-site <origin> [--demo-host] [--check-access] [--access-bypasses=<policy.json>]");
   process.exit(2);
 }
 
@@ -617,6 +620,58 @@ for (const feedPath of ["/feeds/google-merchant.xml", "/feeds/meta-catalog.csv"]
     result("Feeds (#35)", "FAIL", `${feedPath} returned ${feedResponse.status} with no commerce-linked product page; expected a valid 200 feed or fail-closed 503`);
   }
 }
+
+// Cloudflare Access enforcement (#45): opt-in for a deployed store, because
+// a loopback preview has no Access in front of it. The allowlist comes from
+// scripts/verify-access-routes.mjs output (policy JSON or a bare bypass
+// array); without a file the checkout-off allowlist is [].
+async function verifyAccessEnforcement() {
+  if (!checkAccess) {
+    result("Cloudflare Access enforcement (#45)", "SKIP", "not requested; pass --check-access for a deployed store behind Access");
+    return;
+  }
+  let bypasses = [];
+  const bypassFile = accessBypassesArg?.slice("--access-bypasses=".length) || process.env.VERIFY_SITE_ACCESS_BYPASSES;
+  if (bypassFile) {
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(bypassFile, "utf8"));
+    } catch (error) {
+      result("Cloudflare Access enforcement (#45)", "FAIL", `cannot read --access-bypasses file: ${error.message}`);
+      return;
+    }
+    bypasses = Array.isArray(parsed) ? parsed : parsed.bypasses ?? parsed.checkoutEnabled?.bypasses ?? [];
+    if (parsed && !Array.isArray(parsed) && parsed.mode === "checkout-off") bypasses = [];
+  }
+  const plan = planAccessProbes(bypasses);
+  const observations = [];
+  for (const probe of [...plan.protected, ...plan.allowed]) {
+    try {
+      const response = await request(absoluteUrl(probe.path), probe.method);
+      observations.push({
+        path: probe.path,
+        kind: probe.kind,
+        status: response.status,
+        location: response.headers.get("location"),
+      });
+    } catch (error) {
+      result("Cloudflare Access enforcement (#45)", "FAIL", `${probe.path}: ${error.message}`);
+    }
+  }
+  const failures = accessCheckFailures(observations);
+  for (const failure of failures) {
+    result("Cloudflare Access enforcement (#45)", "FAIL", failure);
+  }
+  if (failures.length === 0 && observations.length === plan.protected.length + plan.allowed.length) {
+    result(
+      "Cloudflare Access enforcement (#45)",
+      "PASS",
+      `${plan.protected.length} protected probe(s) behind Access, ${plan.allowed.length} exact public route(s) reached the Worker`,
+    );
+  }
+}
+
+await verifyAccessEnforcement();
 
 const failures = results.filter(({ status }) => status === "FAIL").length;
 const skips = results.filter(({ status }) => status === "SKIP").length;

@@ -428,6 +428,117 @@ test("unsupported static declarations are reported and fail check without emitti
 });
 
 
+test("checkout-off CLI outputs zero bypasses even with public manifest routes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "access-checkout-off-"));
+  try {
+    const commerceManifest = join(dir, "commerce-route-manifest.json");
+    await writeFile(commerceManifest, JSON.stringify({
+      routes: [
+        { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", public: true, method: "POST", surface: "registry" },
+        { path: "/_emdash/api/plugins/example-commerce/catalog/public", public: true, method: "GET", surface: "registry" },
+      ],
+    }));
+    const args = ["scripts/verify-access-routes.mjs", `--commerce-manifest=${commerceManifest}`];
+    const off = await execFileAsync(process.execPath, [...args, "--checkout=off"], { cwd: root, encoding: "utf8" });
+    const offPolicy = JSON.parse(off.stdout);
+    assert.equal(offPolicy.mode, "checkout-off");
+    assert.deepEqual(offPolicy.bypasses, []);
+    assert.deepEqual(offPolicy.checkoutDisabled.bypasses, []);
+    const on = await execFileAsync(process.execPath, [...args, "--checkout=on"], { cwd: root, encoding: "utf8" });
+    const onPolicy = JSON.parse(on.stdout);
+    assert.equal(onPolicy.mode, "checkout-on");
+    assert.deepEqual(onPolicy.bypasses.map(({ path }) => path), [
+      "/_emdash/api/plugins/example-commerce/catalog/public",
+      "/_emdash/api/plugins/example-commerce/checkout/guest/cart",
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("manifest derivation keeps only exact public routes and refuses wildcards and admin routes", async () => {
+  const { deriveBypasses, normalizeManifestRoutes } = await import("../../scripts/lib/access-policy.mjs");
+  const routes = [
+    ...normalizeManifestRoutes({ routes: [
+      { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", public: true, method: "POST", surface: "registry" },
+      { path: "/_emdash/api/plugins/example-commerce/checkout/guest/prepare", public: true, method: "POST", surface: "registry" },
+      { path: "/_emdash/api/plugins/example-commerce/orders/lookup", public: true, method: "POST", surface: "registry" },
+      { path: "/_emdash/api/plugins/example-commerce/admin", public: true, method: "POST", surface: "registry" },
+      { path: "/_emdash/api/plugins/example-commerce/admin/orders", public: true, method: "POST", surface: "registry" },
+      { path: "/_emdash/api/plugins/example-commerce/catalog/public", public: false, method: "GET", surface: "registry" },
+      { path: "/_emdash/api/plugins/" + "*", public: true, method: "POST", surface: "registry" },
+      { path: "/_emdash/api/plugins/example-commerce/" + "*", public: true, method: "POST", surface: "registry" },
+    ] }, "commerce"),
+    ...normalizeManifestRoutes({ routes: [
+      { path: "/webhooks/stripe", public: true, method: "POST", surface: "hosted", auth: "provider-signature" },
+      { path: "/_emdash/api/plugins/dinkus-payments/admin", public: true, method: "POST", surface: "registry", auth: "provider-signature" },
+    ] }, "payments"),
+  ];
+  const off = deriveBypasses(routes, { checkout: "off" });
+  assert.deepEqual(off.bypasses, []);
+  const on = deriveBypasses(routes, { checkout: "on" });
+  assert.deepEqual(on.bypasses.map(({ path }) => path), [
+    "/_emdash/api/plugins/example-commerce/checkout/guest/cart",
+    "/_emdash/api/plugins/example-commerce/checkout/guest/prepare",
+    "/_emdash/api/plugins/example-commerce/orders/lookup",
+    "/webhooks/stripe",
+  ]);
+  assert.equal(on.bypasses.some(({ path }) => path.includes("*") || path.split("/").includes("admin")), false);
+  assert.deepEqual(on.invalid.map(({ route }) => route.path), [
+    "/_emdash/api/plugins/example-commerce/admin",
+    "/_emdash/api/plugins/example-commerce/admin/orders",
+    "/_emdash/api/plugins/" + "*",
+    "/_emdash/api/plugins/example-commerce/" + "*",
+    "/_emdash/api/plugins/dinkus-payments/admin",
+  ]);
+});
+
+test("Access probe evaluation passes protected probes and fails closed on worker-reached probes", async () => {
+  const { accessCheckFailures, isAccessProtected, planAccessProbes } = await import("../../scripts/lib/access-policy.mjs");
+  assert.equal(isAccessProtected({ status: 302, location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" }), true);
+  assert.equal(isAccessProtected({ status: 403, location: null }), true);
+  assert.equal(isAccessProtected({ status: 302, location: "https://example.com/" }), false);
+  assert.equal(isAccessProtected({ status: 200, location: null }), false);
+  assert.equal(isAccessProtected({ status: 404, location: null }), false);
+  const bypasses = [
+    { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", methods: ["POST"], surface: "registry" },
+    { path: "/webhooks/stripe", methods: ["POST"], surface: "hosted", auth: "provider-signature" },
+  ];
+  const plan = planAccessProbes(bypasses);
+  assert.deepEqual(plan.allowed.map(({ path }) => path), [
+    "/_emdash/api/plugins/example-commerce/checkout/guest/cart",
+    "/webhooks/stripe",
+  ]);
+  assert.deepEqual(plan.protected.map(({ path }) => path), [
+    "/_emdash/api/plugins/__probe__",
+    "/_emdash/api/plugins/example-commerce/admin",
+  ]);
+  assert.deepEqual(planAccessProbes([]).protected.map(({ path }) => path), [
+    "/_emdash/api/plugins/__probe__",
+    "/_emdash/api/plugins/__probe__/admin",
+  ]);
+  const passing = [
+    { path: "/_emdash/api/plugins/__probe__", kind: "protected", status: 302, location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" },
+    { path: "/_emdash/api/plugins/example-commerce/admin", kind: "protected", status: 403, location: null },
+    { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", kind: "allowed", status: 400, location: null },
+    { path: "/webhooks/stripe", kind: "allowed", status: 400, location: null },
+  ];
+  assert.deepEqual(accessCheckFailures(passing), []);
+  for (const leaked of [200, 404]) {
+    const failures = accessCheckFailures([
+      { path: "/_emdash/api/plugins/__probe__", kind: "protected", status: leaked, location: null },
+      { path: "/_emdash/api/plugins/example-commerce/admin", kind: "protected", status: 403, location: null },
+    ]);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], /__probe__/u);
+  }
+  const blocked = accessCheckFailures([
+    { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", kind: "allowed", status: 302, location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" },
+  ]);
+  assert.equal(blocked.length, 1);
+  assert.match(blocked[0], /checkout\/guest\/cart/u);
+});
+
 test("static wrapper metadata, duplicates, missing wrappers and syntax errors fail safely", async () => {
   const { extractCommerceRoutes } = await import("../../scripts/access-route-extractor.mjs");
   const dir = await mkdtemp(join(tmpdir(), "access-static-boundary-"));

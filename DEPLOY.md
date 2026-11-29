@@ -10,10 +10,55 @@ A Registry store's generated config (`runs/registry/wrangler.jsonc`, [Registry b
 
 1. With `PAYMENTS_UNAVAILABLE=1` (the shipping default), keep all of
    `/_emdash*` behind Access. There are no exceptions, and nothing needs to be
-   generated.
+   generated. The generator proves this mode: `--checkout=off` always emits
+   `bypasses: []`.
 2. When checkout is enabled, add only the exact routes marked `public` by the
-   **installed** Commerce and Payments artifacts. Never create a plugin-wide
-   exception.
+   **installed** Commerce and Payments artifacts (the Commerce shopper cart,
+   checkout and order-status routes, plus the Payments provider
+   notification route). Never create a plugin-wide exception: no trailing
+   wildcard under the plugins prefix, and no trailing wildcard under a single
+   named plugin either. One bypass per exact path, nothing else.
+
+## Generating the exact bypass checklist
+
+```sh
+# Checkout off: zero bypasses.
+node scripts/verify-access-routes.mjs --checkout=off
+# Checkout on, from installed-artifact route manifests (deterministic, sorted):
+node scripts/verify-access-routes.mjs --checkout=on \
+  --commerce-manifest=path/to/commerce-route-manifest.json \
+  --payments-manifest=path/to/payments-route-manifest.json
+pnpm access:bypasses   # human checklist for both modes
+```
+
+Each manifest route is `{ "path", "public", "method" | "methods", "surface",
+"auth" }`. The shared policy in `scripts/lib/access-policy.mjs` treats
+manifest input as untrusted: only `public: true` routes with one exact
+literal path and explicit methods become bypasses. Wildcards, placeholders,
+plugin-wide paths and routes with an `admin` path segment are refused and
+fail `--check`; routes without a public/admin declaration are never emitted.
+
+## Proving a deployed store with `verify-site`
+
+After a separately authorized operator applies the exact Access rules, prove
+the live store holds the line (read-only; this changes nothing in
+Cloudflare):
+
+```sh
+node scripts/verify-access-routes.mjs --checkout=on \
+  --commerce-manifest=path/to/commerce-route-manifest.json \
+  --payments-manifest=path/to/payments-route-manifest.json > /tmp/access-policy.json
+bin/verify-site https://example.com --check-access --access-bypasses=/tmp/access-policy.json
+# Checkout off (zero bypasses): bin/verify-site https://example.com --check-access
+```
+
+With `--check-access`, `verify-site` probes the admin route of each
+allowlisted plugin plus the arbitrary path `/_emdash/api/plugins/__probe__`:
+each must be Access-protected (`302` to a `*.cloudflareaccess.com` host or
+`403`), while each allowlisted exact public route must reach the Worker
+instead. The check fails closed if a probe returns `200`/`404` — the
+signature of a wildcard bypass leaking plugin routes. Without
+`--check-access` the check is `SKIP`, so loopback preview runs stay valid.
 
 ## Source preview (not deployment authority)
 
