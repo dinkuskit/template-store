@@ -18,7 +18,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { extractCommerceRoutes } from "./access-route-extractor.mjs";
-import { deriveBypasses, normalizeManifestRoutes } from "./lib/access-policy.mjs";
+import { assessSuppliedCommerceManifest, deriveBypasses, normalizeManifestRoutes, readInstalledCommerce } from "./lib/access-policy.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const commerceRoot = process.env.ACCESS_ROUTES_COMMERCE_ROOT
@@ -81,9 +81,15 @@ let commerce = [];
 let payments = [];
 let extractionUnsupported = [];
 let unresolvedRouteIds = [];
+let manifestDecision = null;
 try {
   if (commerceManifestArg) {
-    commerce = normalizeManifestRoutes(readManifest(commerceManifestArg), "commerce");
+    const supplied = readManifest(commerceManifestArg);
+    const installed = readInstalledCommerce(root, process.env);
+    manifestDecision = assessSuppliedCommerceManifest(supplied, installed);
+    commerce = manifestDecision.deploymentReady
+      ? manifestDecision.routes
+      : (supplied && Array.isArray(supplied.routes) ? normalizeManifestRoutes({ routes: supplied.routes }, "commerce") : []);
   } else {
     const extracted = extractCommerceRoutes(commercePlugin);
     commerce = extracted.routes;
@@ -107,23 +113,36 @@ function commerceSourceCommit() {
   return head.status === 0 ? head.stdout.trim() : null;
 }
 
-// Without an installed Commerce manifest the Commerce side comes from a
-// source checkout, so the output is a review preview, not Access authority.
+// A supplied file is deployment authority only when it matches the installed
+// Commerce artifact's identity, digest, and routes. Anything else stays a preview.
 const sourceCommit = commerceSourceCommit();
+const manifestReady = manifestDecision?.deploymentReady === true;
 const policy = {
-  authority: commerceManifestArg
+  authority: manifestReady
     ? {
       kind: "installed-manifest",
       commerceSourceCommit: null,
       deploymentReady: true,
-      reason: "Commerce routes come from the supplied installed-artifact route manifest.",
+      package: manifestDecision.identity.package,
+      version: manifestDecision.identity.version,
+      plugin: manifestDecision.identity.plugin,
+      runtimeId: manifestDecision.identity.runtimeId,
+      sha256: manifestDecision.identity.sha256,
+      reason: "Commerce route manifest matches the installed artifact identity, digest, and routes.",
     }
-    : {
-      kind: "source-pin",
-      commerceSourceCommit: sourceCommit,
-      deploymentReady: false,
-      reason: "Commerce routes come from a source checkout; live Access rules need the installed Commerce route manifest with artifact identity (dinkuskit/commerce#79).",
-    },
+    : commerceManifestArg
+      ? {
+        kind: "unbound-manifest",
+        commerceSourceCommit: null,
+        deploymentReady: false,
+        reason: `Commerce manifest is not deployment authority: ${(manifestDecision?.problems ?? ["manifest was not checked"]).join("; ")}.`,
+      }
+      : {
+        kind: "source-pin",
+        commerceSourceCommit: sourceCommit,
+        deploymentReady: false,
+        reason: "Commerce routes come from a source checkout; live Access rules need the installed Commerce route manifest with artifact identity (dinkuskit/commerce#79).",
+      },
   mode,
   bypasses: mode === "checkout-off" ? [] : on.bypasses,
   checkoutDisabled: { bypasses: [] },
@@ -138,9 +157,15 @@ const policy = {
 };
 
 if (format === "markdown") {
-  console.log("# Access route policy preview (source pin, not deployment authority)\n");
-  console.log(`Commerce source commit: \`${policy.authority.commerceSourceCommit ?? "unknown"}\`. Do not apply these rows as live Access rules; checkout-on exceptions need the installed Commerce route manifest (dinkuskit/commerce#79).\n`);
-  console.log("Checkout off: no `/_emdash` exceptions.\n\nCheckout on (preview): exact public routes derived from plugin source:\n");
+  console.log(manifestReady
+    ? "# Access route policy (installed manifest)\n"
+    : "# Access route policy preview (not deployment authority)\n");
+  console.log(manifestReady
+    ? `Installed ${policy.authority.package}@${policy.authority.version} (${policy.authority.runtimeId}, sha256 \`${policy.authority.sha256}\`).\n`
+    : `Commerce source commit: \`${policy.authority.commerceSourceCommit ?? "unknown"}\`. Do not apply these rows as live Access rules; checkout-on exceptions need the installed Commerce route manifest (dinkuskit/commerce#79).\n`);
+  console.log(manifestReady
+    ? "Checkout off: no `/_emdash` exceptions.\n\nCheckout on: exact public routes from the installed artifact, under its Registry runtime id:\n"
+    : "Checkout off: no `/_emdash` exceptions.\n\nCheckout on (preview): exact public routes derived from plugin source:\n");
   console.log("| Surface | Method | Exact path | Authentication declaration |\n| --- | --- | --- | --- |");
   for (const route of publicRoutes) console.log(`| ${route.surface ?? "registry"} | ${route.methods.join(", ")} | \`${route.path}\` | ${route.auth ? `public, ${route.auth}` : "public"} |`);
   for (const { route, problem } of invalid) console.log(`| blocked | ${(route.methods ?? []).join(", ") || "unknown"} | \`${String(route.path)}\` | **refused: ${problem}** |`);
@@ -168,7 +193,8 @@ if (format === "checklist") {
 }
 
 if (format === "json") console.log(JSON.stringify(policy, null, 2));
-if (check && (wildcard || undeclared.length > 0 || unresolved.length > 0 || invalid.length > 0 || extractionUnsupported.length > 0)) {
+if (check && (wildcard || undeclared.length > 0 || unresolved.length > 0 || invalid.length > 0 || extractionUnsupported.length > 0 || (commerceManifestArg && !manifestReady))) {
+  if (commerceManifestArg && !manifestReady) fail(policy.authority.reason);
   if (wildcard) fail("a wildcard plugin bypass is present");
   for (const { route, problem } of invalid) fail(`refused public route ${JSON.stringify(route.path)}: ${problem}`);
   if (unresolved.length) fail(`route id(s) could not be resolved: ${unresolved.map((route) => route.constant).join(", ")}`);

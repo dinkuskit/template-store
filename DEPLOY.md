@@ -38,6 +38,16 @@ literal path and explicit methods become bypasses. Wildcards, placeholders,
 plugin-wide paths and routes with an `admin` path segment are refused and
 fail `--check`; routes without a public/admin declaration are never emitted.
 
+`--commerce-manifest` is deployment authority only when the file is the
+installed artifact's `dinkus-commerce/route-manifest@1` document and it
+matches that artifact byte for byte: `plugin` is `dinkus-commerce`,
+`artifact.package` is `@dinkuskit/commerce`, `artifact.version` is the
+store's pinned release, and `artifact.sha256` / `artifact.bytes` match the
+installed `backend.js`. A hand-written, empty (`{"routes":[]}`), stale, or
+unbound file stays `authority.deploymentReady: false` and fails `--check`.
+The manifest's paths use the package slug; a bound manifest is emitted under
+the installed Registry runtime id.
+
 ## Proving a deployed store with `verify-site`
 
 After a separately authorized operator applies the exact Access rules, prove
@@ -52,13 +62,22 @@ bin/verify-site https://example.com --check-access --access-bypasses=/tmp/access
 # Checkout off (zero bypasses): bin/verify-site https://example.com --check-access
 ```
 
-With `--check-access`, `verify-site` probes the admin route of each
-allowlisted plugin plus the arbitrary path `/_emdash/api/plugins/__probe__`:
-each must be Access-protected (`302` to a `*.cloudflareaccess.com` host or
-`403`), while each allowlisted exact public route must reach the Worker
-instead. The check fails closed if a probe returns `200`/`404` — the
-signature of a wildcard bypass leaking plugin routes. Without
-`--check-access` the check is `SKIP`, so loopback preview runs stay valid.
+With `--check-access`, `verify-site` probes `/_emdash/api/plugins/__probe__`
+and every installed plugin route that is not an allowlisted exact public
+path, including when checkout is off and the bypass list is empty. A bypass
+of `/_emdash/api/plugins/<installed-id>/*` therefore fails even if the
+sentinel path stays protected. Protected probes and public routes must be
+Access-protected (`302` to a `*.cloudflareaccess.com` host or `403`) or must
+reach the Worker, respectively. The check fails closed if a protected probe
+returns `200`/`404` — the signature of a wildcard bypass leaking plugin
+routes. Without `--check-access` the check is `SKIP`, so loopback preview
+runs stay valid.
+
+Policy paths must be canonical root-relative paths on the verifier origin.
+`https://` paths, protocol-relative paths, `..` segments, queries, and
+fragments are rejected before any request. `DELETE`, `PUT`, and `PATCH` are
+refused. A route declared as `POST` is probed with `GET`, so the verifier
+stays read-only.
 
 ## Source preview (not deployment authority)
 

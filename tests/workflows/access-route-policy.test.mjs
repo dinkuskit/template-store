@@ -1,13 +1,57 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { pairedCommercePin, pairedCommerceProfile, pairedCommerceRuntimeId } from "../../scripts/lib/paired-commerce.mjs";
 
 const execFileAsync = promisify(execFile);
 const root = new URL("../..", import.meta.url);
+const repo = fileURLToPath(root);
+
+function boundCommerceRoutes() {
+  return [
+    { name: "catalog/public", path: "/_emdash/api/plugins/dinkus-commerce/catalog/public", public: true, methods: ["GET"], surface: "registry", auth: "public" },
+    { name: "checkout/guest/cart", path: "/_emdash/api/plugins/dinkus-commerce/checkout/guest/cart", public: true, methods: ["POST"], surface: "registry", auth: "public" },
+    { name: "admin", path: "/_emdash/api/plugins/dinkus-commerce/admin", public: false, methods: ["POST"], surface: "registry", auth: "emdash", permission: "content:edit_any" },
+    { name: "catalog", path: "/_emdash/api/plugins/dinkus-commerce/catalog", public: false, methods: ["POST"], surface: "registry", auth: "emdash", permission: "content:edit_any" },
+  ];
+}
+
+async function writeInstalledCommerce(dir, { version, sha256, routes = boundCommerceRoutes(), backend = "installed-commerce-backend" } = {}) {
+  const bytes = Buffer.from(backend);
+  const routesWithPaths = routes;
+  const manifest = {
+    schema: "dinkus-commerce/route-manifest@1",
+    plugin: "dinkus-commerce",
+    artifact: {
+      package: "@dinkuskit/commerce",
+      version: version ?? pairedCommercePin(repo).tag.slice(1),
+      file: "backend.js",
+      bytes: bytes.length,
+      sha256: sha256 ?? createHash("sha256").update(bytes).digest("hex"),
+    },
+    routes: routesWithPaths,
+    publicRoutes: routesWithPaths.filter((route) => route.public).map((route) => route.path),
+  };
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "backend.js"), bytes);
+  await writeFile(join(dir, "route-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  return manifest;
+}
+
+function installedCommerceEnv(dir) {
+  const pin = pairedCommercePin(repo);
+  return {
+    ...process.env,
+    DINKUS_COMMERCE_PROFILE: pairedCommerceProfile(pin),
+    ACCESS_ROUTES_INSTALLED_ROOT: dir,
+  };
+}
 
 test("generated Access policy has no plugin wildcard and exposes only declared public Commerce routes", async () => {
   const result = await execFileAsync(process.execPath, ["scripts/verify-access-routes.mjs"], {
@@ -442,10 +486,13 @@ test("checkout-off CLI outputs zero bypasses even with public manifest routes", 
     const off = await execFileAsync(process.execPath, [...args, "--checkout=off"], { cwd: root, encoding: "utf8" });
     const offPolicy = JSON.parse(off.stdout);
     assert.equal(offPolicy.mode, "checkout-off");
+    assert.equal(offPolicy.authority.deploymentReady, false);
+    assert.equal(offPolicy.authority.kind, "unbound-manifest");
     assert.deepEqual(offPolicy.bypasses, []);
     assert.deepEqual(offPolicy.checkoutDisabled.bypasses, []);
     const on = await execFileAsync(process.execPath, [...args, "--checkout=on"], { cwd: root, encoding: "utf8" });
     const onPolicy = JSON.parse(on.stdout);
+    assert.equal(onPolicy.authority.deploymentReady, false);
     assert.equal(onPolicy.mode, "checkout-on");
     assert.deepEqual(onPolicy.bypasses.map(({ path }) => path), [
       "/_emdash/api/plugins/example-commerce/catalog/public",
@@ -505,9 +552,9 @@ test("Access probe evaluation passes protected probes and fails closed on worker
     { path: "/webhooks/stripe", methods: ["POST"], surface: "hosted", auth: "provider-signature" },
   ];
   const plan = planAccessProbes(bypasses);
-  assert.deepEqual(plan.allowed.map(({ path }) => path), [
-    "/_emdash/api/plugins/example-commerce/checkout/guest/cart",
-    "/webhooks/stripe",
+  assert.deepEqual(plan.allowed, [
+    { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", method: "GET", kind: "allowed" },
+    { path: "/webhooks/stripe", method: "GET", kind: "allowed" },
   ]);
   assert.deepEqual(plan.protected.map(({ path }) => path), [
     "/_emdash/api/plugins/__probe__",
@@ -517,6 +564,32 @@ test("Access probe evaluation passes protected probes and fails closed on worker
     "/_emdash/api/plugins/__probe__",
     "/_emdash/api/plugins/__probe__/admin",
   ]);
+  const installedId = "r_gshdrqaldna3r7sn";
+  const checkoutOff = planAccessProbes([], {
+    installedRoutes: [
+      { path: `/_emdash/api/plugins/${installedId}/catalog/public`, methods: ["GET"] },
+      { path: `/_emdash/api/plugins/${installedId}/admin`, methods: ["POST"] },
+      { path: `/_emdash/api/plugins/${installedId}/catalog`, methods: ["POST"] },
+    ],
+  });
+  assert.deepEqual(checkoutOff.allowed, []);
+  assert.deepEqual(checkoutOff.protected.map(({ path, method }) => [path, method]), [
+    ["/_emdash/api/plugins/__probe__", "GET"],
+    [`/_emdash/api/plugins/${installedId}/catalog/public`, "GET"],
+    [`/_emdash/api/plugins/${installedId}/admin`, "GET"],
+    [`/_emdash/api/plugins/${installedId}/catalog`, "GET"],
+  ]);
+  for (const entry of [
+    { path: "https://other.example/resource", methods: ["DELETE"] },
+    { path: "//other.example/resource", methods: ["GET"] },
+    { path: "/_emdash/../secret", methods: ["GET"] },
+    { path: "/_emdash/api/plugins/example/admin?x=1", methods: ["GET"] },
+    { path: "/_emdash/api/plugins/example/admin#frag", methods: ["GET"] },
+    { path: "/_emdash/api/plugins/example/admin", methods: ["PUT"] },
+    { path: "/_emdash/api/plugins/example/admin", methods: ["PATCH"] },
+  ]) {
+    assert.throws(() => planAccessProbes([entry]), /canonical|query|fragment|control|read-only|refused/u);
+  }
   const passing = [
     { path: "/_emdash/api/plugins/__probe__", kind: "protected", status: 302, location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" },
     { path: "/_emdash/api/plugins/example-commerce/admin", kind: "protected", status: 403, location: null },
@@ -593,6 +666,73 @@ export default plugin;`;
     assert.throws(() => extractCommerceRoutes(file), /malformed TypeScript/);
     await writeFile(file, declaration('') + '\nplugin.routes.admin = {};');
     assert.throws(() => extractCommerceRoutes(file), /top-level executable statement/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a commerce manifest is deployment authority only when it matches the installed artifact", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "access-installed-manifest-"));
+  try {
+    const installed = join(dir, "installed");
+    await writeInstalledCommerce(installed);
+    const env = installedCommerceEnv(installed);
+    const runtimeId = pairedCommerceRuntimeId(env, repo);
+    const manifestPath = join(installed, "route-manifest.json");
+    const matched = await execFileAsync(process.execPath, [
+      "scripts/verify-access-routes.mjs",
+      `--commerce-manifest=${manifestPath}`,
+      "--checkout=on",
+      "--check",
+    ], { cwd: root, encoding: "utf8", env });
+    const ready = JSON.parse(matched.stdout);
+    assert.equal(ready.authority.deploymentReady, true);
+    assert.equal(ready.authority.kind, "installed-manifest");
+    assert.equal(ready.authority.version, pairedCommercePin(repo).tag.slice(1));
+    assert.equal(ready.authority.runtimeId, runtimeId);
+    assert.deepEqual(ready.bypasses.map(({ path, methods }) => ({ path, methods })), [
+      { path: `/_emdash/api/plugins/${runtimeId}/catalog/public`, methods: ["GET"] },
+      { path: `/_emdash/api/plugins/${runtimeId}/checkout/guest/cart`, methods: ["POST"] },
+    ]);
+    assert.equal(ready.bypasses.some(({ path }) => path.includes("/admin")), false);
+
+    const stalePath = join(dir, "stale.json");
+    const stale = JSON.parse(await readFile(manifestPath, "utf8"));
+    stale.artifact.version = "0.0.0";
+    await writeFile(stalePath, JSON.stringify(stale));
+    const emptyPath = join(dir, "empty.json");
+    await writeFile(emptyPath, JSON.stringify({ routes: [] }));
+    const unboundPath = join(dir, "unbound.json");
+    await writeFile(unboundPath, JSON.stringify({
+      routes: [{ path: `/_emdash/api/plugins/${runtimeId}/catalog`, public: true, method: "POST", surface: "registry" }],
+    }));
+    const digestDir = join(dir, "digest");
+    await writeInstalledCommerce(digestDir, { sha256: "0".repeat(64) });
+    for (const [label, args, pattern] of [
+      ["stale", [`--commerce-manifest=${stalePath}`], /does not match the installed Commerce artifact/u],
+      ["empty", [`--commerce-manifest=${emptyPath}`], /empty routes are not deployment authority/u],
+      ["unbound", [`--commerce-manifest=${unboundPath}`], /no artifact identity/u],
+      ["digest", [`--commerce-manifest=${join(digestDir, "route-manifest.json")}`], /digest does not match the installed backend/u],
+    ]) {
+      const preview = await execFileAsync(process.execPath, ["scripts/verify-access-routes.mjs", ...args, "--checkout=on"], {
+        cwd: root,
+        encoding: "utf8",
+        env: label === "digest" ? installedCommerceEnv(digestDir) : env,
+      });
+      const policy = JSON.parse(preview.stdout);
+      assert.equal(policy.authority.deploymentReady, false, label);
+      assert.equal(policy.authority.kind, "unbound-manifest", label);
+      assert.match(policy.authority.reason, pattern, label);
+      await assert.rejects(
+        execFileAsync(process.execPath, ["scripts/verify-access-routes.mjs", ...args, "--check"], {
+          cwd: root,
+          encoding: "utf8",
+          env: label === "digest" ? installedCommerceEnv(digestDir) : env,
+        }),
+        (error) => pattern.test(`${error.stdout}\n${error.stderr}`),
+        label,
+      );
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

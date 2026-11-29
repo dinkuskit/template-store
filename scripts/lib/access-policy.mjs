@@ -1,9 +1,21 @@
 // Shared Cloudflare Access bypass policy for the route generator and
 // bin/verify-site. Manifest input is untrusted: a bypass is emitted only
 // for one exact literal public path with explicit methods. Checkout-off
-// mode always derives zero bypasses.
+// mode always derives zero bypasses. A supplied Commerce manifest is
+// deployment authority only after it matches the installed artifact.
+
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pairedCommerceDefaultDir, pairedCommercePin, pairedCommerceRuntimeId } from "./paired-commerce.mjs";
 
 export const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+// Probes are read-only. POST may be declared on a public route, but it is never sent.
+const DECLARED_METHODS = new Set(["GET", "HEAD", "OPTIONS", "POST"]);
+const READ_ONLY_PROBE_METHODS = ["GET", "HEAD", "OPTIONS"];
+export const COMMERCE_ROUTE_SCHEMA = "dinkus-commerce/route-manifest@1";
+export const COMMERCE_PACKAGE = "@dinkuskit/commerce";
+export const COMMERCE_PLUGIN = "dinkus-commerce";
 
 export function normalizeManifestRoutes(manifest, source) {
   if (!manifest || !Array.isArray(manifest.routes)) {
@@ -94,31 +106,240 @@ export function isAccessProtected({ status, location }) {
   }
 }
 
-export function planAccessProbes(bypasses) {
-  const allowed = bypasses.map(({ path, methods }) => ({
-    path,
-    method: Array.isArray(methods) && methods.length > 0 ? methods[0] : "GET",
-    kind: "allowed",
-  }));
-  const plugins = new Set();
-  for (const { path } of bypasses) {
-    const match = /^\/_emdash\/api\/plugins\/([a-z0-9_-]+)\//u.exec(path);
-    if (match) plugins.add(match[1]);
+function sha256(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function policyError(message) {
+  const error = new Error(message);
+  error.code = "ACCESS_POLICY_INVALID";
+  return error;
+}
+
+// Reject anything absoluteUrl() could send to another origin or a non-canonical path.
+export function accessPolicyEntryProblem(entry, origin) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return "policy entry must be an object";
+  const { path, methods } = entry;
+  if (typeof path !== "string" || path.length === 0) return "path must be a canonical root-relative path";
+  if (!path.startsWith("/") || path.startsWith("//") || path.includes("://")) return "path must be a canonical root-relative path";
+  if (/[\u0000-\u001f\u007f\\?#\s]/u.test(path)) return "path must not contain a query, fragment, space, or control character";
+  const segments = path.split("/").slice(1);
+  if (segments.some((part) => part === "" || part === "." || part === "..")) return "path is not a canonical root-relative path";
+  if (!/^\/[A-Za-z0-9._~/-]+$/u.test(path)) return "path is not a canonical root-relative path";
+  let baseUrl;
+  try {
+    baseUrl = new URL(origin);
+  } catch {
+    return "verifier origin is invalid";
   }
-  const protectedPaths = ["/_emdash/api/plugins/__probe__"];
-  if (plugins.size === 0) {
-    protectedPaths.push("/_emdash/api/plugins/__probe__/admin");
-  } else {
-    for (const plugin of [...plugins].sort()) {
-      protectedPaths.push(`/_emdash/api/plugins/${plugin}/admin`);
+  let resolved;
+  try {
+    resolved = new URL(path, baseUrl);
+  } catch {
+    return "path is not a canonical root-relative path";
+  }
+  if (resolved.origin !== baseUrl.origin || resolved.pathname !== path || resolved.search || resolved.hash) {
+    return "path is not a canonical root-relative path on the verifier origin";
+  }
+  if (!Array.isArray(methods) || methods.length === 0 || methods.some((method) => typeof method !== "string")) {
+    return "route must declare explicit HTTP methods";
+  }
+  if (methods.some((method) => !DECLARED_METHODS.has(method))) {
+    return `probe method ${methods.find((method) => !DECLARED_METHODS.has(method))} is not read-only; DELETE, PUT, and PATCH are refused`;
+  }
+  return null;
+}
+
+export function nonMutatingProbeMethod(methods) {
+  for (const method of READ_ONLY_PROBE_METHODS) {
+    if (methods.includes(method)) return method;
+  }
+  return "GET";
+}
+
+function canonicalManifest(manifest) {
+  return JSON.stringify({
+    schema: manifest?.schema ?? null,
+    plugin: manifest?.plugin ?? null,
+    artifact: {
+      package: manifest?.artifact?.package ?? null,
+      version: manifest?.artifact?.version ?? null,
+      file: manifest?.artifact?.file ?? null,
+      bytes: manifest?.artifact?.bytes ?? null,
+      sha256: manifest?.artifact?.sha256 ?? null,
+    },
+    routes: Array.isArray(manifest?.routes)
+      ? manifest.routes.map((route) => ({
+        name: route?.name ?? null,
+        path: route?.path ?? null,
+        public: route?.public ?? null,
+        methods: route?.methods ?? null,
+        surface: route?.surface ?? null,
+        auth: route?.auth ?? null,
+        permission: route?.permission ?? null,
+      }))
+      : null,
+    publicRoutes: manifest?.publicRoutes ?? null,
+  });
+}
+
+function identityProblems(manifest, pinVersion, backend) {
+  const problems = [];
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+    problems.push("manifest must be an object");
+    return problems;
+  }
+  if (manifest.schema !== COMMERCE_ROUTE_SCHEMA) problems.push(`manifest schema must be ${COMMERCE_ROUTE_SCHEMA}`);
+  if (manifest.plugin !== COMMERCE_PLUGIN) problems.push(`manifest plugin must be ${COMMERCE_PLUGIN}`);
+  const artifact = manifest.artifact;
+  if (!artifact || typeof artifact !== "object" || Array.isArray(artifact)) problems.push("manifest has no artifact identity");
+  else {
+    if (artifact.package !== COMMERCE_PACKAGE) problems.push(`artifact package must be ${COMMERCE_PACKAGE}`);
+    if (artifact.version !== pinVersion) problems.push(`artifact version must be the installed release ${pinVersion}`);
+    if (artifact.file !== "backend.js") problems.push("artifact file must be backend.js");
+    if (!Number.isInteger(artifact.bytes) || artifact.bytes < 1) problems.push("artifact bytes must be a positive integer");
+    if (typeof artifact.sha256 !== "string" || !/^[0-9a-f]{64}$/u.test(artifact.sha256)) {
+      problems.push("artifact sha256 must be 64 lowercase hex characters");
+    }
+    if (backend) {
+      if (artifact.bytes !== backend.length) problems.push("artifact bytes do not match the installed backend");
+      if (artifact.sha256 !== sha256(backend)) problems.push("artifact digest does not match the installed backend");
     }
   }
+  if (!Array.isArray(manifest.routes) || manifest.routes.length === 0) problems.push("empty routes are not deployment authority");
+  else if (manifest.routes.some((route) => !route || route.path !== `/_emdash/api/plugins/${COMMERCE_PLUGIN}/${route.name}`)) {
+    problems.push("a route path does not belong to the manifest plugin");
+  }
+  return problems;
+}
+
+export function readInstalledCommerce(root, env = process.env) {
+  const pin = pairedCommercePin(root);
+  const runtimeId = pairedCommerceRuntimeId(env, root);
+  const override = env.ACCESS_ROUTES_INSTALLED_ROOT;
+  const manifestPath = override
+    ? resolve(override, "route-manifest.json")
+    : resolve(pairedCommerceDefaultDir(pin, root), "dist/sandbox/route-manifest.json");
+  const backendPath = override
+    ? resolve(override, "backend.js")
+    : [
+      resolve(pairedCommerceDefaultDir(pin, root), ".tmp/registry-bundle/extracted/backend.js"),
+      resolve(root, ".artifacts/playground-plugins/commerce/package/backend.js"),
+    ].find((candidate) => existsSync(candidate));
+  if (!backendPath || !existsSync(manifestPath) || !existsSync(backendPath)) return null;
+  return {
+    manifest: JSON.parse(readFileSync(manifestPath, "utf8")),
+    backend: readFileSync(backendPath),
+    runtimeId,
+    version: pin.tag.slice(1),
+  };
+}
+
+export function installedCommerceProbeRoutes(root, env = process.env) {
+  let installed;
+  try {
+    installed = readInstalledCommerce(root, env);
+  } catch {
+    return [];
+  }
+  if (!installed || !Array.isArray(installed.manifest.routes)) return [];
+  const routes = [];
+  for (const route of installed.manifest.routes) {
+    if (!route || typeof route.name !== "string" || !/^[A-Za-z0-9._~/-]+$/u.test(route.name)) continue;
+    if (route.name.split("/").some((part) => part === "" || part === "." || part === "..")) continue;
+    routes.push({
+      path: `/_emdash/api/plugins/${installed.runtimeId}/${route.name}`,
+      methods: Array.isArray(route.methods) && route.methods.length > 0 ? route.methods : ["GET"],
+      public: route.public === true,
+    });
+  }
+  return routes;
+}
+
+export function assessSuppliedCommerceManifest(supplied, installed) {
+  const problems = [];
+  if (!installed) problems.push("installed Commerce artifact is not available");
+  if (!supplied?.artifact) problems.push("manifest has no artifact identity");
+  if (Array.isArray(supplied?.routes) && supplied.routes.length === 0) problems.push("empty routes are not deployment authority");
+  if (installed) {
+    problems.push(...identityProblems(installed.manifest, installed.version, installed.backend));
+    if (canonicalManifest(supplied) !== canonicalManifest(installed.manifest)) {
+      problems.push("supplied manifest does not match the installed Commerce artifact");
+    }
+  }
+  const unique = [...new Set(problems)];
+  if (unique.length > 0 || !installed) return { deploymentReady: false, problems: unique, routes: [] };
+  const routes = installed.manifest.routes.map((route) => ({
+    name: route.name,
+    path: `/_emdash/api/plugins/${installed.runtimeId}/${route.name}`,
+    public: route.public === true,
+    methods: Array.isArray(route.methods) ? [...route.methods] : [],
+    surface: route.surface ?? "registry",
+    auth: route.auth ?? null,
+    source: "commerce",
+  }));
+  const derived = deriveBypasses(routes, { checkout: "on" });
+  if (derived.invalid.length > 0 || derived.undeclared.length > 0) {
+    return {
+      deploymentReady: false,
+      problems: ["installed routes failed validation"],
+      routes: [],
+    };
+  }
+  return {
+    deploymentReady: true,
+    problems: [],
+    routes,
+    identity: {
+      package: installed.manifest.artifact.package,
+      version: installed.manifest.artifact.version,
+      plugin: installed.manifest.plugin,
+      runtimeId: installed.runtimeId,
+      sha256: installed.manifest.artifact.sha256,
+    },
+  };
+}
+
+export function planAccessProbes(bypasses, { origin = "https://verify-site.invalid", installedRoutes = [] } = {}) {
+  if (!Array.isArray(bypasses)) throw policyError("access policy bypasses must be an array");
+  const problems = [];
+  bypasses.forEach((entry, index) => {
+    const problem = accessPolicyEntryProblem(entry, origin);
+    if (problem) problems.push(`bypasses[${index}]: ${problem}`);
+  });
+  installedRoutes.forEach((entry, index) => {
+    const problem = accessPolicyEntryProblem({ path: entry?.path, methods: ["GET"] }, origin);
+    if (problem) problems.push(`installedRoutes[${index}]: ${problem}`);
+  });
+  if (problems.length > 0) throw policyError(problems.join("; "));
+  const allowed = bypasses.map(({ path, methods }) => ({
+    path,
+    method: nonMutatingProbeMethod(methods),
+    kind: "allowed",
+  }));
   const allowedPaths = new Set(allowed.map(({ path }) => path));
+  const protectedPaths = ["/_emdash/api/plugins/__probe__"];
+  if (installedRoutes.length > 0) {
+    for (const route of installedRoutes) {
+      if (!allowedPaths.has(route.path)) protectedPaths.push(route.path);
+    }
+  } else {
+    const plugins = new Set();
+    for (const { path } of bypasses) {
+      const match = /^\/_emdash\/api\/plugins\/([a-z0-9_-]+)\//u.exec(path);
+      if (match) plugins.add(match[1]);
+    }
+    if (plugins.size === 0) protectedPaths.push("/_emdash/api/plugins/__probe__/admin");
+    else for (const plugin of [...plugins].sort()) protectedPaths.push(`/_emdash/api/plugins/${plugin}/admin`);
+  }
+  const seen = new Set();
   return {
     allowed,
-    protected: protectedPaths
-      .filter((path) => !allowedPaths.has(path))
-      .map((path) => ({ path, method: "GET", kind: "protected" })),
+    protected: protectedPaths.filter((path) => {
+      if (allowedPaths.has(path) || seen.has(path)) return false;
+      seen.add(path);
+      return true;
+    }).map((path) => ({ path, method: "GET", kind: "protected" })),
   };
 }
 
