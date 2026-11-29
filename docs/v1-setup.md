@@ -24,6 +24,11 @@ and fail closed without their provider; the template never converts their data.
 Purchasing, orders, payment and shipping require the release gates in
 [v1-pairing.md](v1-pairing.md). A working catalog does not mean a working store.
 
+A self-hosted store follows these same steps with two choices outside this
+template: install Commerce (self-hosted) instead of Commerce, and point
+Commerce's Connect at your own sign-in address. See
+[self-hosting](self-hosting.md).
+
 ## Current local developer pilot
 
 Use this exact candidate source checkout, Node 24 and the checked-in pnpm lockfile:

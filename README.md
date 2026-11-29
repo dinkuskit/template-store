@@ -4,6 +4,9 @@ The neutral EmDash storefront starter paired with DinkusKit Commerce. Shipping
 v1 uses authoritative Commerce prices and manual availability with Inventory off.
 The current source pilot is not a released, installable v1 pair. See
 [setup and exact pairing](docs/v1-setup.md) and [demo plan](docs/v1-demo-plan.md).
+For running without the hosted DinkusKit services, see
+[self-hosting](docs/self-hosting.md): install Commerce (self-hosted) and point
+Connect at your own sign-in address; the template itself needs no changes.
 
 Org direction: [Vision](https://github.com/dinkuskit/.github/blob/main/VISION.md)
 and [Roadmap](https://github.com/dinkuskit/.github/blob/main/ROADMAP.md).
