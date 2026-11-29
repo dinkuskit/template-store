@@ -35,6 +35,7 @@ const {
   couponDraft = "",
 } = Astro.props;
 const couponsOn = Boolean(coupons?.on);
+const phoneFieldVisible = requirePhoneNumber || error?.field === "phone";
 const applied = coupons?.results.filter((result) => result.ok) ?? [];
 const refused = coupons?.results.filter((result) => !result.ok) ?? [];
 // Codes the form keeps that Coupons could not check (it did not answer): each still gets a Remove button.
@@ -110,7 +111,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
         <label for="guest-cart-email">Email</label>
         <input id="guest-cart-email" name="email" data-guest-cart-email type="email" maxlength="254" autocomplete="email" value={value("email")} {...invalidAttrs("email")} />
         {fieldError("email") && <p id={errorId("email")} data-guest-cart-contact-error="email" role="alert">{fieldError("email")}</p>}
-        {requirePhoneNumber && (
+        {phoneFieldVisible && (
           <>
             <label for="guest-cart-phone">Phone number</label>
             <input id="guest-cart-phone" name="phone" data-guest-cart-phone type="tel" maxlength="64" autocomplete="tel" inputmode="tel" required value={value("phone")} {...invalidAttrs("phone")} />
