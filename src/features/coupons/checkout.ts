@@ -18,15 +18,34 @@ export type CouponBox = Readonly<{
 
 export const COUPONS_OFF: CouponBox = { on: false, results: [], codes: [], discountMinor: null, freeShipping: false, message: null };
 const UNAVAILABLE = "Discount codes can't be checked right now. Try again, or remove the code to check out without it.";
+/**
+ * Coupons reports `no_items` when none of the slugs it was sent match the code. A line past the 50-slug wire cap
+ * can omit the collection that would have matched, and the ask has no field for the slugs that did not fit, so
+ * that miss is an incomplete check. `minimum` is left as Coupons reported it: Coupons reaches `minimum` only
+ * after a sent slug has already made a line eligible.
+ */
+export const INCOMPLETE_COLLECTION_MEMBERSHIP = "incomplete_collection_membership";
+export const INCOMPLETE_COLLECTION_MESSAGE =
+  "This code is unavailable because a product is in more collections than can be checked. Continue to check out without it.";
 
 export async function couponBoxOn(isPlayground: boolean): Promise<CouponBox> {
   return !isPlayground && await couponsInstalled() ? { ...COUPONS_OFF, on: true } : COUPONS_OFF;
 }
 
+/** A miss against a shortened collection list is not a refusal for the items in the cart. */
+function resultsForShopper(results: readonly CouponResult[], truncated: boolean): CouponResult[] {
+  if (!truncated) return [...results];
+  return results.map((result): CouponResult => {
+    if (result.ok || result.reason !== "no_items") return result;
+    return { code: result.code, ok: false, reason: INCOMPLETE_COLLECTION_MEMBERSHIP, message: INCOMPLETE_COLLECTION_MESSAGE };
+  });
+}
+
 /**
  * Asks Coupons about the codes for this cart. With `hold`, as checkout starts, each code that applies holds a use
- * for this cart and the answer goes to Commerce; `ok` is false when a code was refused or Coupons did not answer,
- * so checkout waits for the shopper.
+ * for this cart and the answer goes to Commerce; `ok` is false when a code was refused, a collection check was
+ * incomplete, or Coupons did not answer, so checkout waits for the shopper. A positive match is kept even when a
+ * line's collections were cut to the wire cap, because the collection that matched was among the slugs sent.
  */
 export async function checkCoupons(
   ctx: ServerCartContext,
@@ -59,20 +78,23 @@ export async function checkCoupons(
     hold,
   }) : null;
   if (!asked) return { box: { ...COUPONS_OFF, on: true, codes, message: UNAVAILABLE }, answer: null, ok: false };
-  const applied = asked.codes.filter((result) => result.ok);
+  const results = resultsForShopper(asked.codes, truncated.length > 0);
+  const applied = results.filter((result) => result.ok);
+  const incomplete = results.some((result) => !result.ok && result.reason === INCOMPLETE_COLLECTION_MEMBERSHIP);
+  const otherRefusal = results.some((result) => !result.ok && result.reason !== INCOMPLETE_COLLECTION_MEMBERSHIP);
   const discount = applied.reduce((sum, result) => sum + BigInt(result.ok ? result.off : "0"), 0n);
   return {
     box: {
       on: true,
-      results: asked.codes,
+      results,
       codes: applied.map((result) => result.code),
       discountMinor: applied.length ? discount.toString() : null,
       freeShipping: applied.some((result) => result.ok && result.freeShipping),
-      message: null,
+      message: incomplete && !otherRefusal ? INCOMPLETE_COLLECTION_MESSAGE : null,
     },
     answer: asked.answer,
     // Every code asked has its own result, every one applies, and an applying code comes with the answer Commerce
     // prices: anything less waits for the shopper rather than starting checkout without the discount shown.
-    ok: asked.codes.length === codes.length && applied.length === codes.length && (!applied.length || asked.answer !== null),
+    ok: results.length === codes.length && applied.length === codes.length && (!applied.length || asked.answer !== null),
   };
 }

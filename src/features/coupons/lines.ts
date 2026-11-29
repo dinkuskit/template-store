@@ -16,13 +16,16 @@ type CategorySet = Readonly<{ categories: readonly string[]; truncatedCategories
 
 /**
  * A product page's published collection slugs for Coupons: every reference page walked by cursor, drafts and
- * invalid slugs left out, repeats dropped and the rest sorted, then capped at the most a Coupons line takes
- * (COUPON_LINE_CATEGORIES_MAX) with the overflow flagged instead of hidden. Null when the walk cannot be
- * trusted (a failed page, a repeated cursor, or still paging at the bound): never a partial set, which could
- * wrongly refuse a collection code, and never more slugs than Coupons takes, which would fail the whole ask.
+ * invalid slugs left out, repeats dropped, and the rest kept in the order the pages returned them. A list that
+ * fits on a Coupons line is sorted. A longer list keeps the first COUPON_LINE_CATEGORIES_MAX slugs in that page
+ * order and flags the overflow: sorting before the cut would drop a collection found on an earlier page.
+ * Null when the walk cannot be trusted (a failed page, a repeated cursor, or still paging at the bound): never
+ * a partial set from a walk that failed, which could wrongly refuse a collection code, and never more slugs
+ * than Coupons takes, which would fail the whole ask.
  */
 async function publishedCategories(entryId: string): Promise<CategorySet | null> {
-  const found = new Set<string>();
+  const found: string[] = [];
+  const seen = new Set<string>();
   const cursors = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; page < MAX_REFERENCE_PAGES; page++) {
@@ -35,12 +38,17 @@ async function publishedCategories(entryId: string): Promise<CategorySet | null>
       // A public read resolves published references only; this keeps a draft out even if one is ever resolved here.
       const status = category.data?.status;
       if (typeof status === "string" && status !== "published") continue;
-      if (CATEGORY_SLUG.test(category.id)) found.add(category.id);
+      if (!CATEGORY_SLUG.test(category.id) || seen.has(category.id)) continue;
+      seen.add(category.id);
+      found.push(category.id);
     }
     const next = result.nextCursor;
     if (next === undefined) {
-      const sorted = [...found].sort((a, b) => a.localeCompare(b));
-      return { categories: sorted.slice(0, COUPON_LINE_CATEGORIES_MAX), truncatedCategories: sorted.length > COUPON_LINE_CATEGORIES_MAX };
+      const truncatedCategories = found.length > COUPON_LINE_CATEGORIES_MAX;
+      const categories = truncatedCategories
+        ? found.slice(0, COUPON_LINE_CATEGORIES_MAX)
+        : [...found].sort((a, b) => a.localeCompare(b));
+      return { categories, truncatedCategories };
     }
     if (!next || cursors.has(next)) return null;
     cursors.add(next);

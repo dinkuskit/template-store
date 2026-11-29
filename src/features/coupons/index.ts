@@ -60,7 +60,8 @@ export const COUPON_LINE_CATEGORIES_MAX = 50;
 /**
  * A checkout line as Coupons takes it: in Commerce's line order, the unit price in whole cents.
  * `truncatedCategories` is the store's own note that the product sits in more published collections than a
- * line can carry; it is never sent to Coupons.
+ * line can carry; it is never sent to Coupons. Checkout does not treat a miss against that shortened list as
+ * proof the code is inapplicable.
  */
 export type CouponLine = Readonly<{
   item: string; product: string; price: string; quantity: number; sale: boolean;

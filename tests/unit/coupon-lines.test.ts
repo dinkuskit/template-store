@@ -89,17 +89,50 @@ describe("coupon lines", () => {
     expect(lines?.[0]).not.toHaveProperty("truncatedCategories");
   });
 
-  it("caps a line at Coupons' 50 slugs, sorted, and flags the truncation", async () => {
+  it("caps a line at the first 50 published slugs in page order and flags the truncation", async () => {
     const published = Array.from({ length: 60 }, (_, n) => slug("cat", n));
+    const firstPage = [...published.slice(30), published[0]!];
+    const secondPage = published.slice(0, 30);
     state.refPages = [
-      { entries: [...published.slice(30), published[0]!].map(pub), nextCursor: "cursor-1" },
-      { entries: published.slice(0, 30).map(pub) },
+      { entries: firstPage.map(pub), nextCursor: "cursor-1" },
+      { entries: secondPage.map(pub) },
     ];
+    const discovery: string[] = [];
+    for (const id of [...firstPage, ...secondPage]) if (!discovery.includes(id)) discovery.push(id);
     const lines = await couponLines(page, {} as never);
-    expect(lines?.[0]?.categories).toEqual(published.slice(0, 50));
+    expect(lines?.[0]?.categories).toEqual(discovery.slice(0, 50));
     expect(lines?.[0]?.categories).toHaveLength(50);
+    expect(lines?.[0]?.categories).toContain("cat-59");
+    expect(lines?.[0]?.categories).not.toContain("cat-29");
     expect(lines?.[0]?.truncatedCategories).toBe(true);
     expect(lines?.[0]).toMatchObject({ item: "mug", product: "prod-mug", price: "1800", quantity: 2, sale: false });
+  });
+
+  it("keeps z-sale from page 1 when the 51st published collection is on page 2", async () => {
+    const pageOne = [...Array.from({ length: 49 }, (_, n) => slug("cat", n)), "z-sale"];
+    state.refPages = [
+      { entries: pageOne.map(pub), nextCursor: "cursor-1" },
+      { entries: [pub("cat-49")] },
+    ];
+    const lines = await couponLines(page, {} as never);
+    expect(lines?.[0]?.categories).toEqual(pageOne);
+    expect(lines?.[0]?.categories).toContain("z-sale");
+    expect(lines?.[0]?.categories).not.toContain("cat-49");
+    expect(lines?.[0]?.truncatedCategories).toBe(true);
+  });
+
+  it("sends every published collection when two pages stay within the 50 slug cap", async () => {
+    const pageOne = Array.from({ length: 20 }, (_, n) => slug("cat", n));
+    const pageTwo = [...Array.from({ length: 10 }, (_, n) => slug("cat", n + 20)), "z-sale"];
+    state.refPages = [
+      { entries: pageOne.map(pub), nextCursor: "cursor-1" },
+      { entries: pageTwo.map(pub) },
+    ];
+    const lines = await couponLines(page, {} as never);
+    expect(lines?.[0]?.categories).toEqual([...pageOne, ...pageTwo].sort((a, b) => a.localeCompare(b)));
+    expect(lines?.[0]?.categories).toContain("z-sale");
+    expect(lines?.[0]?.categories).toContain("cat-29");
+    expect(lines?.[0]).not.toHaveProperty("truncatedCategories");
   });
 
   it("fails closed on a cyclic cursor instead of looping or sending a partial set", async () => {
