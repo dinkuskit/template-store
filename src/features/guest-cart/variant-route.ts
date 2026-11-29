@@ -32,11 +32,14 @@ export const getVariant: APIRoute = async (context) => {
       : new Response("Unavailable", { status: 503, headers: NO_STORE });
   }
   if (!product?.page) return notFound();
+  // Commerce can resolve a member to its family without listing that member (e.g. no Regular price).
+  const listedMember = product.variants?.some((member) => member.id === id);
+  if (id !== product.id && !listedMember) return notFound();
   const pages = await getEmDashCollection<"products", Record<string, unknown>>("products", { status: "published" });
   const page = pages.entries.find((entry) => entry.data.id === product.page);
   const path = page ? productPath(page.id) : null;
   if (!path) return notFound();
-  const variant = product.variants?.some((member) => member.id === id) ? `?variant=${encodeURIComponent(id)}` : "";
+  const variant = listedMember ? `?variant=${encodeURIComponent(id)}` : "";
   const url = `${path}${variant}`;
   return asJson
     ? Response.json({ ok: true, url }, { headers: NO_STORE })

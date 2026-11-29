@@ -37,6 +37,17 @@ describe("the /variants/<id> link", () => {
     expect(await product.json()).toEqual({ ok: true, url: "/products/sized-tee" });
   });
 
+  it("does not substitute the product page for a member omitted from Commerce's public family", async () => {
+    readProduct.mockResolvedValue({ id: "prod_tee", page: "01TEEPAGE", variants: [{ id: "var_m" }] });
+    const html = await call("var_l");
+    expect(html.status).toBe(404);
+    expect(html.headers.get("location")).toBeNull();
+    expect(html.headers.get("cache-control")).toBe("no-store");
+    const json = await call("var_l", "application/json");
+    expect(json.status).toBe(404);
+    expect(await json.json()).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+  });
+
   it("answers 404 for an unknown item or an unpublished page, and 503 when Commerce cannot answer", async () => {
     readProduct.mockResolvedValue(null);
     expect((await call("nope")).status).toBe(404);
