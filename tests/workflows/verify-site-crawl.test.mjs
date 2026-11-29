@@ -659,6 +659,12 @@ test("foreign, protocol-relative, traversal, and DELETE policies are rejected be
     [{ path: "/_emdash/api/plugins/example/admin", methods: ["PATCH"] }],
     { mode: "checkout-on", bypasses: [{ path: "https://other.example/resource", methods: ["DELETE"] }] },
     { mode: "checkout-off", bypasses: [{ path: "https://other.example/resource", methods: ["DELETE"] }] },
+    [{ path: "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/admin", methods: ["GET"] }],
+    [{ path: "/_emdash/admin", methods: ["GET"] }],
+    [{ path: "/_emdash/api/admin", methods: ["GET"] }],
+    [{ path: "/_emdash/api/auth/me", methods: ["GET"] }],
+    { mode: "checkout-on", bypasses: [{ path: "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/admin", methods: ["GET"] }] },
+    { mode: "checkout-off", bypasses: [], checkoutEnabled: { bypasses: [{ path: "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/admin", methods: ["GET"] }] } },
   ];
   for (const policy of policies) {
     const dir = await mkdtemp(join(tmpdir(), "verify-site-policy-"));
@@ -766,4 +772,39 @@ test("mixed installed beta plus stable policy probes both plugin ids and catches
     await new Promise((done) => heldServer.server.close(done));
   }
   await rm(dir, { recursive: true, force: true });
+});
+
+test("verify-site rejects a bare administrative bypass policy before making a request", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "verify-site-admin-bypass-"));
+  let fetches = 0;
+  const { server, origin } = await listen((req, res) => {
+    fetches += 1;
+    res.writeHead(500).end(req.method ?? "");
+  });
+  try {
+    const policyFile = join(dir, "policy.json");
+    await writeFile(policyFile, JSON.stringify([
+      { path: "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/admin", methods: ["GET"] },
+    ]));
+    const result = await runVerifier(origin, ["--check-access", `--access-bypasses=${policyFile}`]);
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /FAIL Cloudflare Access enforcement \(#45\)/);
+    assert.match(result.stdout, /admin or protected route must not be an Access bypass/u);
+    assert.equal(result.stdout.includes("PASS Cloudflare Access enforcement (#45)"), false);
+    assert.equal(fetches, 0, result.stdout + result.stderr);
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
+  // A bare array of legitimate public routes still passes cleanly.
+  const legitPolicy = join(dir, "legit-policy.json");
+  await writeFile(legitPolicy, JSON.stringify(ACCESS_BYPASSES.bypasses));
+  const heldServer = await listen(accessFixture(null));
+  try {
+    const held = await runVerifier(heldServer.origin, ["--check-access", `--access-bypasses=${legitPolicy}`]);
+    assert.equal(held.status, 0, held.stdout + held.stderr);
+    assert.match(held.stdout, /PASS Cloudflare Access enforcement \(#45\)/);
+  } finally {
+    await new Promise((done) => heldServer.server.close(done));
+    await rm(dir, { recursive: true, force: true });
+  }
 });

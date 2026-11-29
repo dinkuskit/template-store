@@ -3,6 +3,9 @@
 // for one exact literal public path with explicit methods. Checkout-off
 // mode always derives zero bypasses. A supplied Commerce manifest is
 // deployment authority only after it matches the installed artifact.
+// Administrative and other protected routes are rejected as bypasses and
+// kept in the protected probe set by accessPolicyEntryProtected, a hard
+// invariant no supplied policy array can weaken.
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -17,6 +20,30 @@ const READ_ONLY_PROBE_METHODS = ["GET", "HEAD", "OPTIONS"];
 export const COMMERCE_ROUTE_SCHEMA = "dinkus-commerce/route-manifest@1";
 export const COMMERCE_PACKAGE = "@dinkuskit/commerce";
 export const COMMERCE_PLUGIN = "dinkus-commerce";
+
+// Policy-independent classification of routes that must stay behind
+// Cloudflare Access. Under /_emdash only one exact route below a named
+// plugin may ever be public, and no public route may carry an admin
+// segment. That one rule covers the admin UI, plugin admin routes, and
+// the CMS auth, setup, schema, content, and settings APIs, so a supplied
+// policy never gets to name (or un-name) a protected route.
+export function accessPolicyEntryProtected(path) {
+  if (typeof path !== "string") return true;
+  const segments = path.split("/").slice(1).map((part) => part.toLowerCase());
+  if (segments.includes("admin")) return true;
+  if (path.toLowerCase().includes("dev-bypass")) return true;
+  if (segments[0] === "_emdash") {
+    return !(
+      segments[1] === "api" &&
+      segments[2] === "plugins" &&
+      /^[a-z0-9_-]+$/u.test(segments[3] ?? "") &&
+      segments[3] !== "__probe__" &&
+      segments.length > 4
+    );
+  }
+  if (segments[0] === "api" && ["auth", "schema", "proof"].includes(segments[1] ?? "")) return true;
+  return false;
+}
 
 export function normalizeManifestRoutes(manifest, source) {
   if (!manifest || !Array.isArray(manifest.routes)) {
@@ -62,8 +89,8 @@ export function bypassProblem(route) {
   } else {
     return `unknown surface ${JSON.stringify(surface)}`;
   }
-  if (path.split("/").includes("admin")) {
-    return "admin route must not be an Access bypass";
+  if (accessPolicyEntryProtected(path)) {
+    return "admin or protected route must not be an Access bypass";
   }
   if (route.source === "payments" && route.auth !== "provider-signature") {
     return "public Payments route must declare auth exactly as provider-signature";
@@ -147,6 +174,18 @@ export function accessPolicyEntryProblem(entry, origin) {
   }
   if (methods.some((method) => !DECLARED_METHODS.has(method))) {
     return `probe method ${methods.find((method) => !DECLARED_METHODS.has(method))} is not read-only; DELETE, PUT, and PATCH are refused`;
+  }
+  return null;
+}
+
+// Validation for entries a caller proposes as Access bypasses. Canonical
+// shape alone is not enough: a protected route is refused here, before it
+// can reach probe planning or subtract itself from the protected probes.
+export function accessPolicyBypassProblem(entry, origin) {
+  const problem = accessPolicyEntryProblem(entry, origin);
+  if (problem) return problem;
+  if (accessPolicyEntryProtected(entry.path)) {
+    return "admin or protected route must not be an Access bypass";
   }
   return null;
 }
@@ -339,8 +378,11 @@ export function planAccessProbes(bypasses, { origin = "https://verify-site.inval
   if (!Array.isArray(installedRoutes)) throw policyError("installedRoutes must be an array");
   if (!Array.isArray(pinnedRoutes)) throw policyError("pinnedRoutes must be an array");
   const problems = [];
+  // Reject administrative and other protected bypass entries first, before
+  // the protected probe set is computed, so no policy entry can subtract
+  // a protected route from verification.
   bypasses.forEach((entry, index) => {
-    const problem = accessPolicyEntryProblem(entry, origin);
+    const problem = accessPolicyBypassProblem(entry, origin);
     if (problem) problems.push(`bypasses[${index}]: ${problem}`);
   });
   installedRoutes.forEach((entry, index) => {
@@ -351,6 +393,19 @@ export function planAccessProbes(bypasses, { origin = "https://verify-site.inval
     const problem = accessPolicyEntryProblem({ path: entry?.path, methods: ["GET"] }, origin);
     if (problem) problems.push(`pinnedRoutes[${index}]: ${problem}`);
   });
+  // Installed and pinned discovery, never the supplied policy, decides
+  // which discovered routes are non-public. A bypass naming such a route
+  // is a conflict to refuse, not an instruction to stop probing it.
+  const authoritativeNonPublic = new Set(
+    [...installedRoutes, ...pinnedRoutes]
+      .filter((route) => route?.public === false && typeof route.path === "string")
+      .map((route) => route.path),
+  );
+  bypasses.forEach((entry, index) => {
+    if (entry && authoritativeNonPublic.has(entry.path)) {
+      problems.push(`bypasses[${index}]: route is declared non-public by installed or pinned discovery and must not be an Access bypass`);
+    }
+  });
   if (problems.length > 0) throw policyError(problems.join("; "));
   const allowed = bypasses.map(({ path, methods }) => ({
     path,
@@ -358,34 +413,41 @@ export function planAccessProbes(bypasses, { origin = "https://verify-site.inval
     kind: "allowed",
   }));
   const allowedPaths = new Set(allowed.map(({ path }) => path));
+  // Mandatory probes are probed even if a path also appears in the bypass
+  // list; subtraction below may only retire ordinary public candidates.
+  const mandatoryPaths = new Set(["/_emdash/api/plugins/__probe__"]);
   const protectedPaths = ["/_emdash/api/plugins/__probe__"];
   const plugins = new Set();
   for (const { path } of bypasses) {
     const match = /^\/_emdash\/api\/plugins\/([a-z0-9_-]+)\//u.exec(path);
     if (match) plugins.add(match[1]);
   }
-  for (const plugin of [...plugins].sort()) protectedPaths.push(`/_emdash/api/plugins/${plugin}/admin`);
-  for (const route of installedRoutes) {
-    if (!allowedPaths.has(route.path)) protectedPaths.push(route.path);
+  for (const plugin of [...plugins].sort()) {
+    const adminPath = `/_emdash/api/plugins/${plugin}/admin`;
+    mandatoryPaths.add(adminPath);
+    protectedPaths.push(adminPath);
   }
-  for (const route of pinnedRoutes) {
-    if (!allowedPaths.has(route.path)) protectedPaths.push(route.path);
-  }
-  const hasConcretePluginProbe = protectedPaths.some(
-    (path) => /^\/_emdash\/api\/plugins\/[a-z0-9_-]+\//u.test(path) && !path.startsWith("/_emdash/api/plugins/__probe__"),
+  const addProtectedRoute = (route) => {
+    const mandatory = route.public === false || accessPolicyEntryProtected(route.path);
+    if (mandatory) mandatoryPaths.add(route.path);
+    if (mandatory || !allowedPaths.has(route.path)) protectedPaths.push(route.path);
+  };
+  for (const route of installedRoutes) addProtectedRoute(route);
+  for (const route of pinnedRoutes) addProtectedRoute(route);
+  const seen = new Set();
+  const protectedProbes = protectedPaths.filter((path) => {
+    if (seen.has(path)) return false;
+    if (allowedPaths.has(path) && !mandatoryPaths.has(path)) return false;
+    seen.add(path);
+    return true;
+  }).map((path) => ({ path, method: "GET", kind: "protected" }));
+  const hasConcretePluginProbe = protectedProbes.some(
+    ({ path }) => /^\/_emdash\/api\/plugins\/[a-z0-9_-]+\//u.test(path) && !path.startsWith("/_emdash/api/plugins/__probe__"),
   );
   if (!hasConcretePluginProbe) {
     throw policyError("Access enforcement coverage cannot be established: no concrete plugin protected probe could be derived from bypasses, installed routes, or the pinned plugin registry; refusing to pass with only sentinel probes");
   }
-  const seen = new Set();
-  return {
-    allowed,
-    protected: protectedPaths.filter((path) => {
-      if (allowedPaths.has(path) || seen.has(path)) return false;
-      seen.add(path);
-      return true;
-    }).map((path) => ({ path, method: "GET", kind: "protected" })),
-  };
+  return { allowed, protected: protectedProbes };
 }
 
 // observations: [{ path, kind: "protected" | "allowed", status, location }]

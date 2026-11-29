@@ -787,3 +787,78 @@ test("checkout-off without installed routes falls back to pinned probes and fail
     await rm(emptyDir, { recursive: true, force: true });
   }
 });
+
+test("administrative bypass entries are rejected before protected probes are computed", async () => {
+  const { accessPolicyBypassProblem, accessPolicyEntryProtected, deriveBypasses, normalizeManifestRoutes, planAccessProbes } = await import("../../scripts/lib/access-policy.mjs");
+  const betaAdmin = "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/admin";
+  const pinnedRoutes = [{ path: betaAdmin, methods: ["GET"], public: false }];
+  const administrative = [
+    betaAdmin,
+    `${betaAdmin}/orders`,
+    "/_emdash/api/plugins/example-commerce/Admin",
+    "/_emdash/admin",
+    "/_emdash/admin/settings",
+    "/_emdash/api/admin",
+    "/_emdash/api/auth",
+    "/_emdash/api/auth/me",
+    "/_emdash/api/setup",
+    "/_emdash/api/setup/dev-bypass",
+    "/_emdash/api/schema/collections",
+    "/_emdash/api/content/products",
+    "/_emdash/api/settings/email",
+    "/_emdash/api/plugins/__probe__",
+    "/_emdash/api/plugins/r_fjzjvld3ssb4j63o",
+    "/_emdash",
+  ];
+  for (const path of administrative) {
+    assert.equal(accessPolicyEntryProtected(path), true, path);
+    assert.match(accessPolicyBypassProblem({ path, methods: ["GET"] }, "https://verify-site.invalid") ?? "", /must not be an Access bypass/u, path);
+    // Bare policy array, with no discovery context to rescue the plan.
+    assert.throws(
+      () => planAccessProbes([{ path, methods: ["GET"] }]),
+      (error) => error.code === "ACCESS_POLICY_INVALID" && /must not be an Access bypass/u.test(error.message),
+      path,
+    );
+    // The same entry beside the pinned probe it targets: rejected, never subtracted.
+    assert.throws(
+      () => planAccessProbes([{ path, methods: ["GET"] }], { pinnedRoutes }),
+      /must not be an Access bypass/u,
+      path,
+    );
+  }
+  // A bypass may not redeclare an installed non-public route as public.
+  assert.throws(
+    () => planAccessProbes(
+      [{ path: "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog", methods: ["GET"] }],
+      { installedRoutes: [{ path: "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog", methods: ["POST"], public: false }] },
+    ),
+    /declared non-public/u,
+  );
+  // Manifest derivation refuses the same administrative routes as public.
+  const derived = deriveBypasses(normalizeManifestRoutes({ routes: [
+    { path: betaAdmin, public: true, method: "GET", surface: "registry" },
+    { path: "/_emdash/api/auth/me", public: true, method: "GET", surface: "registry" },
+    { path: "/_emdash/admin", public: true, method: "GET", surface: "hosted" },
+    { path: "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/catalog/public", public: true, method: "GET", surface: "registry" },
+  ] }, "commerce"), { checkout: "on" });
+  assert.deepEqual(derived.bypasses.map(({ path }) => path), [
+    "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/catalog/public",
+  ]);
+  assert.deepEqual(derived.invalid.map(({ route }) => route.path), [
+    betaAdmin,
+    "/_emdash/api/auth/me",
+    "/_emdash/admin",
+  ]);
+  // Legitimate public storefront and plugin bypasses still pass, and the
+  // pinned admin probe survives planning untouched.
+  const legitimate = [
+    { path: "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/catalog/public", methods: ["GET"], surface: "registry" },
+    { path: "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/checkout/guest/cart", methods: ["POST"], surface: "registry" },
+    { path: "/webhooks/stripe", methods: ["POST"], surface: "hosted", auth: "provider-signature" },
+  ];
+  for (const { path } of legitimate) assert.equal(accessPolicyEntryProtected(path), false, path);
+  const plan = planAccessProbes(legitimate, { pinnedRoutes });
+  assert.deepEqual(plan.allowed.map(({ path }) => path), legitimate.map(({ path }) => path));
+  assert.ok(plan.protected.some(({ path }) => path === betaAdmin), "pinned admin probe retained");
+  assert.equal(plan.allowed.some(({ path }) => path === betaAdmin), false);
+});

@@ -27,7 +27,7 @@ registerHooks({
   },
 });
 
-const { accessCheckFailures, accessPolicyEntryProblem, installedCommerceDiscovery, pinnedCommerceDiscovery, planAccessProbes } = await import("../scripts/lib/access-policy.mjs");
+const { accessCheckFailures, accessPolicyBypassProblem, installedCommerceDiscovery, pinnedCommerceDiscovery, planAccessProbes } = await import("../scripts/lib/access-policy.mjs");
 const { DEMO_PRODUCTS } = await import("../scripts/demo-seed-policy.ts");
 const { demoPlaceholderImage, demoProductKind } = await import("../src/features/playground/demo-products.ts");
 const { buildMerchCollections } = await import("../src/features/store-shell/merch-catalog.ts");
@@ -355,13 +355,15 @@ async function verifyProductImages() {
   }
 }
 
+// Bypass entries must be canonical and never administrative or otherwise
+// protected, including entries a checkout-off policy would discard.
 function rejectPolicyEntries(entries, label) {
   if (!Array.isArray(entries)) {
     throw Object.assign(new Error(`${label} must be an array`), { code: "ACCESS_POLICY_INVALID" });
   }
   const problems = [];
   entries.forEach((entry, index) => {
-    const problem = accessPolicyEntryProblem(entry, base);
+    const problem = accessPolicyBypassProblem(entry, base);
     if (problem) problems.push(`${label}[${index}]: ${problem}`);
   });
   if (problems.length > 0) {
