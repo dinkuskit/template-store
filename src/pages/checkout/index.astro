@@ -12,7 +12,7 @@ import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../../features/playground/flat-ra
 import { storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { loadServerCartPage, openPaymentUrl } from "../../features/guest-cart/server-view.js";
 import { readBoundedForm, readContactForm, sameStoreRequest, startServerCheckout, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
-import { COUPONS_OFF, checkCoupons, couponBoxOn, type CouponBox } from "../../features/coupons/checkout.js";
+import { COUPONS_OFF, checkCoupons, couponBoxOn, releaseCouponsAfterReleasedCheckout, type CouponBox } from "../../features/coupons/checkout.js";
 import { readCouponForm } from "../../features/coupons/index.js";
 import "../../features/store-shell/global.css";
 
@@ -77,6 +77,8 @@ if (Astro.request.method === "POST") {
       if (started.ok && started.checkout.state === "paid") return Astro.redirect("/checkout/success", 303);
       const payment = started.ok ? openPaymentUrl(started) : null;
       if (payment) return Astro.redirect(payment, 303);
+      // No payment page: when Commerce has already released this attempt, its held coupon uses go back now.
+      await releaseCouponsAfterReleasedCheckout(cartContext, page, checked?.answer ?? null, started);
       values = read.values;
       error = { field: null, message: started.ok ? "Checkout could not start. Try again." : started.error.message };
       page = await loadServerCartPage(cartContext, admitted);

@@ -146,13 +146,17 @@ export function readCouponForm(form: FormData): Readonly<{ codes: string[]; appl
   return { codes, applying: form.get("intent") === "apply" || removed.length > 0, draft: removed ? typed.slice(0, COUPON_CODE_MAX) : "" };
 }
 
-/** Gives a cart's held uses back when checkout starts with no code; holds lapse on their own after an hour. */
-export async function releaseCoupons(origin: string, cart: string): Promise<void> {
+/**
+ * Gives a cart's held uses back when checkout starts with no code; holds lapse on their own after an hour.
+ * With `ref`, the hold one `checkout/answer` placed, Coupons releases only that hold, never a successor's;
+ * a Coupons that reads just `cart` still understands the call.
+ */
+export async function releaseCoupons(origin: string, cart: string, ref?: string): Promise<void> {
   await withStoreRuntime(async (runtime) => {
     const id = await couponsPluginId(runtime);
     if (!id) return;
     await runtime.handlePluginApiRoute(id, "POST", "checkout/release", new Request(new URL(`/_emdash/api/plugins/${id}/checkout/release`, origin), {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cart }),
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cart, ...(ref ? { ref } : {}) }),
     }));
   });
 }
