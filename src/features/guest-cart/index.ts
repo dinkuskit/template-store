@@ -73,6 +73,7 @@ export type {
   GuestCheckoutOrderLine,
   GuestCheckoutProjection,
   GuestCheckoutContact,
+  GuestCheckoutContactRequirements,
   GuestCheckoutError,
   GuestCheckoutCouponReason,
   GuestCheckoutDelivery,

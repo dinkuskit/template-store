@@ -10,6 +10,8 @@ interface Props {
   checkoutAdmission?: GuestCheckoutAdmission | null;
   shippingMode?: "free" | "flat" | null;
   shippingMinor?: string | null;
+  /** Whether Commerce requires a phone number at checkout. */
+  requirePhoneNumber?: boolean;
   /** The cart the server read for this page. */
   page: ServerCartPage;
   /** What the shopper posted, kept when checkout refused it. */
@@ -25,6 +27,7 @@ const {
   checkoutAdmission = null,
   shippingMode = null,
   shippingMinor = null,
+  requirePhoneNumber = false,
   page,
   values = null,
   error = null,
@@ -107,6 +110,13 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
         <label for="guest-cart-email">Email</label>
         <input id="guest-cart-email" name="email" data-guest-cart-email type="email" maxlength="254" autocomplete="email" value={value("email")} {...invalidAttrs("email")} />
         {fieldError("email") && <p id={errorId("email")} data-guest-cart-contact-error="email" role="alert">{fieldError("email")}</p>}
+        {requirePhoneNumber && (
+          <>
+            <label for="guest-cart-phone">Phone number</label>
+            <input id="guest-cart-phone" name="phone" data-guest-cart-phone type="tel" maxlength="64" autocomplete="tel" inputmode="tel" required value={value("phone")} {...invalidAttrs("phone")} />
+            {fieldError("phone") && <p id={errorId("phone")} data-guest-cart-contact-error="phone" role="alert">{fieldError("phone")}</p>}
+          </>
+        )}
         {/* Starts unticked (commerce-abandoned-cart-email-20261122); a refused post keeps the shopper's choice. */}
         <label class="guest-cart-news" data-guest-cart-news-row>
           <input type="checkbox" name="news" data-guest-cart-news checked={value("news") === "on"} />

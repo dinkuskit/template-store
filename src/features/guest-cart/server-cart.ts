@@ -5,6 +5,7 @@ import {
   GUEST_CHECKOUT_CAPABILITY_HEADER,
   parseGuestCheckoutWireResult,
   type GuestCheckoutContact,
+  type GuestCheckoutContactRequirements,
   type GuestCheckoutDelivery,
   type GuestCheckoutProjection,
 } from "./checkout-protocol.js";
@@ -162,7 +163,7 @@ function unwrap(body: unknown): unknown {
 }
 
 type CommerceAnswer =
-  | Readonly<{ ok: true; capability?: string; cart: ServerCart | null; checkout: GuestCheckoutProjection }>
+  | Readonly<{ ok: true; capability?: string; contactRequirements?: GuestCheckoutContactRequirements; cart: ServerCart | null; checkout: GuestCheckoutProjection }>
   | Readonly<{ ok: false; code: string; message?: string }>;
 
 /** One in-process call to a Commerce guest route; the answer is size-bounded and validated like the old relay. */
@@ -224,6 +225,7 @@ async function callCommerce(
   return {
     ok: true,
     ...(parsed.capability ? { capability: parsed.capability.capability } : {}),
+    ...(parsed.contactRequirements ? { contactRequirements: parsed.contactRequirements } : {}),
     cart,
     checkout: parsed.checkout,
   };
@@ -277,6 +279,17 @@ function syncCount(ctx: ServerCartContext, count: number): void {
 async function newCartKey(ctx: ServerCartContext): Promise<string | null> {
   const answer = await callCommerce(ctx, "prepare", {}, null);
   return answer.ok && answer.capability && CAPABILITY.test(answer.capability) ? answer.capability : null;
+}
+
+/**
+ * Commerce's choice, read from its prepare route: whether checkout needs a phone number
+ * (`contactRequirements.requirePhoneNumber`). The answer is store-wide, so a throwaway prepare is asked
+ * even when the shopper already holds a cart; its capability is discarded. Unknown or refused reads as
+ * no phone required, so checkout is never blocked by a missing answer.
+ */
+export async function readContactRequirements(ctx: ServerCartContext): Promise<GuestCheckoutContactRequirements> {
+  const answer = await callCommerce(ctx, "prepare", {}, null);
+  return answer.ok && answer.contactRequirements ? answer.contactRequirements : { requirePhoneNumber: false };
 }
 
 function lineForCommerce(line: ServerCartLineInput) {
@@ -519,17 +532,20 @@ function missingField(fields: Record<AddressField, string>): AddressField | null
 
 /**
  * The checkout form, as posted: email, a delivery address when the cart holds something physical, and a billing
- * address that defaults to "same as delivery" (billing-address-v1). Commerce checks it all again.
+ * address that defaults to "same as delivery" (billing-address-v1). Commerce checks it all again. When Commerce
+ * requires a phone number (`requirePhoneNumber`), the form carries one and it is checked here.
  */
-export function readContactForm(form: FormData, needsDelivery: boolean):
+export function readContactForm(form: FormData, needsDelivery: boolean, requirePhoneNumber = false):
   | Readonly<{ contact: GuestCheckoutContact; error: null; values: ContactFormValues; news: boolean }>
   | Readonly<{ contact: null; error: ContactFieldError; values: ContactFormValues }> {
   const email = formText(form, "email", 254);
+  const phone = formText(form, "phone", 64);
   const delivery = formAddress(form, "delivery");
   const billing = formAddress(form, "billing");
   const same = needsDelivery && form.get("billingSame") !== null;
   const values: ContactFormValues = {
     email,
+    phone,
     ...Object.fromEntries(ADDRESS_FIELDS.map((field) => [`delivery[${field}]`, delivery[field]])),
     ...Object.fromEntries(ADDRESS_FIELDS.map((field) => [`billing[${field}]`, billing[field]])),
     billingSame: same ? "on" : "",
@@ -539,6 +555,8 @@ export function readContactForm(form: FormData, needsDelivery: boolean):
   const fail = (field: string, message: string) => ({ contact: null, error: { field, message }, values });
   if (!email) return fail("email", "Enter your email address to continue.");
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email)) return fail("email", "Enter a valid email address to continue.");
+  if (phone && /[\u0000-\u001f\u007f]/u.test(phone)) return fail("phone", "Enter a valid phone number to continue.");
+  if (requirePhoneNumber && !phone) return fail("phone", "Enter your phone number to continue.");
   let shipTo: GuestCheckoutDelivery | undefined;
   if (needsDelivery) {
     const missing = missingField(delivery);
@@ -549,12 +567,12 @@ export function readContactForm(form: FormData, needsDelivery: boolean):
     }
     shipTo = completeAddress(delivery);
   }
-  if (same && shipTo) return { contact: { email, delivery: shipTo, billing: { ...shipTo } }, error: null, values, news };
+  if (same && shipTo) return { contact: { email, ...(phone ? { phone } : {}), delivery: shipTo, billing: { ...shipTo } }, error: null, values, news };
   const missing = missingField(billing);
   if (missing || !/^[A-Za-z]{2}$/u.test(billing.country)) {
     return fail(`billing[${missing ?? "country"}]`, "Complete the billing name, address, city, postal code, and country fields.");
   }
-  return { contact: { email, ...(shipTo ? { delivery: shipTo } : {}), billing: completeAddress(billing) }, error: null, values, news };
+  return { contact: { email, ...(phone ? { phone } : {}), ...(shipTo ? { delivery: shipTo } : {}), billing: completeAddress(billing) }, error: null, values, news };
 }
 
 /** The add-to-cart form: a Commerce item id, or a product id with its chosen options (`options[Size]=Large`). */

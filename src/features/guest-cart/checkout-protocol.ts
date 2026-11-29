@@ -32,10 +32,12 @@ export type GuestCheckoutDelivery = Readonly<{
 
 export type GuestCheckoutContact = Readonly<{
   email: string;
+  phone?: string;
   delivery?: GuestCheckoutDelivery;
   /** A full copy, even when it equals delivery (Commerce commerce-billing-address-001). */
   billing?: GuestCheckoutDelivery;
 }>;
+export type GuestCheckoutContactRequirements = Readonly<{ requirePhoneNumber: boolean }>;
 
 /** Completed means the owner marked the order shipped, never that it was delivered. */
 export type GuestCheckoutFulfillment = Readonly<{
@@ -89,6 +91,7 @@ export type GuestCheckoutWireResult =
         retention: "json-body";
         header: typeof GUEST_CHECKOUT_CAPABILITY_HEADER;
       }>;
+      contactRequirements?: GuestCheckoutContactRequirements;
       checkout: GuestCheckoutProjection;
     }>
   | Readonly<{ ok: false; error: GuestCheckoutError }>;
@@ -209,14 +212,30 @@ function parseDelivery(value: unknown): GuestCheckoutDelivery | undefined {
   };
 }
 
+function parsePhone(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || /[\u0000-\u001f\u007f]/u.test(value)) return undefined;
+  const phone = value.trim();
+  return phone.length > 0 && phone.length <= 64 ? phone : undefined;
+}
+
+function parseContactRequirements(value: unknown): GuestCheckoutContactRequirements | undefined {
+  if (!isObject(value) || Object.keys(value).join(",") !== "requirePhoneNumber" || typeof value.requirePhoneNumber !== "boolean") return undefined;
+  return { requirePhoneNumber: value.requirePhoneNumber };
+}
+
 function parseContact(value: unknown, fallbackDelivery?: GuestCheckoutDelivery): GuestCheckoutContact | undefined {
   if (!isObject(value)) return undefined;
   const email = boundedText(value.email, 254);
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email)) return undefined;
+  if (value.phone !== undefined && typeof value.phone !== "string") return undefined;
+  const phone = parsePhone(value.phone);
+  if (value.phone !== undefined && typeof value.phone === "string" && value.phone.trim() !== "" && phone === undefined) return undefined;
   const delivery = parseDelivery(value.delivery ?? value.shippingAddress) ?? fallbackDelivery;
   const billing = parseDelivery(value.billing);
   return {
     email,
+    ...(phone ? { phone } : {}),
     ...(delivery ? { delivery } : {}),
     ...(billing ? { billing } : {}),
   };
@@ -353,6 +372,7 @@ export function parseGuestCheckoutWireResult(body: unknown): GuestCheckoutWireRe
   if (typeof value.capabilityId !== "string" || !safeId(value.capabilityId)) return null;
   const checkout = projectCheckout(value.checkout);
   if (!checkout) return null;
+  const contactRequirements = parseContactRequirements(value.contactRequirements);
   if (value.capability !== undefined) {
     if (!isObject(value.capability) ||
         value.capability.capabilityId !== value.capabilityId ||
@@ -369,8 +389,14 @@ export function parseGuestCheckoutWireResult(body: unknown): GuestCheckoutWireRe
         retention: "json-body",
         header: GUEST_CHECKOUT_CAPABILITY_HEADER,
       },
+      ...(contactRequirements ? { contactRequirements } : {}),
       checkout,
     };
   }
-  return { ok: true, capabilityId: value.capabilityId, checkout };
+  return {
+    ok: true,
+    capabilityId: value.capabilityId,
+    ...(contactRequirements ? { contactRequirements } : {}),
+    checkout,
+  };
 }
