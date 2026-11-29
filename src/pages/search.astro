@@ -16,6 +16,7 @@ import {
 import { canonicalUrl } from "../features/store-shell/structured-data.js";
 import "../features/store-shell/global.css";
 
+Astro.response.headers.set("Cache-Control", "no-store");
 const profile = readStorefrontProfile();
 const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
 const checkoutAvailable =

@@ -14,8 +14,9 @@ import { legacyPortableTextComponents } from "../features/store-shell/portable-t
 import { START_REAL_STORE_URL } from "../features/playground/contract.js";
 import "../features/store-shell/global.css";
 
+Astro.response.headers.set("Cache-Control", "no-store");
 const { entry } = await getEmDashEntry("pages", "connect-to-dinkuskit");
-if (!entry) return new Response(null, { status: 404 });
+if (!entry) return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
 const profile = readStorefrontProfile();
 const content = Array.isArray(entry.data?.content) ? (entry.data.content as PortableTextBlock[]) : [];
 // Only a page of this store's own admin is a way back.

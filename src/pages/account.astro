@@ -1,5 +1,6 @@
 ---
 // No shopper sign-in until the Accounts plugin ships (accounts-v1-scope-20261121): the store's Account links lead to
 // the order lookup page meanwhile, so no menu needs changing.
+Astro.response.headers.set("Cache-Control", "no-store");
 return Astro.redirect("/track-order", 302);
 ---
