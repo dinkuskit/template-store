@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { commerceProfile } from "../../src/features/commerce-profile/profiles.mjs";
 import { pairedCommerceDefaultDir, pairedCommercePin, pairedCommerceRuntimeId } from "./paired-commerce.mjs";
 
 export const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
@@ -235,14 +236,14 @@ export function readInstalledCommerce(root, env = process.env) {
   };
 }
 
-export function installedCommerceProbeRoutes(root, env = process.env) {
+export function installedCommerceDiscovery(root, env = process.env) {
   let installed;
   try {
     installed = readInstalledCommerce(root, env);
-  } catch {
-    return [];
+  } catch (error) {
+    return { routes: [], error: error.message, available: false };
   }
-  if (!installed || !Array.isArray(installed.manifest.routes)) return [];
+  if (!installed || !Array.isArray(installed.manifest.routes)) return { routes: [], error: installed ? "installed manifest has no routes" : "installed Commerce artifact is not available", available: false };
   const routes = [];
   for (const route of installed.manifest.routes) {
     if (!route || typeof route.name !== "string" || !/^[A-Za-z0-9._~/-]+$/u.test(route.name)) continue;
@@ -253,7 +254,40 @@ export function installedCommerceProbeRoutes(root, env = process.env) {
       public: route.public === true,
     });
   }
-  return routes;
+  return { routes, error: null, available: true };
+}
+
+export function installedCommerceProbeRoutes(root, env = process.env) {
+  return installedCommerceDiscovery(root, env).routes;
+}
+
+export function pinnedCommerceDiscovery(root, env = process.env) {
+  try {
+    const runtimeId = pairedCommerceRuntimeId(env, root);
+    const ids = new Set([runtimeId]);
+    for (const name of ["stable", "beta"]) {
+      try {
+        ids.add(commerceProfile(name).runtimeId);
+      } catch {
+        // Keep the pinned id even if a profile is unavailable.
+      }
+    }
+    return {
+      routes: [...ids].sort().map((id) => ({
+        path: `/_emdash/api/plugins/${id}/admin`,
+        methods: ["GET"],
+        public: false,
+      })),
+      error: null,
+      available: true,
+    };
+  } catch (error) {
+    return { routes: [], error: error.message, available: false };
+  }
+}
+
+export function pinnedCommerceProbeRoutes(root, env = process.env) {
+  return pinnedCommerceDiscovery(root, env).routes;
 }
 
 export function assessSuppliedCommerceManifest(supplied, installed) {
@@ -300,8 +334,10 @@ export function assessSuppliedCommerceManifest(supplied, installed) {
   };
 }
 
-export function planAccessProbes(bypasses, { origin = "https://verify-site.invalid", installedRoutes = [] } = {}) {
+export function planAccessProbes(bypasses, { origin = "https://verify-site.invalid", installedRoutes = [], pinnedRoutes = [] } = {}) {
   if (!Array.isArray(bypasses)) throw policyError("access policy bypasses must be an array");
+  if (!Array.isArray(installedRoutes)) throw policyError("installedRoutes must be an array");
+  if (!Array.isArray(pinnedRoutes)) throw policyError("pinnedRoutes must be an array");
   const problems = [];
   bypasses.forEach((entry, index) => {
     const problem = accessPolicyEntryProblem(entry, origin);
@@ -311,6 +347,10 @@ export function planAccessProbes(bypasses, { origin = "https://verify-site.inval
     const problem = accessPolicyEntryProblem({ path: entry?.path, methods: ["GET"] }, origin);
     if (problem) problems.push(`installedRoutes[${index}]: ${problem}`);
   });
+  pinnedRoutes.forEach((entry, index) => {
+    const problem = accessPolicyEntryProblem({ path: entry?.path, methods: ["GET"] }, origin);
+    if (problem) problems.push(`pinnedRoutes[${index}]: ${problem}`);
+  });
   if (problems.length > 0) throw policyError(problems.join("; "));
   const allowed = bypasses.map(({ path, methods }) => ({
     path,
@@ -319,18 +359,23 @@ export function planAccessProbes(bypasses, { origin = "https://verify-site.inval
   }));
   const allowedPaths = new Set(allowed.map(({ path }) => path));
   const protectedPaths = ["/_emdash/api/plugins/__probe__"];
-  if (installedRoutes.length > 0) {
-    for (const route of installedRoutes) {
-      if (!allowedPaths.has(route.path)) protectedPaths.push(route.path);
-    }
-  } else {
-    const plugins = new Set();
-    for (const { path } of bypasses) {
-      const match = /^\/_emdash\/api\/plugins\/([a-z0-9_-]+)\//u.exec(path);
-      if (match) plugins.add(match[1]);
-    }
-    if (plugins.size === 0) protectedPaths.push("/_emdash/api/plugins/__probe__/admin");
-    else for (const plugin of [...plugins].sort()) protectedPaths.push(`/_emdash/api/plugins/${plugin}/admin`);
+  const plugins = new Set();
+  for (const { path } of bypasses) {
+    const match = /^\/_emdash\/api\/plugins\/([a-z0-9_-]+)\//u.exec(path);
+    if (match) plugins.add(match[1]);
+  }
+  for (const plugin of [...plugins].sort()) protectedPaths.push(`/_emdash/api/plugins/${plugin}/admin`);
+  for (const route of installedRoutes) {
+    if (!allowedPaths.has(route.path)) protectedPaths.push(route.path);
+  }
+  for (const route of pinnedRoutes) {
+    if (!allowedPaths.has(route.path)) protectedPaths.push(route.path);
+  }
+  const hasConcretePluginProbe = protectedPaths.some(
+    (path) => /^\/_emdash\/api\/plugins\/[a-z0-9_-]+\//u.test(path) && !path.startsWith("/_emdash/api/plugins/__probe__"),
+  );
+  if (!hasConcretePluginProbe) {
+    throw policyError("Access enforcement coverage cannot be established: no concrete plugin protected probe could be derived from bypasses, installed routes, or the pinned plugin registry; refusing to pass with only sentinel probes");
   }
   const seen = new Set();
   return {

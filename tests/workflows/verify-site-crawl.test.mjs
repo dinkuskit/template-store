@@ -680,3 +680,90 @@ test("foreign, protocol-relative, traversal, and DELETE policies are rejected be
     }
   }
 });
+
+test("checkout-off without installed manifest probes pinned routes and catches wildcard", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "verify-site-checkout-off-missing-"));
+  const emptyInstalled = join(dir, "installed-missing");
+  await mkdir(emptyInstalled, { recursive: true });
+  const env = { ACCESS_ROUTES_INSTALLED_ROOT: emptyInstalled };
+  const betaId = pairedCommerceRuntimeId({ ...process.env, DINKUS_COMMERCE_PROFILE: "beta", ...env }, root);
+  const stableId = "r_gshdrqaldna3r7sn";
+  const seen = [];
+  const leakedServer = await listen((req, res) => {
+    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    seen.push(path);
+    if (path.startsWith(`/_emdash/api/plugins/${betaId}/`)) return res.writeHead(200).end("plugin wildcard");
+    return accessFixture(null)(req, res);
+  });
+  try {
+    const leaked = await runVerifier(leakedServer.origin, ["--check-access"], env);
+    assert.notEqual(leaked.status, 0, leaked.stdout + leaked.stderr);
+    assert.match(leaked.stdout, new RegExp(betaId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.equal(leaked.stdout.includes("PASS Cloudflare Access enforcement (#45)"), false);
+    assert.ok(seen.some((path) => path === `/_emdash/api/plugins/${betaId}/admin`), "pinned beta admin probed");
+    assert.ok(seen.some((path) => path === `/_emdash/api/plugins/${stableId}/admin`), "pinned stable admin probed");
+  } finally {
+    await new Promise((done) => leakedServer.server.close(done));
+  }
+  const heldServer = await listen((req, res) => {
+    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (path.startsWith("/_emdash/api/plugins/") && !path.includes("__probe__")) return res.writeHead(403).end("denied");
+    return accessFixture(null)(req, res);
+  });
+  try {
+    const held = await runVerifier(heldServer.origin, ["--check-access"], env);
+    assert.equal(held.status, 0, held.stdout + held.stderr);
+    assert.match(held.stdout, /PASS Cloudflare Access enforcement \(#45\)/);
+  } finally {
+    await new Promise((done) => heldServer.server.close(done));
+  }
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("mixed installed beta plus stable policy probes both plugin ids and catches stable wildcard", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "verify-site-mixed-"));
+  const installed = join(dir, "installed");
+  await writeBoundManifest(installed);
+  const env = installedEnv(installed);
+  const betaId = pairedCommerceRuntimeId({ ...process.env, ...env }, root);
+  const stableId = "r_gshdrqaldna3r7sn";
+  const stablePublic = `/_emdash/api/plugins/${stableId}/catalog/public`;
+  const policyFile = join(dir, "policy.json");
+  await writeFile(policyFile, JSON.stringify({
+    mode: "checkout-on",
+    bypasses: [{ path: stablePublic, methods: ["GET"], surface: "registry" }],
+  }));
+  const seen = [];
+  const leakedServer = await listen((req, res) => {
+    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    seen.push(path);
+    if (path === stablePublic) return res.writeHead(200).end("{}");
+    if (path.startsWith(`/_emdash/api/plugins/${stableId}/`)) return res.writeHead(200).end("stable wildcard");
+    if (path.startsWith(`/_emdash/api/plugins/${betaId}/`)) return res.writeHead(403).end("denied");
+    return accessFixture(null)(req, res);
+  });
+  try {
+    const leaked = await runVerifier(leakedServer.origin, ["--check-access", `--access-bypasses=${policyFile}`], env);
+    assert.notEqual(leaked.status, 0, leaked.stdout + leaked.stderr);
+    assert.match(leaked.stdout, new RegExp(stableId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.equal(leaked.stdout.includes("PASS Cloudflare Access enforcement (#45)"), false);
+    assert.ok(seen.includes(`/_emdash/api/plugins/${stableId}/admin`), "stable per-plugin admin probed");
+    assert.ok(seen.some((path) => path.startsWith(`/_emdash/api/plugins/${betaId}/`)), "installed beta probed");
+  } finally {
+    await new Promise((done) => leakedServer.server.close(done));
+  }
+  const heldServer = await listen((req, res) => {
+    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (path === stablePublic) return res.writeHead(200).end("{}");
+    if (path.startsWith("/_emdash/api/plugins/") && !path.includes("__probe__")) return res.writeHead(403).end("denied");
+    return accessFixture(null)(req, res);
+  });
+  try {
+    const held = await runVerifier(heldServer.origin, ["--check-access", `--access-bypasses=${policyFile}`], env);
+    assert.equal(held.status, 0, held.stdout + held.stderr);
+    assert.match(held.stdout, /PASS Cloudflare Access enforcement \(#45\)/);
+  } finally {
+    await new Promise((done) => heldServer.server.close(done));
+  }
+  await rm(dir, { recursive: true, force: true });
+});

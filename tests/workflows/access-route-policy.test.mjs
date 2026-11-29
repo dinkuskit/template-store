@@ -560,9 +560,12 @@ test("Access probe evaluation passes protected probes and fails closed on worker
     "/_emdash/api/plugins/__probe__",
     "/_emdash/api/plugins/example-commerce/admin",
   ]);
-  assert.deepEqual(planAccessProbes([]).protected.map(({ path }) => path), [
+  assert.throws(() => planAccessProbes([]), /coverage cannot be established/u);
+  assert.deepEqual(planAccessProbes([], {
+    pinnedRoutes: [{ path: "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/admin", methods: ["GET"] }],
+  }).protected.map(({ path }) => path), [
     "/_emdash/api/plugins/__probe__",
-    "/_emdash/api/plugins/__probe__/admin",
+    "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/admin",
   ]);
   const installedId = "r_gshdrqaldna3r7sn";
   const checkoutOff = planAccessProbes([], {
@@ -735,5 +738,52 @@ test("a commerce manifest is deployment authority only when it matches the insta
     }
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("planAccessProbes unions bypass-derived admin probes with installed routes and pinned fallback", async () => {
+  const { accessCheckFailures, planAccessProbes } = await import("../../scripts/lib/access-policy.mjs");
+  const stableId = "r_gshdrqaldna3r7sn";
+  const betaId = "r_fjzjvld3ssb4j63o";
+  const stablePublic = `/_emdash/api/plugins/${stableId}/catalog/public`;
+  const bypasses = [{ path: stablePublic, methods: ["GET"], surface: "registry" }];
+  const installedRoutes = [{ path: `/_emdash/api/plugins/${betaId}/catalog/public`, methods: ["GET"] }, { path: `/_emdash/api/plugins/${betaId}/admin`, methods: ["GET"] }];
+  const pinnedRoutes = [{ path: `/_emdash/api/plugins/${stableId}/admin`, methods: ["GET"] }, { path: `/_emdash/api/plugins/${betaId}/admin`, methods: ["GET"] }];
+  const plan = planAccessProbes(bypasses, { installedRoutes, pinnedRoutes });
+  const protectedPaths = plan.protected.map(({ path }) => path);
+  assert.ok(protectedPaths.includes(`/_emdash/api/plugins/${stableId}/admin`), "stable per-plugin admin probe retained");
+  assert.ok(protectedPaths.includes(`/_emdash/api/plugins/${betaId}/catalog/public`), "installed beta route probed");
+  assert.ok(protectedPaths.includes(`/_emdash/api/plugins/${betaId}/admin`), "installed beta admin probed");
+  assert.equal(new Set(protectedPaths).size, protectedPaths.length, "probes deduplicated");
+  const wildcardObservations = [
+    { path: "/_emdash/api/plugins/__probe__", kind: "protected", status: 302, location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" },
+    { path: `/_emdash/api/plugins/${stableId}/admin`, kind: "protected", status: 200, location: null },
+    { path: `/_emdash/api/plugins/${betaId}/catalog/public`, kind: "protected", status: 403, location: null },
+    { path: stablePublic, kind: "allowed", status: 200, location: null },
+  ];
+  const failures = accessCheckFailures(wildcardObservations);
+  assert.ok(failures.some((message) => message.includes(`${stableId}/admin`)), "wildcard bypass on stable id caught");
+});
+
+test("checkout-off without installed routes falls back to pinned probes and fails closed when uncovered", async () => {
+  const { accessCheckFailures, installedCommerceDiscovery, pinnedCommerceProbeRoutes, planAccessProbes } = await import("../../scripts/lib/access-policy.mjs");
+  const emptyDir = await mkdtemp(join(tmpdir(), "access-missing-installed-"));
+  try {
+    const discovery = installedCommerceDiscovery(repo, { ...process.env, ACCESS_ROUTES_INSTALLED_ROOT: emptyDir });
+    assert.deepEqual(discovery.routes, []);
+    assert.equal(discovery.available, false);
+    const pinned = pinnedCommerceProbeRoutes(repo, { ...process.env, ACCESS_ROUTES_INSTALLED_ROOT: emptyDir });
+    assert.ok(pinned.length > 0, "pinned probes independently of installed artifacts");
+    assert.ok(pinned.some(({ path }) => path.startsWith("/_emdash/api/plugins/r_fjzjvld3ssb4j63o/")), "pinned includes beta admin");
+    assert.ok(pinned.some(({ path }) => path.startsWith("/_emdash/api/plugins/r_gshdrqaldna3r7sn/")), "pinned includes stable admin");
+    const plan = planAccessProbes([], { installedRoutes: [], pinnedRoutes: pinned });
+    assert.ok(plan.protected.some(({ path }) => path.includes("r_fjzjvld3ssb4j63o/admin")), "pinned plan probes beta");
+    assert.ok(plan.protected.some(({ path }) => path.includes("r_gshdrqaldna3r7sn/admin")), "pinned plan probes stable");
+    const leaked = accessCheckFailures(plan.protected.map(({ path }) => ({ path, kind: "protected", status: path.includes("__probe__") ? 302 : 200, location: path.includes("__probe__") ? "https://example.cloudflareaccess.com/cdn-cgi/access/login" : null })));
+    assert.ok(leaked.length > 0, "wildcard bypass on pinned route caught when worker reached");
+    assert.throws(() => planAccessProbes([], { installedRoutes: [], pinnedRoutes: [] }), /coverage cannot be established/u);
+    assert.throws(() => planAccessProbes([], { installedRoutes: [], pinnedRoutes: [] }), /refusing to pass with only sentinel/u);
+  } finally {
+    await rm(emptyDir, { recursive: true, force: true });
   }
 });

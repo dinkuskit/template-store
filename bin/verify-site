@@ -27,7 +27,7 @@ registerHooks({
   },
 });
 
-const { accessCheckFailures, accessPolicyEntryProblem, installedCommerceProbeRoutes, planAccessProbes } = await import("../scripts/lib/access-policy.mjs");
+const { accessCheckFailures, accessPolicyEntryProblem, installedCommerceDiscovery, pinnedCommerceDiscovery, planAccessProbes } = await import("../scripts/lib/access-policy.mjs");
 const { DEMO_PRODUCTS } = await import("../scripts/demo-seed-policy.ts");
 const { demoPlaceholderImage, demoProductKind } = await import("../src/features/playground/demo-products.ts");
 const { buildMerchCollections } = await import("../src/features/store-shell/merch-catalog.ts");
@@ -399,8 +399,19 @@ function readAccessBypasses() {
 function prepareAccessCheck() {
   try {
     const bypasses = readAccessBypasses();
-    const installedRoutes = installedCommerceProbeRoutes(repoRoot, process.env);
-    return { plan: planAccessProbes(bypasses, { origin: base, installedRoutes }), error: null };
+    const installed = installedCommerceDiscovery(repoRoot, process.env);
+    const pinned = pinnedCommerceDiscovery(repoRoot, process.env);
+    const discoveryNotes = [];
+    if (!installed.available) discoveryNotes.push(installed.error);
+    if (!pinned.available) discoveryNotes.push(pinned.error);
+    try {
+      const plan = planAccessProbes(bypasses, { origin: base, installedRoutes: installed.routes, pinnedRoutes: pinned.routes });
+      return { plan, error: null };
+    } catch (error) {
+      const detail = discoveryNotes.length > 0 ? `${error.message}; discovery: ${discoveryNotes.join("; ")}` : error.message;
+      const wrapped = Object.assign(new Error(detail), { code: error.code });
+      throw wrapped;
+    }
   } catch (error) {
     return { plan: null, error: error.message };
   }
