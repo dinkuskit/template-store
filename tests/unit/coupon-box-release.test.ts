@@ -83,6 +83,14 @@ describe("a checkout Commerce released before a payment session existed gives th
     expect(calls).toEqual([]);
   });
 
+  it("releases nothing without the hold's exact ref: never a cart-wide release that could delete a successor", async () => {
+    const noRef = { from: "dinkus-coupons", codes: ["LASTONE"], lines: [{ item: "mug", price: "1800", qty: 1, off: "1800" }] } as never;
+    const emptyRef = { from: "dinkus-coupons", ref: "", codes: ["LASTONE"], lines: [{ item: "mug", price: "1800", qty: 1, off: "1800" }] } as never;
+    await releaseCouponsAfterReleasedCheckout(ctx, page(true), noRef, started("released-retry"));
+    await releaseCouponsAfterReleasedCheckout(ctx, page(true), emptyRef, started("released-retry"));
+    expect(calls).toEqual([]);
+  });
+
   it("does not fail checkout when the release call itself fails", async () => {
     releaseThrows = true;
     await expect(releaseCouponsAfterReleasedCheckout(ctx, page(true), answer, started("released-retry"))).resolves.toBeUndefined();

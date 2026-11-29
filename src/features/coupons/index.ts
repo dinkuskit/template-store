@@ -100,7 +100,11 @@ export function parseCouponAnswer(raw: unknown, lines: readonly CouponLine[]): C
   return { codes, answer: answer as AddonAnswer };
 }
 
-/** Asks Coupons about the typed codes; null when Coupons is not installed or did not answer. */
+/**
+ * Asks Coupons about the typed codes; null when Coupons is not installed or did not answer. A Coupons that
+ * cannot be reached (missing route, legacy answer, refused call) reads as "did not answer", never as a throw,
+ * so the shopper sees the unavailable box rather than a failed checkout.
+ */
 export async function askCoupons(origin: string, ask: CouponAsk): Promise<CouponAnswer | null> {
   return withStoreRuntime(async (runtime) => {
     const id = await couponsPluginId(runtime);
@@ -113,9 +117,14 @@ export async function askCoupons(origin: string, ask: CouponAsk): Promise<Coupon
       lines: ask.lines,
       ...(ask.hold ? { hold: true } : {}),
     };
-    const raw = await runtime.handlePluginApiRoute(id, "POST", ANSWER_ROUTE, new Request(new URL(`/_emdash/api/plugins/${id}/${ANSWER_ROUTE}`, origin), {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
-    }));
+    let raw: unknown;
+    try {
+      raw = await runtime.handlePluginApiRoute(id, "POST", ANSWER_ROUTE, new Request(new URL(`/_emdash/api/plugins/${id}/${ANSWER_ROUTE}`, origin), {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      }));
+    } catch {
+      return null;
+    }
     const text = JSON.stringify(raw);
     if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > MAX_ANSWER_BYTES) return null;
     return parseCouponAnswer(unwrap(JSON.parse(text)), ask.lines);
@@ -149,14 +158,19 @@ export function readCouponForm(form: FormData): Readonly<{ codes: string[]; appl
 /**
  * Gives a cart's held uses back when checkout starts with no code; holds lapse on their own after an hour.
  * With `ref`, the hold one `checkout/answer` placed, Coupons releases only that hold, never a successor's;
- * a Coupons that reads just `cart` still understands the call.
+ * a Coupons that reads just `cart` still understands the call. Never rejects: a failed release leaves the
+ * hold to its own lapse rather than failing checkout.
  */
 export async function releaseCoupons(origin: string, cart: string, ref?: string): Promise<void> {
   await withStoreRuntime(async (runtime) => {
     const id = await couponsPluginId(runtime);
     if (!id) return;
-    await runtime.handlePluginApiRoute(id, "POST", "checkout/release", new Request(new URL(`/_emdash/api/plugins/${id}/checkout/release`, origin), {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cart, ...(ref ? { ref } : {}) }),
-    }));
+    try {
+      await runtime.handlePluginApiRoute(id, "POST", "checkout/release", new Request(new URL(`/_emdash/api/plugins/${id}/checkout/release`, origin), {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cart, ...(ref ? { ref } : {}) }),
+      }));
+    } catch {
+      // Left to the hold's own lapse.
+    }
   });
 }

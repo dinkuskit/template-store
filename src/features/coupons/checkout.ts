@@ -79,6 +79,8 @@ export async function checkCoupons(
  * a paid order needs it, `recoverable-failure` may still create its session, and a refused or unavailable
  * start leaves this attempt's outcome unknown. The hold's `ref` goes along so only this attempt's hold is
  * released, and a failed release is left to the hold's own lapse rather than failing checkout.
+ * The `ref` is required: without it the call would read as a cart-wide release and could delete a
+ * successor hold for this cart (or, with the wrong cart, another cart's). No `ref` releases nothing.
  */
 export async function releaseCouponsAfterReleasedCheckout(
   ctx: ServerCartContext,
@@ -86,10 +88,10 @@ export async function releaseCouponsAfterReleasedCheckout(
   answer: AddonAnswer | null,
   started: ServerCartResult,
 ): Promise<void> {
-  if (!answer || !started.ok) return;
+  if (!answer || typeof answer.ref !== "string" || !answer.ref || !started.ok) return;
   const { state, attemptId, retryAfter } = started.checkout;
   if (state !== "released-retry" || !attemptId || retryAfter !== attemptId) return;
   const cart = page.result.ok ? cartKeyId(readCartKey(ctx.cookies)) : null;
   if (!cart) return;
-  await releaseCoupons(trustedStoreOrigin(ctx), cart, answer.ref).catch(() => {});
+  await releaseCoupons(trustedStoreOrigin(ctx), cart, answer.ref);
 }
