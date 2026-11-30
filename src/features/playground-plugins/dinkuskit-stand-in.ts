@@ -86,13 +86,50 @@ function token(audience: string, scope: string) {
   return sign({ iss: ISSUER, aud: audience, sub: OWNER, site_id: PLAYGROUND_SITE_ID, scope, iat: now, exp: now + PASS_SECONDS });
 }
 
-/** True for a bearer token this stand-in signed; a real DinkusKit.com pass is never one. */
-function signedHere(authorization: string | null): boolean {
-  const parts = authorization?.startsWith("Bearer ") ? authorization.slice(7).split(".") : [];
-  if (parts.length !== 3) return false;
+function arrayBufferOf(bytes: Uint8Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  return buffer;
+}
+
+function bytesFromBase64Url(value: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]+$/u.test(value)) return null;
+  const padded = value.replaceAll("-", "+").replaceAll("_", "/").padEnd(value.length + ((4 - (value.length % 4)) % 4), "=");
   try {
-    const head = JSON.parse(atob(parts[0]!.replaceAll("-", "+").replaceAll("_", "/"))) as { kid?: unknown };
-    return head.kid === STAND_IN_KID;
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+/** True only when this playground's P-256 key signed the bearer. A matching kid is not enough. */
+async function signedHere(authorization: string | null): Promise<boolean> {
+  const parts = authorization?.startsWith("Bearer ") ? authorization.slice(7).split(".") : [];
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return false;
+  const headBytes = bytesFromBase64Url(parts[0]);
+  const signature = bytesFromBase64Url(parts[2]);
+  if (!headBytes || !signature) return false;
+  try {
+    const head = JSON.parse(new TextDecoder().decode(headBytes)) as { alg?: unknown; kid?: unknown };
+    if (head.alg !== "ES256" || head.kid !== STAND_IN_KID) return false;
+    const { jwk } = await key();
+    if (!jwk.kty || !jwk.crv || !jwk.x || !jwk.y) return false;
+    const publicKey = await crypto.subtle.importKey(
+      "jwk",
+      { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y },
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"],
+    );
+    return await crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      publicKey,
+      arrayBufferOf(signature),
+      arrayBufferOf(encoder.encode(`${parts[0]}.${parts[1]}`)),
+    );
   } catch {
     return false;
   }
@@ -421,6 +458,17 @@ function headerOf(input: RequestInfo | URL, init: RequestInit | undefined, name:
   return input instanceof Request ? input.headers.get(name) : null;
 }
 
+/** The checkout guard reads a string body. A Request keeps that body on itself, not on init. */
+async function paymentsInit(input: RequestInfo | URL, init: RequestInit | undefined): Promise<RequestInit | undefined> {
+  if (!(input instanceof Request)) return init;
+  const headers = new Headers(input.headers);
+  if (init?.headers) new Headers(init.headers).forEach((value, name) => headers.set(name, value));
+  const method = init?.method ?? input.method;
+  let body = init?.body;
+  if (body === undefined && method.toUpperCase() !== "GET" && method.toUpperCase() !== "HEAD") body = await input.clone().text();
+  return { ...init, method, headers, body };
+}
+
 /**
  * Wraps fetch so the plugins' DinkusKit.com, Payments and Ship calls are
  * answered here. Calls this stand-in did not start (the playground's own test
@@ -477,13 +525,13 @@ export function playgroundDinkusKitFetch(
       if (url.href === `${CONNECT_URL}/token` && method === "POST") return connectToken(init);
       if (url.href === JWKS_URL) return json({ keys: [(await key()).jwk] });
       if (url.href === STORE_PASSES_URL && method === "POST") return (await storePass(authorization, init, options.env())) ?? realFetch(input, init);
-      if (url.pathname === COMMERCE_SETTINGS_PATH && method === "GET" && signedHere(authorization)) {
+      if (url.pathname === COMMERCE_SETTINGS_PATH && method === "GET" && await signedHere(authorization)) {
         return commerceSettings(options.env(), playgroundSiteOrigin(options.origin()));
       }
     }
-    if (url.origin === PAYMENTS_ORIGIN && signedHere(authorization)) return payments(url.pathname, method, options.env());
-    if (url.origin === PAYMENTS_ORIGIN && typeof input === "string") return guardedPayments(realFetch, options.env(), url.href, init);
-    if (url.origin === SHIP_ORIGIN && signedHere(authorization)) return ship(url.pathname, method, init, options.origin());
+    if (url.origin === PAYMENTS_ORIGIN && await signedHere(authorization)) return payments(url.pathname, method, options.env());
+    if (url.origin === PAYMENTS_ORIGIN) return guardedPayments(realFetch, options.env(), url.href, await paymentsInit(input, init));
+    if (url.origin === SHIP_ORIGIN && await signedHere(authorization)) return ship(url.pathname, method, init, options.origin());
     return realFetch(input, init);
   };
 }

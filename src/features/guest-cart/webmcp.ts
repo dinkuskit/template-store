@@ -184,10 +184,32 @@ async function defaultFetchSnapshot(ids: readonly string[]): Promise<readonly Gu
   }
 }
 
+function safeStorefrontProductUrl(value: string): boolean {
+  if (value.length === 0 || value.length > 2048 || /[\s\u0000-\u001f\u007f\\]/u.test(value)) return false;
+  if (!value.startsWith("/products/")) return false;
+  let url: URL;
+  try {
+    url = new URL(value, "https://store.invalid");
+  } catch {
+    return false;
+  }
+  if (url.origin !== "https://store.invalid" || url.username || url.password) return false;
+  if (!url.pathname.startsWith("/products/") || url.pathname === "/products/") return false;
+  const rawPath = value.split(/[?#]/u, 1)[0] ?? "";
+  let decoded = rawPath;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return false;
+  }
+  return !decoded.split("/").includes("..");
+}
+
 function lineInputs(value: unknown): { catalogItemId?: string; productId?: string; options?: Record<string, string>; quantity: number }[] | string {
   if (!Array.isArray(value)) return "Cart lines must be an array of { id, quantity } or { productId, options, quantity } entries.";
   if (value.length > GUEST_CART_MAX_LINES) return `A cart holds up to ${GUEST_CART_MAX_LINES} lines.`;
   const lines = [];
+  const seen = new Set<string>();
   for (const raw of value) {
     const line = (raw ?? {}) as { id?: unknown; productId?: unknown; options?: unknown; quantity?: unknown };
     const quantity = line.quantity;
@@ -195,7 +217,10 @@ function lineInputs(value: unknown): { catalogItemId?: string; productId?: strin
       return `Quantity must be a whole number from 1 to ${GUEST_CART_MAX_QUANTITY}; omit a line to remove it.`;
     }
     if (typeof line.id === "string" && SAFE_ID.test(line.id.trim())) {
-      lines.push({ catalogItemId: line.id.trim(), quantity });
+      const id = line.id.trim();
+      if (seen.has(id)) return "Each catalog item can appear only once. Combine its quantity on one line.";
+      seen.add(id);
+      lines.push({ catalogItemId: id, quantity });
     } else if (typeof line.productId === "string" && SAFE_ID.test(line.productId.trim()) && line.options &&
         typeof line.options === "object" && !Array.isArray(line.options) &&
         Object.values(line.options).every((choice) => typeof choice === "string")) {
@@ -292,7 +317,7 @@ export function createStorefrontActions(env: StorefrontWebMcpEnvironment = {}): 
       headers: { accept: "application/json" },
       credentials: "same-origin",
     }).then((response) => response.json() as Promise<VariantLink>).catch((): VariantLink | null => null);
-    const url = found?.ok && typeof found.url === "string" && found.url.startsWith("/products/") ? found.url : null;
+    const url = found?.ok && typeof found.url === "string" && safeStorefrontProductUrl(found.url) ? found.url : null;
     if (!url) {
       return fail(found?.error?.code ?? "UNAVAILABLE", found?.error?.message ?? "The product page could not be found right now.");
     }

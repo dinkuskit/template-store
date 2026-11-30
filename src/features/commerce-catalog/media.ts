@@ -24,6 +24,8 @@ export interface PublicCommerceImage {
 
 const MEDIA_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const SAFE_STORAGE_KEY = /^[A-Za-z0-9._-]+$/;
+const STORAGE_KEY_MAX = 1024;
+const IMAGE_SRC_MAX = 2048;
 const GALLERY_LIMIT = 8;
 
 export interface CommerceMediaFile {
@@ -107,11 +109,31 @@ export function commerceImageSrcset(src: string, originalWidth?: number | null, 
   return widths.map((candidate) => `${commerceImageTransformUrl(src, candidate, siteUrl)} ${candidate}w`).join(", ");
 }
 
+function hasTraversalSegment(pathname: string): boolean {
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return true;
+  }
+  return decoded.split(/[/\\]/u).some((segment) => segment === "..");
+}
+
+function safeStorageKey(key: string): boolean {
+  return key.length > 0 && key.length <= STORAGE_KEY_MAX && key !== "." && key !== ".." && SAFE_STORAGE_KEY.test(key);
+}
+
 function safeImageSrc(src: string): boolean {
-  if (src.startsWith("/") && !src.startsWith("//") && !src.includes("\\")) return true;
+  if (src.length === 0 || src.length > IMAGE_SRC_MAX) return false;
+  if (/[\s\u0000-\u001f\u007f\\]/u.test(src)) return false;
+  if (src.startsWith("/")) {
+    if (src.startsWith("//")) return false;
+    return !hasTraversalSegment(src.split(/[?#]/u, 1)[0] ?? "");
+  }
   try {
     const url = new URL(src);
-    return url.protocol === "https:" || url.protocol === "http:";
+    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) return false;
+    return !hasTraversalSegment(url.pathname);
   } catch {
     return false;
   }
@@ -135,7 +157,7 @@ export async function resolveCommerceImage(
   }
   if (!item || !item.mimeType.startsWith("image/")) return null;
   if (item.status !== undefined && item.status !== "ready") return null;
-  if (!SAFE_STORAGE_KEY.test(item.storageKey)) return null;
+  if (!safeStorageKey(item.storageKey)) return null;
   const src = resolver.getPublicMediaUrl?.(item.storageKey) || `/_emdash/api/media/file/${item.storageKey}`;
   if (!src || !safeImageSrc(src)) return null;
   return {

@@ -21,6 +21,7 @@ import {
   type ServerCartLineInput,
   type ServerCartResult,
 } from "./server-cart.js";
+import { GUEST_CART_MAX_LINES, GUEST_CART_MAX_QUANTITY, isSafeGuestCartProductId } from "./intent.js";
 
 const MAX_BODY_BYTES = 8 * 1024;
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -139,17 +140,22 @@ export const postUpdateForm: APIRoute = async (context) => {
 };
 
 function agentLines(value: unknown): ServerCartLineInput[] | null {
-  if (!Array.isArray(value) || value.length > 100) return null;
+  if (!Array.isArray(value) || value.length > GUEST_CART_MAX_LINES) return null;
   const lines: ServerCartLineInput[] = [];
+  const seen = new Set<string>();
   for (const raw of value) {
     if (!raw || typeof raw !== "object") return null;
     const line = raw as { catalogItemId?: unknown; id?: unknown; productId?: unknown; options?: unknown; quantity?: unknown };
     const quantity = line.quantity;
-    if (typeof quantity !== "number" || !Number.isSafeInteger(quantity) || quantity < 1) return null;
+    if (typeof quantity !== "number" || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > GUEST_CART_MAX_QUANTITY) return null;
     const id = line.catalogItemId ?? line.id;
-    if (typeof id === "string" && id) lines.push({ catalogItemId: id, quantity });
-    else if (typeof line.productId === "string" && line.productId && line.options && typeof line.options === "object" &&
-        !Array.isArray(line.options) && Object.values(line.options).every((choice) => typeof choice === "string")) {
+    if (typeof id === "string" && isSafeGuestCartProductId(id)) {
+      if (seen.has(id)) return null;
+      seen.add(id);
+      lines.push({ catalogItemId: id, quantity });
+    } else if (typeof line.productId === "string" && isSafeGuestCartProductId(line.productId) && line.options &&
+        typeof line.options === "object" && !Array.isArray(line.options) &&
+        Object.values(line.options).every((choice) => typeof choice === "string")) {
       lines.push({ productId: line.productId, options: line.options as Record<string, string>, quantity });
     } else return null;
   }
