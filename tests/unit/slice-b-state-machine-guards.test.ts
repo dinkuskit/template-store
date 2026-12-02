@@ -471,14 +471,31 @@ describe("slice B state-machine guards", () => {
     const { connection_id } = await connectFromReq.json() as { connection_id: string };
     expect(connection_id.length).toBeLessThanOrEqual(200);
     expect(connection_id).toMatch(/^[A-Za-z0-9_-]+$/u);
+    // Single-use redemption: first exchange succeeds, second replay of the same connection_id fails with 400.
     const tokenFromReq = await standIn(new Request("https://dinkuskit.com/api/store-connections/token", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id, code_verifier: reqPkce.verifier }),
     }));
     expect(tokenFromReq.status).toBe(200);
-    // Stateless signed connection_id verifies across independent Worker isolates and after >128 concurrent Connects.
-    const secondIsolate = standInHarness(ENABLED_CHECKOUT_ENV).standIn;
+    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id, code_verifier: reqPkce.verifier }),
+    })).status).toBe(400);
+    // Stateless signed connection_id survives >128 other Connects without eviction and verifies on another standIn wrapper,
+    // while still enforcing single-use redemption.
+    const crossPkce = pkcePair("cross_isolate_fresh");
+    const crossStarted = await (await standIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        protocol_version: 2,
+        client_id: "dinkus-ship-emdash",
+        service: "ship",
+        code_challenge: crossPkce.challenge,
+      }),
+    })).json() as { connection_id: string };
     for (let i = 0; i < 140; i += 1) {
       const otherPkce = pkcePair(`visitor_${i}`);
       const otherRes = await standIn("https://dinkuskit.com/api/store-connections", {
@@ -493,17 +510,24 @@ describe("slice B state-machine guards", () => {
       });
       expect(otherRes.status).toBe(200);
     }
+    const secondIsolate = standInHarness(ENABLED_CHECKOUT_ENV).standIn;
+    // Tampering even the last base64url char (including padding-bit flips) fails deterministically with 400.
+    const tamperedConnId = `${crossStarted.connection_id.slice(0, -1)}${crossStarted.connection_id.endsWith("A") ? "B" : "A"}`;
     expect((await secondIsolate("https://dinkuskit.com/api/store-connections/token", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id, code_verifier: reqPkce.verifier }),
-    })).status).toBe(200);
-    // Tampered connection_id is rejected with 400.
-    const tamperedConnId = `${connection_id.slice(0, -1)}${connection_id.endsWith("A") ? "B" : "A"}`;
-    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: tamperedConnId, code_verifier: crossPkce.verifier }),
+    })).status).toBe(400);
+    expect((await secondIsolate("https://dinkuskit.com/api/store-connections/token", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: tamperedConnId, code_verifier: reqPkce.verifier }),
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: crossStarted.connection_id, code_verifier: crossPkce.verifier }),
+    })).status).toBe(200);
+    // Replaying the redeemed connection_id fails with 400.
+    expect((await secondIsolate("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: crossStarted.connection_id, code_verifier: crossPkce.verifier }),
     })).status).toBe(400);
     const passReq = new Request("https://dinkuskit.com/api/store-passes", {
       method: "POST",
@@ -513,6 +537,20 @@ describe("slice B state-machine guards", () => {
     const passFromReqPromise = standIn(passReq);
     await expect(passReq.text()).rejects.toThrow();
     expect((await passFromReqPromise).status).toBe(200);
+
+    // Connect rejects non-canonical base64url code_challenge (non-zero trailing padding bits).
+    const canonicalZeroChallenge = Buffer.alloc(32, 0).toString("base64url");
+    const nonCanonicalChallenge = `${canonicalZeroChallenge.slice(0, -1)}B`;
+    expect((await standIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        protocol_version: 2,
+        client_id: "dinkus-payments-emdash",
+        service: "payments",
+        code_challenge: nonCanonicalChallenge,
+      }),
+    })).status).toBe(400);
 
     // Connect rejects invalid RFC 7636 code_verifier syntax (too short, too long, non-unreserved ASCII) even when S256 matches.
     for (const badVerifier of [
@@ -539,7 +577,7 @@ describe("slice B state-machine guards", () => {
       })).status).toBe(400);
     }
 
-    // Connect rejects unissued connection_id, cross-client exchange, PKCE mismatch, invalid code_challenge, and expired connections.
+    // Connect rejects unissued connection_id, cross-client exchange, PKCE mismatch, invalid code_challenge, expired, and >5m future expiry.
     expect((await standIn("https://dinkuskit.com/api/store-connections", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -567,12 +605,24 @@ describe("slice B state-machine guards", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: pkceStarted.connection_id, code_verifier: pkceCheck.verifier }),
     })).status).toBe(400);
-    // Wrong PKCE verifier must fail.
+    // Valid RFC 7636 49-char wrong PKCE verifier must fail at the S256 digest check.
     expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: pkceStarted.connection_id, code_verifier: "wrong-verifier" }),
+      body: JSON.stringify({
+        client_id: "dinkus-payments-emdash",
+        connection_id: pkceStarted.connection_id,
+        code_verifier: "wrong-pkce-verifier-with-valid-rfc7636-length-001",
+      }),
     })).status).toBe(400);
+    // Lifetime exceeding the advertised 5-minute window must fail.
+    const backClockSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 60_000);
+    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: pkceStarted.connection_id, code_verifier: pkceCheck.verifier }),
+    })).status).toBe(400);
+    backClockSpy.mockRestore();
     // Expired connection must fail even with matching client_id and verifier.
     const expireSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000);
     expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
@@ -811,13 +861,21 @@ describe("slice B state-machine guards", () => {
     expect(syncSnapshots[2]?.auth).toBe("Bearer foreign.iter.token");
     expect(syncSnapshots[2]?.custom).toBe("preserved");
 
-    // Untouched Request (init === undefined) passes straight to realFetch(input) with NO second argument,
-    // preserving inherited referrerPolicy and navigation mode.
+    // Untouched Request (init === undefined OR empty {}) passes straight to realFetch(input) with NO second argument,
+    // preserving inherited referrerPolicy and navigation mode; Worker `cf` options pass through unchanged.
     const navReq = new Request("https://example.com/page", { referrerPolicy: "strict-origin" });
     Object.defineProperty(navReq, "mode", { value: "navigate" });
     const navRes = await syncStandIn(navReq);
     expect(navRes.status).toBe(599);
     expect(syncNetwork.mock.calls[3]).toEqual([navReq]);
+
+    const emptyInitReq = new Request("https://example.com/page-empty-init", { referrerPolicy: "strict-origin" });
+    expect((await syncStandIn(emptyInitReq, {})).status).toBe(599);
+    expect(syncNetwork.mock.calls[4]).toEqual([emptyInitReq]);
+
+    const cfOptions = { cacheTtl: 60, cacheEverything: true };
+    expect((await syncStandIn("https://example.com/cf-opts", { cf: cfOptions } as RequestInit)).status).toBe(599);
+    expect((syncNetwork.mock.calls[5]![1] as RequestInit & { cf?: unknown })?.cf).toBe(cfOptions);
 
     // Shadowed Request.url and Request.headers accessors cannot bypass Payments or local-credential checks.
     const syncCallsBeforeHttp = syncNetwork.mock.calls.length;
@@ -1313,6 +1371,67 @@ describe("slice B state-machine guards", () => {
     // Uses native URLSearchParams.prototype.toString ("a=1"), which lacks attemptId and fails closed with 503 without calling network.
     expect(spoofedParamsRes.status).toBe(503);
     expect(enabledNetwork.mock.calls.length).toBe(callsBeforeSpoofedParams);
+
+    // 7) Shadowed ArrayBuffer.byteLength, overridden ReadableStream.getReader(), and overridden Blob.size/stream() cannot bypass guards.
+    const oversizedBuf = new ArrayBuffer(128 * 1024 + 64);
+    Object.defineProperty(oversizedBuf, "byteLength", { get: () => 16 });
+    expect((await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass" },
+        body: oversizedBuf,
+      }), bindings)).status).toBe(503);
+
+    const spoofedReaderStream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(JSON.stringify({ attemptId: "att_real_stream" })));
+        c.close();
+      },
+    });
+    const fakeStream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(JSON.stringify({ attemptId: "att_spoofed_reader" })));
+        c.close();
+      },
+    });
+    Object.defineProperty(spoofedReaderStream, "getReader", { value: () => fakeStream.getReader() });
+    const realStreamRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass" },
+        body: spoofedReaderStream,
+        duplex: "half",
+      } as RequestInit), bindings);
+    expect(realStreamRes.status).toBe(200);
+    expect((await realStreamRes.json() as { attemptId: string }).attemptId).toBe("att_real_stream");
+
+    const spoofedBlob = new Blob([JSON.stringify({ attemptId: "att_real_blob" })]);
+    Object.defineProperty(spoofedBlob, "size", { get: () => 1 });
+    Object.defineProperty(spoofedBlob, "stream", {
+      value: () => new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode(JSON.stringify({ attemptId: "att_spoofed_blob" })));
+          c.close();
+        },
+      }),
+    });
+    const realBlobRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass" },
+        body: spoofedBlob,
+      }), bindings);
+    expect(realBlobRes.status).toBe(200);
+    expect((await realBlobRes.json() as { attemptId: string }).attemptId).toBe("att_real_blob");
+
+    const oversizedSpoofedBlob = new Blob(["b".repeat(128 * 1024 + 64)]);
+    Object.defineProperty(oversizedSpoofedBlob, "size", { get: () => 8 });
+    expect((await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass" },
+        body: oversizedSpoofedBlob,
+      }), bindings)).status).toBe(503);
   });
 
   it("drops media keys and absolute or relative URLs that traverse out of the public directory", async () => {

@@ -61,8 +61,11 @@ function isClientId(value: unknown): value is ClientId {
 
 const encoder = new TextEncoder();
 const fatalUtf8 = new TextDecoder("utf-8", { fatal: true });
-const base64url = (bytes: Uint8Array) =>
-  btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+function base64url(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.byteLength; i += 1) binary += String.fromCharCode(bytes[i]!);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const random = (size: number) => base64url(crypto.getRandomValues(new Uint8Array(size)));
@@ -227,12 +230,14 @@ function arrayBufferOf(bytes: Uint8Array): ArrayBuffer {
 }
 
 function bytesFromBase64Url(value: string): Uint8Array | null {
-  if (!/^[A-Za-z0-9_-]+$/u.test(value)) return null;
+  if (!/^[A-Za-z0-9_-]+$/u.test(value) || value.length % 4 === 1) return null;
   const padded = value.replaceAll("-", "+").replaceAll("_", "/").padEnd(value.length + ((4 - (value.length % 4)) % 4), "=");
   try {
     const binary = atob(padded);
     const bytes = new Uint8Array(binary.length);
     for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    // Reject non-canonical trailing padding bits so bit flips fail deterministically.
+    if (base64url(bytes) !== value) return null;
     return bytes;
   } catch {
     return null;
@@ -410,8 +415,8 @@ async function readJson(snap: RequestMeta, localBody: LocalBodySnapshot): Promis
       text = serializeBoundedSearchParams(localBody.body, MAX_PAYMENTS_REQUEST_BYTES);
     } else if (localBody.body instanceof Blob) {
       releaseLocalReader(localBody, false);
-      if (localBody.body.size <= MAX_PAYMENTS_REQUEST_BYTES) {
-        const read = await readBoundedReaderText(localBody.body.stream().getReader(), MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
+      if (readBlobSize(localBody.body) <= MAX_PAYMENTS_REQUEST_BYTES) {
+        const read = await readBoundedReaderText(openBlobReader(localBody.body), MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
         if (!read.ok) return { ok: false, aborted: read.aborted };
         text = read.text;
       }
@@ -437,21 +442,48 @@ const CLIENT_IDS: readonly ClientId[] = [
   "dinkus-commerce-emdash",
 ];
 
-function connectMacKey(env: Record<string, unknown>): Uint8Array {
-  const secret = typeof env.PAYMENTS_STORE_KEY === "string" && env.PAYMENTS_STORE_KEY ? env.PAYMENTS_STORE_KEY : "checkout-off";
-  return sha256Sync(`dinkuskit-playground-stand-in:connect-mac:${secret}`);
+/** Process-local CSPRNG fallback when neither PAYMENTS_STORE_KEY nor a request DB is present (never a hardcoded constant). */
+const PROCESS_CONNECT_MAC_KEY = crypto.getRandomValues(new Uint8Array(32));
+const redeemedConnections = new Map<string, number>();
+const inFlightRedemptions = new Set<string>();
+
+function pruneRedeemedConnections(now: number): void {
+  for (const [id, expiresAt] of redeemedConnections) {
+    if (expiresAt <= now) redeemedConnections.delete(id);
+  }
+}
+
+async function resolveConnectMacKey(env: Record<string, unknown>, createIfMissing: boolean): Promise<Uint8Array | null> {
+  if (typeof env.PAYMENTS_STORE_KEY === "string" && env.PAYMENTS_STORE_KEY.length > 0) {
+    return sha256Sync(`dinkuskit-playground-stand-in:connect-mac:${env.PAYMENTS_STORE_KEY}`);
+  }
+  const db = getRequestContext()?.db as Db | undefined;
+  if (db) {
+    const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
+    const optionKey = `plugin:${STAND_IN}:connect-mac-secret`;
+    const existing = await options.get(optionKey);
+    if (typeof existing === "string") {
+      const decoded = bytesFromBase64Url(existing);
+      if (decoded && decoded.byteLength === 32) return decoded;
+    }
+    if (!createIfMissing) return null;
+    const generated = crypto.getRandomValues(new Uint8Array(32));
+    await options.set(optionKey, base64url(generated));
+    return generated;
+  }
+  return PROCESS_CONNECT_MAC_KEY;
 }
 
 /**
  * Mints a compact stateless HMAC-SHA256-authenticated connection_id (82 bytes -> 110 base64url chars <= 200)
  * encoding client_id, expires_at, S256 code_challenge, and a random nonce. Works across Worker isolates
- * and restarts without an evicting isolate-local Map.
+ * and restarts without an evicting isolate-local pending-connection Map.
  */
 function mintConnectionId(
   clientId: ClientId,
   expiresAt: number,
   challengeBytes: Uint8Array,
-  env: Record<string, unknown>,
+  macKey: Uint8Array,
 ): string {
   const payload = new Uint8Array(50);
   payload[0] = 1;
@@ -459,7 +491,7 @@ function mintConnectionId(
   new DataView(payload.buffer).setBigUint64(2, BigInt(Math.max(0, Math.trunc(expiresAt))), false);
   payload.set(challengeBytes, 10);
   payload.set(crypto.getRandomValues(new Uint8Array(8)), 42);
-  const tag = hmacSha256Sync(connectMacKey(env), payload);
+  const tag = hmacSha256Sync(macKey, payload);
   const tokenBytes = new Uint8Array(82);
   tokenBytes.set(payload, 0);
   tokenBytes.set(tag, 50);
@@ -467,30 +499,32 @@ function mintConnectionId(
 }
 
 type VerifiedConnection =
-  | Readonly<{ ok: true }>
+  | Readonly<{ ok: true; expiresAt: number }>
   | Readonly<{ ok: false; expired: boolean }>;
 
 function verifyConnectionId(
   connectionId: string,
   clientId: ClientId,
   codeVerifier: string,
-  env: Record<string, unknown>,
+  macKey: Uint8Array,
 ): VerifiedConnection {
   const raw = bytesFromBase64Url(connectionId);
   if (!raw || raw.byteLength !== 82) return { ok: false, expired: false };
   const payload = raw.subarray(0, 50);
   const tag = raw.subarray(50, 82);
-  if (!constantTimeEqual(tag, hmacSha256Sync(connectMacKey(env), payload))) {
+  if (!constantTimeEqual(tag, hmacSha256Sync(macKey, payload))) {
     return { ok: false, expired: false };
   }
   if (payload[0] !== 1) return { ok: false, expired: false };
   if (CLIENT_IDS[payload[1]!] !== clientId) return { ok: false, expired: false };
+  const now = Date.now();
   const expiresAt = Number(new DataView(payload.buffer, payload.byteOffset, 50).getBigUint64(2, false));
-  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return { ok: false, expired: true };
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) return { ok: false, expired: true };
+  if (expiresAt > now + CONNECT_MS) return { ok: false, expired: false };
   if (!constantTimeEqual(payload.subarray(10, 42), sha256Sync(codeVerifier))) {
     return { ok: false, expired: false };
   }
-  return { ok: true };
+  return { ok: true, expiresAt };
 }
 
 async function connect(snap: RequestMeta, localBody: LocalBodySnapshot, env: Record<string, unknown>): Promise<Response> {
@@ -517,8 +551,12 @@ async function connect(snap: RequestMeta, localBody: LocalBodySnapshot, env: Rec
     }
     const challengeBytes = bytesFromBase64Url(body.code_challenge);
     if (!challengeBytes || challengeBytes.byteLength !== 32) return json({ error: "invalid_request" }, 400);
+    const macKey = await resolveConnectMacKey(env, true);
+    if (snap.signal?.aborted || !macKey) {
+      return json({ error: "temporarily_unavailable" }, 503);
+    }
     const expiresAt = Date.now() + CONNECT_MS;
-    const connectionId = mintConnectionId(body.client_id, expiresAt, challengeBytes, env);
+    const connectionId = mintConnectionId(body.client_id, expiresAt, challengeBytes, macKey);
     return json({
       protocol_version: 2,
       site_id: PLAYGROUND_SITE_ID,
@@ -535,6 +573,7 @@ async function connect(snap: RequestMeta, localBody: LocalBodySnapshot, env: Rec
 
 /** The business owner's Approve is pretend: the first check after Connect finds it approved. */
 async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot, env: Record<string, unknown>): Promise<Response> {
+  let claimedConnectionId: string | null = null;
   try {
     if (snap.signal?.aborted) {
       releaseLocalReader(localBody, true);
@@ -555,22 +594,53 @@ async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot, env
     ) {
       return json({ error: "invalid_request" }, 400);
     }
+    const connectionId = body.connection_id;
     const clientId = body.client_id;
-    const verified = verifyConnectionId(body.connection_id, clientId, body.code_verifier, env);
+    const macKey = await resolveConnectMacKey(env, false);
+    if (snap.signal?.aborted) {
+      return json({ error: "temporarily_unavailable" }, 503);
+    }
+    if (!macKey) return json({ error: "invalid_request" }, 400);
+    const verified = verifyConnectionId(connectionId, clientId, body.code_verifier, macKey);
     if (!verified.ok) {
       return json({ error: verified.expired ? "expired_token" : "invalid_request" }, 400);
     }
+    const now = Date.now();
+    pruneRedeemedConnections(now);
+    if (redeemedConnections.has(connectionId) || inFlightRedemptions.has(connectionId)) {
+      return json({ error: "invalid_request" }, 400);
+    }
+    inFlightRedemptions.add(connectionId);
+    claimedConnectionId = connectionId;
+
+    const db = getRequestContext()?.db as Db | undefined;
+    const redeemedOptionKey = `plugin:${STAND_IN}:connect-redeemed:${base64url(sha256Sync(connectionId))}`;
+    if (db) {
+      const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
+      if ((await options.get(redeemedOptionKey)) !== null) {
+        return json({ error: "invalid_request" }, 400);
+      }
+      if (snap.signal?.aborted) {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
+    }
+
     const client = SERVICES[clientId];
-    // Sign the access token before recording connected state so an abort during signing
-    // leaves no partial connected state and allows the caller to retry cleanly.
+    // Sign the access token before committing state so an abort before commit leaves
+    // zero committed state and allows the caller to retry cleanly.
     const accessToken = await token(client.connectAudience, `${client.service}:admin`);
     if (snap.signal?.aborted) {
       return json({ error: "temporarily_unavailable" }, 503);
     }
-    await recordConnected(client.service);
-    if (snap.signal?.aborted) {
-      return json({ error: "temporarily_unavailable" }, 503);
+
+    // Commit single-use redemption and connected state; once committed, always return 200
+    // so committed state is never hidden behind a 503.
+    redeemedConnections.set(connectionId, verified.expiresAt);
+    if (db) {
+      const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
+      await options.set(redeemedOptionKey, String(verified.expiresAt));
     }
+    await recordConnected(client.service);
     return json({
       access_token: accessToken,
       token_type: "Bearer",
@@ -579,6 +649,7 @@ async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot, env
       store_key: standInStoreKeySync(clientId),
     });
   } finally {
+    if (claimedConnectionId !== null) inFlightRedemptions.delete(claimedConnectionId);
     releaseLocalReader(localBody, Boolean(snap.signal?.aborted));
   }
 }
@@ -878,8 +949,8 @@ async function guardedPayments(
       if (serialized === null) return unavailable();
       bodyText = serialized;
     } else if (localBody.body instanceof Blob) {
-      if (localBody.body.size > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
-      const read = await readBoundedReaderText(localBody.body.stream().getReader(), MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
+      if (readBlobSize(localBody.body) > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
+      const read = await readBoundedReaderText(openBlobReader(localBody.body), MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
       if (!read.ok) return unavailable();
       bodyText = read.text;
     } else if (localBody.lockedReader) {
@@ -898,13 +969,10 @@ async function guardedPayments(
       if (exceedsUtf8Bytes(rawBody, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
       bodyText = rawBody;
     } else if (rawBody instanceof ArrayBuffer || ArrayBuffer.isView(rawBody)) {
-      if (rawBody.byteLength > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
+      const copied = copyBoundedBinaryView(rawBody, MAX_PAYMENTS_REQUEST_BYTES);
+      if (!copied) return unavailable();
       try {
-        bodyText = fatalUtf8.decode(
-          rawBody instanceof ArrayBuffer
-            ? new Uint8Array(rawBody)
-            : new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength),
-        );
+        bodyText = fatalUtf8.decode(copied);
       } catch {
         return unavailable();
       }
@@ -913,8 +981,8 @@ async function guardedPayments(
       if (serialized === null) return unavailable();
       bodyText = serialized;
     } else if (rawBody instanceof Blob) {
-      if (rawBody.size > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
-      const read = await readBoundedReaderText(rawBody.stream().getReader(), MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
+      if (readBlobSize(rawBody) > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
+      const read = await readBoundedReaderText(openBlobReader(rawBody), MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
       if (!read.ok) return unavailable();
       bodyText = read.text;
     } else if (rawBody instanceof ReadableStream) {
@@ -1159,9 +1227,10 @@ async function ship(path: string, method: string, snap: RequestMeta, localBody: 
 
 // ---------------------------------------------------------------------------
 
-type RequestInitWithDuplex = RequestInit & { duplex?: "half" };
+type RequestInitWithDuplex = RequestInit & { duplex?: "half"; cf?: unknown };
 
 type RequestInitSnapshot = Readonly<{
+  hasHeaders: boolean;
   method: string | undefined;
   signal: AbortSignal | null | undefined;
   redirect: RequestRedirect | undefined;
@@ -1173,6 +1242,8 @@ type RequestInitSnapshot = Readonly<{
   keepalive: boolean | undefined;
   cache: RequestCache | undefined;
   duplex: "half" | undefined;
+  cf: unknown;
+  hasCf: boolean;
   body: BodyInit | null | undefined;
 }>;
 
@@ -1198,7 +1269,7 @@ type RequestMeta = Readonly<{
   duplex: "half" | undefined;
   rawBody: BodyInit | null | undefined;
   rawInit: RequestInitSnapshot;
-  hasInit: boolean;
+  hasEffectiveInit: boolean;
 }>;
 
 type LocalBodySnapshot = Readonly<{
@@ -1231,6 +1302,20 @@ const urlHrefGetter = nativeGetter<URL, string>(URL.prototype, "href");
 const headersEntries = Headers.prototype.entries;
 const urlSearchParamsEntries = URLSearchParams.prototype.entries;
 const urlSearchParamsToString = URLSearchParams.prototype.toString;
+const readableStreamGetReader = ReadableStream.prototype.getReader;
+const blobSizeGetter = nativeGetter<Blob, number>(Blob.prototype, "size");
+const blobStreamMethod = Blob.prototype.stream;
+const arrayBufferByteLengthGetter = nativeGetter<ArrayBuffer, number>(ArrayBuffer.prototype, "byteLength");
+const sharedArrayBufferByteLengthGetter = typeof SharedArrayBuffer === "function"
+  ? nativeGetter<SharedArrayBuffer, number>(SharedArrayBuffer.prototype, "byteLength")
+  : null;
+const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype) as object;
+const typedArrayBufferGetter = nativeGetter<ArrayBufferView, ArrayBufferLike>(typedArrayProto, "buffer");
+const typedArrayByteOffsetGetter = nativeGetter<ArrayBufferView, number>(typedArrayProto, "byteOffset");
+const typedArrayByteLengthGetter = nativeGetter<ArrayBufferView, number>(typedArrayProto, "byteLength");
+const dataViewBufferGetter = nativeGetter<DataView, ArrayBufferLike>(DataView.prototype, "buffer");
+const dataViewByteOffsetGetter = nativeGetter<DataView, number>(DataView.prototype, "byteOffset");
+const dataViewByteLengthGetter = nativeGetter<DataView, number>(DataView.prototype, "byteLength");
 
 const readRequestUrl = (req: Request): string => (requestUrlGetter ? requestUrlGetter(req) : req.url);
 const readRequestMethod = (req: Request): string => (requestMethodGetter ? requestMethodGetter(req) : req.method);
@@ -1247,6 +1332,50 @@ const readRequestCache = (req: Request): RequestCache | undefined => (requestCac
 const readRequestBodyUsed = (req: Request): boolean => (requestBodyUsedGetter ? requestBodyUsedGetter(req) : req.bodyUsed);
 const readRequestBody = (req: Request): ReadableStream<Uint8Array> | null => (requestBodyGetter ? requestBodyGetter(req) : req.body);
 const readUrlHref = (url: URL): string => (urlHrefGetter ? urlHrefGetter(url) : url.href);
+const readBlobSize = (blob: Blob): number => (blobSizeGetter ? blobSizeGetter(blob) : blob.size);
+const openBlobReader = (blob: Blob): ReadableStreamDefaultReader<Uint8Array> =>
+  readableStreamGetReader.call(blobStreamMethod.call(blob)) as ReadableStreamDefaultReader<Uint8Array>;
+
+function backingBufferByteLength(buffer: ArrayBufferLike): number {
+  if (buffer instanceof ArrayBuffer) {
+    return arrayBufferByteLengthGetter ? arrayBufferByteLengthGetter(buffer) : buffer.byteLength;
+  }
+  return sharedArrayBufferByteLengthGetter ? sharedArrayBufferByteLengthGetter(buffer) : buffer.byteLength;
+}
+
+/**
+ * Copies an ArrayBuffer, TypedArray, or DataView using native prototype getters so a shadowed
+ * `byteLength`/`byteOffset`/`buffer` accessor cannot smuggle >limit bytes or force an oversized allocation.
+ */
+function copyBoundedBinaryView(raw: ArrayBuffer | ArrayBufferView, limit: number): Uint8Array<ArrayBuffer> | null {
+  if (raw instanceof ArrayBuffer) {
+    const byteLength = backingBufferByteLength(raw);
+    if (byteLength < 0 || byteLength > limit) return null;
+    const out = new Uint8Array(byteLength);
+    out.set(new Uint8Array(raw, 0, byteLength));
+    return out;
+  }
+  if (raw instanceof DataView) {
+    const buffer = dataViewBufferGetter ? dataViewBufferGetter(raw) : raw.buffer;
+    const byteOffset = dataViewByteOffsetGetter ? dataViewByteOffsetGetter(raw) : raw.byteOffset;
+    const byteLength = dataViewByteLengthGetter ? dataViewByteLengthGetter(raw) : raw.byteLength;
+    if (byteLength < 0 || byteLength > limit || byteOffset < 0 || byteOffset + byteLength > backingBufferByteLength(buffer)) {
+      return null;
+    }
+    const out = new Uint8Array(byteLength);
+    out.set(new Uint8Array(buffer, byteOffset, byteLength));
+    return out;
+  }
+  const buffer = typedArrayBufferGetter ? typedArrayBufferGetter(raw) : raw.buffer;
+  const byteOffset = typedArrayByteOffsetGetter ? typedArrayByteOffsetGetter(raw) : raw.byteOffset;
+  const byteLength = typedArrayByteLengthGetter ? typedArrayByteLengthGetter(raw) : raw.byteLength;
+  if (byteLength < 0 || byteLength > limit || byteOffset < 0 || byteOffset + byteLength > backingBufferByteLength(buffer)) {
+    return null;
+  }
+  const out = new Uint8Array(byteLength);
+  out.set(new Uint8Array(buffer, byteOffset, byteLength));
+  return out;
+}
 
 /** Exact application/x-www-form-urlencoded encoded UTF-8 byte count without allocating a serialized string. */
 function encodedFormPartBytes(value: string, remaining: number): number {
@@ -1304,7 +1433,7 @@ function serializeBoundedSearchParams(params: URLSearchParams, limit: number): s
   return exceedsUtf8Bytes(serialized, limit) ? null : serialized;
 }
 
-/** Verifies a ReadableStream is neither locked nor disturbed (without pulling) and acquires its reader. */
+/** Verifies a ReadableStream is neither locked nor disturbed (without pulling) and acquires its native reader. */
 function lockUndisturbedStream(
   href: string,
   stream: ReadableStream<Uint8Array>,
@@ -1313,7 +1442,7 @@ function lockUndisturbedStream(
     // Constructing a POST Request throws TypeError synchronously when `stream` is locked or disturbed,
     // without pulling a single byte from an undisturbed stream.
     new Request(href, { method: "POST", body: stream, duplex: "half" } as RequestInit);
-    return stream.getReader();
+    return readableStreamGetReader.call(stream) as ReadableStreamDefaultReader<Uint8Array>;
   } catch {
     return null;
   }
@@ -1329,8 +1458,11 @@ function canonicalOrigin(url: URL): string {
   return `${url.protocol}//${host}${url.port ? `:${url.port}` : ""}`;
 }
 
-function captureRawInit(init: RequestInit | undefined): RequestInitSnapshot {
+function captureRawInit(init: RequestInit | undefined, hasHeaders: boolean): RequestInitSnapshot {
+  const extras = init as RequestInitWithDuplex | undefined;
+  const hasCf = extras !== undefined && "cf" in extras && extras.cf !== undefined;
   return {
+    hasHeaders,
     method: init?.method,
     signal: init?.signal,
     redirect: init?.redirect,
@@ -1341,15 +1473,36 @@ function captureRawInit(init: RequestInit | undefined): RequestInitSnapshot {
     referrerPolicy: init?.referrerPolicy,
     keepalive: init?.keepalive,
     cache: init?.cache,
-    duplex: (init as RequestInitWithDuplex | undefined)?.duplex,
+    duplex: extras?.duplex,
+    cf: hasCf ? extras.cf : undefined,
+    hasCf,
     body: init?.body,
   };
+}
+
+function hasEffectiveInitFields(rawInit: RequestInitSnapshot): boolean {
+  return (
+    rawInit.hasHeaders ||
+    rawInit.method !== undefined ||
+    rawInit.signal !== undefined ||
+    rawInit.redirect !== undefined ||
+    rawInit.credentials !== undefined ||
+    rawInit.mode !== undefined ||
+    rawInit.integrity !== undefined ||
+    rawInit.referrer !== undefined ||
+    rawInit.referrerPolicy !== undefined ||
+    rawInit.keepalive !== undefined ||
+    rawInit.cache !== undefined ||
+    rawInit.duplex !== undefined ||
+    rawInit.hasCf ||
+    rawInit.body !== undefined
+  );
 }
 
 function passThroughInitFrom(rawInit: RequestInitSnapshot, headers: Headers): RequestInitWithDuplex {
   return {
     ...(rawInit.method !== undefined ? { method: rawInit.method } : {}),
-    headers,
+    ...(rawInit.hasHeaders ? { headers } : {}),
     ...(rawInit.signal !== undefined ? { signal: rawInit.signal } : {}),
     ...(rawInit.redirect !== undefined ? { redirect: rawInit.redirect } : {}),
     ...(rawInit.credentials !== undefined ? { credentials: rawInit.credentials } : {}),
@@ -1360,13 +1513,14 @@ function passThroughInitFrom(rawInit: RequestInitSnapshot, headers: Headers): Re
     ...(rawInit.keepalive !== undefined ? { keepalive: rawInit.keepalive } : {}),
     ...(rawInit.cache !== undefined ? { cache: rawInit.cache } : {}),
     ...(rawInit.duplex !== undefined ? { duplex: rawInit.duplex } : {}),
+    ...(rawInit.hasCf ? { cf: rawInit.cf } : {}),
     ...(rawInit.body !== undefined ? { body: rawInit.body } : {}),
   };
 }
 
 function passThroughToRealFetch(realFetch: typeof fetch, input: RequestInfo | URL, snap: RequestMeta): Promise<Response> {
-  if (input instanceof Request && !snap.hasInit) {
-    return realFetch(input);
+  if (!snap.hasEffectiveInit) {
+    return input instanceof Request ? realFetch(input) : realFetch(snap.href);
   }
   const forwardedInit = passThroughInitFrom(snap.rawInit, snap.headers);
   return input instanceof Request ? realFetch(input, forwardedInit) : realFetch(snap.href, forwardedInit);
@@ -1374,7 +1528,7 @@ function passThroughToRealFetch(realFetch: typeof fetch, input: RequestInfo | UR
 
 type CapturedRequest =
   | Readonly<{ kind: "parsed"; snap: RequestMeta }>
-  | Readonly<{ kind: "unparsed"; rawHref: string; headers: Headers; authInfo: AuthClassification; rawInit: RequestInitSnapshot; hasInit: boolean }>;
+  | Readonly<{ kind: "unparsed"; rawHref: string; headers: Headers; authInfo: AuthClassification; rawInit: RequestInitSnapshot; hasEffectiveInit: boolean }>;
 
 function cloneHeadersFrom(inputHeaders: HeadersInit | undefined, req: Request | null): Headers {
   if (inputHeaders !== undefined) {
@@ -1397,18 +1551,18 @@ function cloneHeadersFrom(inputHeaders: HeadersInit | undefined, req: Request | 
 function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined): CapturedRequest {
   const isRequest = input instanceof Request;
   const req = isRequest ? input : null;
-  const hasInit = init !== undefined;
   const rawHref = typeof input === "string" ? input : input instanceof URL ? readUrlHref(input) : readRequestUrl(input);
   const rawHeaders = init?.headers;
   const headers = cloneHeadersFrom(rawHeaders, req);
-  const rawInit = captureRawInit(init);
+  const rawInit = captureRawInit(init, rawHeaders !== undefined);
+  const hasEffectiveInit = hasEffectiveInitFields(rawInit);
   const authorization = headers.get("authorization");
   const authInfo = classifyAuthorization(authorization);
   let url: URL;
   try {
     url = new URL(rawHref);
   } catch {
-    return { kind: "unparsed", rawHref, headers, authInfo, rawInit, hasInit };
+    return { kind: "unparsed", rawHref, headers, authInfo, rawInit, hasEffectiveInit };
   }
   const hostname = canonicalHostname(url);
   const origin = canonicalOrigin(url);
@@ -1459,7 +1613,7 @@ function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined)
       duplex: rawInit.duplex,
       rawBody: rawInit.body,
       rawInit,
-      hasInit,
+      hasEffectiveInit,
     },
   };
 }
@@ -1467,7 +1621,8 @@ function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined)
 /**
  * Synchronously captures a bounded body for a locally-handled route before awaiting auth/async work.
  * Enforces the 128 KiB pre-copy ceiling without copying oversized buffers, FormData, or ignored bodies,
- * and locks undisturbed streams so competing readers cannot steal them and aborts cancel them directly.
+ * and locks undisturbed streams (and native Blob streams) so competing readers or overridden accessors
+ * cannot alter or steal them across async verification boundaries.
  */
 function snapshotLocalBody(input: RequestInfo | URL, snap: RequestMeta, needsBody: boolean): LocalBodySnapshot {
   const rawBody = snap.rawBody;
@@ -1493,13 +1648,10 @@ function snapshotLocalBody(input: RequestInfo | URL, snap: RequestMeta, needsBod
       : { body: rawBody, oversized: false, unavailable: false, lockedReader: null };
   }
   if (rawBody instanceof ArrayBuffer || ArrayBuffer.isView(rawBody)) {
-    if (rawBody.byteLength > MAX_PAYMENTS_REQUEST_BYTES) {
-      return { body: undefined, oversized: true, unavailable: false, lockedReader: null };
-    }
-    const copied = rawBody instanceof ArrayBuffer
-      ? new Uint8Array(rawBody).slice()
-      : new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength).slice();
-    return { body: copied, oversized: false, unavailable: false, lockedReader: null };
+    const copied = copyBoundedBinaryView(rawBody, MAX_PAYMENTS_REQUEST_BYTES);
+    return copied === null
+      ? { body: undefined, oversized: true, unavailable: false, lockedReader: null }
+      : { body: copied, oversized: false, unavailable: false, lockedReader: null };
   }
   if (rawBody instanceof URLSearchParams) {
     if (urlSearchParamsExceedBytes(rawBody, MAX_PAYMENTS_REQUEST_BYTES)) {
@@ -1513,9 +1665,10 @@ function snapshotLocalBody(input: RequestInfo | URL, snap: RequestMeta, needsBod
     };
   }
   if (rawBody instanceof Blob) {
-    return rawBody.size > MAX_PAYMENTS_REQUEST_BYTES
-      ? { body: undefined, oversized: true, unavailable: false, lockedReader: null }
-      : { body: rawBody, oversized: false, unavailable: false, lockedReader: null };
+    if (readBlobSize(rawBody) > MAX_PAYMENTS_REQUEST_BYTES) {
+      return { body: undefined, oversized: true, unavailable: false, lockedReader: null };
+    }
+    return { body: undefined, oversized: false, unavailable: false, lockedReader: openBlobReader(rawBody) };
   }
   return { body: undefined, oversized: false, unavailable: false, lockedReader: null };
 }
@@ -1605,8 +1758,8 @@ export function playgroundDinkusKitFetch(
       if (captured.authInfo.hasStandInJwt || captured.authInfo.hasStandInKey) {
         return json({ error: "invalid_token" }, 401);
       }
-      if (input instanceof Request && !captured.hasInit) {
-        return realFetch(input);
+      if (!captured.hasEffectiveInit) {
+        return input instanceof Request ? realFetch(input) : realFetch(captured.rawHref);
       }
       const forwardedInit = passThroughInitFrom(captured.rawInit, captured.headers);
       return input instanceof Request ? realFetch(input, forwardedInit) : realFetch(captured.rawHref, forwardedInit);

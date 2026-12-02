@@ -161,14 +161,22 @@ describe("playground visitor database state", () => {
     const standIn = playgroundDinkusKitFetch(network as unknown as typeof fetch, { env: () => ({}), origin: () => "https://playground.dinkuskit.com" });
     const verifier = "existing-state-pkce-verifier-0123456789abcdef";
     const challenge = createHash("sha256").update(verifier).digest("base64url");
-    const started = await (await standIn("https://dinkuskit.com/api/store-connections", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: challenge }),
-    })).json() as { connection_id: string };
-    await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+    const started = await runWithContext({ editMode: false, db } as never, async () =>
+      (await standIn("https://dinkuskit.com/api/store-connections", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: challenge }),
+      })).json() as Promise<{ connection_id: string }>);
+    const exchanged = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started.connection_id, code_verifier: verifier }),
     }));
+    expect(exchanged.status).toBe(200);
+    // DB-persisted single-use redemption rejects a replay even across wrappers.
+    const replayed = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started.connection_id, code_verifier: verifier }),
+    }));
+    expect(replayed.status).toBe(400);
 
     // The visitor's own paid order and practice label.
     await new PluginStorageRepository<Record<string, unknown>>(db as never, COMMERCE_PLUGIN_ID, ORDERS_COLLECTION, [])
