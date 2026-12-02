@@ -397,7 +397,7 @@ export function buildStorefrontLlmsFullTxt(options: StorefrontAgentFeedOptions):
 
 export function buildStorefrontAgentsMd(options: StorefrontAgentFeedOptions): string {
   const feed = buildAgentCatalogFeed(options);
-  const pluginId = options.pluginId?.trim() || "r_gshdrqaldna3r7sn";
+  const pluginId = options.pluginId?.trim() || COMMERCE_REGISTRY_RUNTIME_ID;
   const pluginBase = `${feed.siteOrigin}/_emdash/api/plugins/${pluginId}`;
   const domSelector = options.checkoutBreakdownSelector?.trim();
   const domLines = domSelector
