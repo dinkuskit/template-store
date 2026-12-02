@@ -77,7 +77,14 @@ describe("Playground Payments, Ship and tour", () => {
       // A pretend pass answers here even for a page the pretend Ship doesn't have; it never reaches the real Ship or Payments.
       const unknown = await standIn("https://ship.dinkuskit.com/v1/admin/refunds", { headers: { authorization: `Bearer ${pass.access_token}` } });
       expect(unknown.ok).toBe(false);
-      const payments = await standIn("https://payments.dinkuskit.com/v1/checkout", { method: "POST", headers: { authorization: `Bearer ${pass.access_token}` } });
+      // A Ship pass is rejected at Payments (audience/scope mismatch) and never reaches real Payments.
+      const wrongAudience = await standIn("https://payments.dinkuskit.com/v1/checkout", { method: "POST", headers: { authorization: `Bearer ${pass.access_token}` } });
+      expect(wrongAudience.status).toBe(401);
+      // A pretend Payments pass answers locally even for an unknown Payments route.
+      const paymentsKey = await standInStoreKey("dinkus-payments-emdash");
+      const paymentsPass = await (await post("https://dinkuskit.com/api/store-passes", { site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" },
+        { authorization: `Bearer ${paymentsKey}` })).json() as { access_token: string };
+      const payments = await standIn("https://payments.dinkuskit.com/v1/checkout", { method: "POST", headers: { authorization: `Bearer ${paymentsPass.access_token}` } });
       expect(payments.status).toBe(404);
       expect(network).not.toHaveBeenCalled();
     });

@@ -40,6 +40,14 @@ export function withCheckoutVisitor<T>(
   return visitor.run({ clientIp, sessionId, bindings }, run);
 }
 
+/** True when a checkout visitor session and binding store (plus client IP for session creation) are active. */
+export function checkoutVisitorReady(pathname: string): boolean {
+  const currentVisitor = visitor.getStore();
+  if (!currentVisitor?.sessionId || !currentVisitor.bindings) return false;
+  if (pathname === "/v1/checkout/session" && !currentVisitor.clientIp) return false;
+  return true;
+}
+
 const stripeAccount = readStripeAccount;
 
 /**

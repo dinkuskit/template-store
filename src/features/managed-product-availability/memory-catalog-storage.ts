@@ -54,10 +54,11 @@ function pageStoredRecords<T extends object>(
       return primitiveMatches(record, field, expected);
     }))
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  const cursor = options.cursor;
   let start = 0;
-  if (options.cursor !== undefined) {
-    const index = matched.findIndex(([id]) => id === options.cursor);
-    start = index < 0 ? matched.length : index + 1;
+  if (cursor !== undefined) {
+    const index = matched.findIndex(([id]) => id > cursor);
+    start = index < 0 ? matched.length : index;
   }
   const window = matched.slice(start, start + limit + 1);
   const hasMore = window.length > limit;

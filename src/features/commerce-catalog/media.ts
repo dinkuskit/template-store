@@ -110,17 +110,38 @@ export function commerceImageSrcset(src: string, originalWidth?: number | null, 
 }
 
 function hasTraversalSegment(pathname: string): boolean {
-  let decoded = pathname;
-  try {
-    decoded = decodeURIComponent(pathname);
-  } catch {
-    return true;
+  if (!pathname.startsWith("/")) return true;
+  for (const rawSegment of pathname.split("/")) {
+    if (rawSegment === "." || rawSegment === "..") return true;
+    let current = rawSegment;
+    for (let round = 0; round < 16; round += 1) {
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(current);
+      } catch {
+        if (round === 0) return true;
+        break;
+      }
+      if (/[/\\\u0000-\u001f\u007f]/u.test(decoded)) return true;
+      if (decoded === "." || decoded === "..") return true;
+      if (decoded === current) break;
+      current = decoded;
+    }
   }
-  return decoded.split(/[/\\]/u).some((segment) => segment === "..");
+  return false;
 }
 
 function safeStorageKey(key: string): boolean {
   return key.length > 0 && key.length <= STORAGE_KEY_MAX && key !== "." && key !== ".." && SAFE_STORAGE_KEY.test(key);
+}
+
+function pathMatchesCanonical(rawPath: string, canonicalPath: string): boolean {
+  if (canonicalPath === "/") return false;
+  try {
+    return decodeURIComponent(rawPath) === decodeURIComponent(canonicalPath);
+  } catch {
+    return false;
+  }
 }
 
 function safeImageSrc(src: string): boolean {
@@ -128,12 +149,24 @@ function safeImageSrc(src: string): boolean {
   if (/[\s\u0000-\u001f\u007f\\]/u.test(src)) return false;
   if (src.startsWith("/")) {
     if (src.startsWith("//")) return false;
-    return !hasTraversalSegment(src.split(/[?#]/u, 1)[0] ?? "");
+    const rawPath = src.split(/[?#]/u, 1)[0] ?? "";
+    if (hasTraversalSegment(rawPath)) return false;
+    try {
+      const url = new URL(src, "https://store.invalid");
+      if (url.origin !== "https://store.invalid" || url.username || url.password) return false;
+      return !hasTraversalSegment(url.pathname) && pathMatchesCanonical(rawPath, url.pathname);
+    } catch {
+      return false;
+    }
   }
+  const absoluteMatch = /^https?:\/\/([^/?#]+)([^?#]*)/iu.exec(src);
+  if (!absoluteMatch) return false;
+  const rawPath = absoluteMatch[2] ?? "";
+  if (hasTraversalSegment(rawPath)) return false;
   try {
     const url = new URL(src);
     if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) return false;
-    return !hasTraversalSegment(url.pathname);
+    return !hasTraversalSegment(url.pathname) && pathMatchesCanonical(rawPath, url.pathname);
   } catch {
     return false;
   }

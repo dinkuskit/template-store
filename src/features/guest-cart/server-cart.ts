@@ -292,7 +292,11 @@ function lineForCommerce(line: ServerCartLineInput) {
 function mightOverfill(lines: readonly ServerCartLineInput[]): boolean {
   const picked = lines.filter((line) => !("catalogItemId" in line));
   if (!picked.length) return false;
-  const most = Math.max(0, ...lines.filter((line) => "catalogItemId" in line).map((line) => line.quantity));
+  const totals = new Map<string, number>();
+  for (const line of lines) {
+    if ("catalogItemId" in line) totals.set(line.catalogItemId, (totals.get(line.catalogItemId) ?? 0) + line.quantity);
+  }
+  const most = Math.max(0, ...totals.values());
   return lines.length > GUEST_CART_MAX_LINES || most + picked.reduce((sum, line) => sum + line.quantity, 0) > GUEST_CART_MAX_QUANTITY;
 }
 
@@ -340,8 +344,19 @@ export async function changeServerCart(
     if (!wanted) return failure("CART_FULL", { cart: current });
     const lines = mightOverfill(wanted) ? await resolveLines(ctx, wanted) : wanted;
     if (typeof lines === "string") return failure(lines, { cart: current });
-    const known = lines.filter((line) => "catalogItemId" in line);
-    if (known.length > GUEST_CART_MAX_LINES || lines.some((line) => line.quantity > GUEST_CART_MAX_QUANTITY)) {
+    const quantitiesById = new Map<string, number>();
+    let unresolvedCount = 0;
+    for (const line of lines) {
+      if (line.quantity > GUEST_CART_MAX_QUANTITY) return failure("CART_FULL", { cart: current });
+      if ("catalogItemId" in line) {
+        const total = (quantitiesById.get(line.catalogItemId) ?? 0) + line.quantity;
+        if (total > GUEST_CART_MAX_QUANTITY) return failure("CART_FULL", { cart: current });
+        quantitiesById.set(line.catalogItemId, total);
+      } else {
+        unresolvedCount += 1;
+      }
+    }
+    if (quantitiesById.size + unresolvedCount > GUEST_CART_MAX_LINES) {
       return failure("CART_FULL", { cart: current });
     }
     const version = options.version !== undefined ? options.version : current.version;

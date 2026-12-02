@@ -12,8 +12,8 @@
 import { OptionsRepository, PluginStorageRepository } from "emdash";
 import { getRequestContext } from "emdash/request-context";
 import { CHECKOUT_PRICING_SCHEMA } from "@dinkuskit/commerce/features/checkout";
-import { getStorePass, playgroundCheckoutConfigured, readPaymentsConfig, readStripeAccount } from "../playground-checkout/index.js";
-import { PAYMENTS_PLAYGROUND_BINDING_REF, playgroundPaymentsFetch } from "../playground-checkout/payments-port.js";
+import { getStorePass, isCheckoutEnabled, playgroundCheckoutConfigured, readPaymentsConfig, readStripeAccount } from "../playground-checkout/index.js";
+import { checkoutVisitorReady, PAYMENTS_PLAYGROUND_BINDING_REF, playgroundPaymentsFetch } from "../playground-checkout/payments-port.js";
 import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../playground/flat-rate-shipping.js";
 import { PLAYGROUND_INSTALLED_PLUGIN_IDS } from "./registry-plugins.mjs";
 
@@ -57,7 +57,7 @@ export async function standInStoreKey(clientId: ClientId): Promise<string> {
 // seed, so a token one isolate signs is accepted by every other. Only this
 // playground's own plugins are ever told to trust it.
 
-let signingKey: Promise<{ privateKey: CryptoKey; jwk: JsonWebKey }> | undefined;
+let signingKey: Promise<{ privateKey: CryptoKey; publicKey: CryptoKey; jwk: JsonWebKey }> | undefined;
 
 function key() {
   signingKey ??= (async () => {
@@ -68,7 +68,14 @@ function key() {
     const pkcs8 = new Uint8Array([...prefix, ...d]);
     const privateKey = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
     const { kty, crv, x, y } = await crypto.subtle.exportKey("jwk", privateKey) as JsonWebKey;
-    return { privateKey, jwk: { kty, crv, x, y, kid: STAND_IN_KID, alg: "ES256", use: "sig" } as JsonWebKey };
+    const publicKey = await crypto.subtle.importKey(
+      "jwk",
+      { kty, crv, x, y },
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"],
+    );
+    return { privateKey, publicKey, jwk: { kty, crv, x, y, kid: STAND_IN_KID, alg: "ES256", use: "sig" } as JsonWebKey };
   })();
   return signingKey;
 }
@@ -105,33 +112,64 @@ function bytesFromBase64Url(value: string): Uint8Array | null {
   }
 }
 
-/** True only when this playground's P-256 key signed the bearer. A matching kid is not enough. */
-async function signedHere(authorization: string | null): Promise<boolean> {
-  const parts = authorization?.startsWith("Bearer ") ? authorization.slice(7).split(".") : [];
-  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return false;
+type StandInGateRequirement = Readonly<{
+  audience: string;
+  scopes: readonly string[];
+}>;
+
+type StandInAuthResult = "valid" | "rejected" | "foreign";
+
+const COMMERCE_SETTINGS_GATE: StandInGateRequirement = { audience: "dinkuskit", scopes: ["commerce:settings"] };
+const PAYMENTS_GATE: StandInGateRequirement = { audience: "dinkus-payments", scopes: ["payments:admin", "payments:checkout"] };
+const SHIP_GATE: StandInGateRequirement = { audience: "dinkus-ship", scopes: ["ship:admin"] };
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Verifies a bearer against this playground's P-256 key and the target gate's claims.
+ * Returns "foreign" when not signed by this stand-in key, "rejected" when signed here
+ * but claims fail (wrong iss/site_id/aud/scope or expired/nbf), and "valid" otherwise.
+ */
+async function verifyStandInBearer(authorization: string | null, expected: StandInGateRequirement): Promise<StandInAuthResult> {
+  const match = /^Bearer\s+(\S+)$/iu.exec(authorization?.trim() ?? "");
+  const parts = match ? match[1]!.split(".") : [];
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return "foreign";
   const headBytes = bytesFromBase64Url(parts[0]);
+  const payloadBytes = bytesFromBase64Url(parts[1]);
   const signature = bytesFromBase64Url(parts[2]);
-  if (!headBytes || !signature) return false;
+  if (!headBytes || !payloadBytes || !signature) return "foreign";
   try {
-    const head = JSON.parse(new TextDecoder().decode(headBytes)) as { alg?: unknown; kid?: unknown };
-    if (head.alg !== "ES256" || head.kid !== STAND_IN_KID) return false;
-    const { jwk } = await key();
-    if (!jwk.kty || !jwk.crv || !jwk.x || !jwk.y) return false;
-    const publicKey = await crypto.subtle.importKey(
-      "jwk",
-      { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y },
-      { name: "ECDSA", namedCurve: "P-256" },
-      false,
-      ["verify"],
-    );
-    return await crypto.subtle.verify(
+    const head: unknown = JSON.parse(new TextDecoder().decode(headBytes));
+    if (!isPlainObject(head) || head.alg !== "ES256" || head.kid !== STAND_IN_KID) return "foreign";
+    if (head.typ !== undefined && head.typ !== "JWT") return "foreign";
+    const { publicKey } = await key();
+    const verified = await crypto.subtle.verify(
       { name: "ECDSA", hash: "SHA-256" },
       publicKey,
       arrayBufferOf(signature),
       arrayBufferOf(encoder.encode(`${parts[0]}.${parts[1]}`)),
     );
+    if (!verified) return "foreign";
   } catch {
-    return false;
+    return "foreign";
+  }
+  try {
+    const claims: unknown = JSON.parse(new TextDecoder().decode(payloadBytes));
+    if (!isPlainObject(claims)) return "rejected";
+    const now = Date.now() / 1000;
+    if (claims.iss !== ISSUER) return "rejected";
+    if (claims.site_id !== PLAYGROUND_SITE_ID) return "rejected";
+    if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp <= now) return "rejected";
+    if (claims.nbf !== undefined && (typeof claims.nbf !== "number" || !Number.isFinite(claims.nbf) || claims.nbf > now)) {
+      return "rejected";
+    }
+    if (claims.aud !== expected.audience) return "rejected";
+    if (typeof claims.scope !== "string" || !expected.scopes.includes(claims.scope)) return "rejected";
+    return "valid";
+  } catch {
+    return "rejected";
   }
 }
 
@@ -246,19 +284,112 @@ function commerceSettings(env: Record<string, unknown>, origin: string): Respons
   });
 }
 
+const MAX_PAYMENTS_REQUEST_BYTES = 128 * 1024;
+
+function hasBearerAuth(authorization: string | null): boolean {
+  return authorization !== null && /^Bearer\s+\S+$/iu.test(authorization.trim());
+}
+
+async function readBoundedRequestText(request: Request, limit: number): Promise<string | null> {
+  const declared = request.headers.get("content-length");
+  if (declared !== null && (!/^\d+$/u.test(declared) || Number(declared) > limit)) {
+    request.body?.cancel().catch(() => {});
+    return null;
+  }
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      size += next.value.byteLength;
+      if (size > limit) {
+        reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(next.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 /**
  * Commerce's own calls to the real Payments service (they carry a real pass) pass through the playground's
  * checkout guard: the playground tenant answers session and lookup only, Commerce's binding check is
  * answered with the fixed playground binding, and each attempt is bound to the visitor that started it.
+ * All checkout, origin, auth, method, route, and visitor guards run before a request body is buffered.
  */
-async function guardedPayments(realFetch: typeof fetch, env: Record<string, unknown>, href: string, init: RequestInit | undefined): Promise<Response> {
+async function guardedPayments(
+  realFetch: typeof fetch,
+  env: Record<string, unknown>,
+  url: URL,
+  method: string,
+  authorization: string | null,
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+): Promise<Response> {
+  const unavailable = () => json({ error: { code: "UNAVAILABLE", message: "Playground checkout is unavailable." } }, 503);
+  const config = readPaymentsConfig(env);
+  const account = readStripeAccount(env);
+  if (!isCheckoutEnabled(env) || !config || !account) return unavailable();
+  if (url.origin !== config.baseUrl) return unavailable();
+  if (!hasBearerAuth(authorization)) return unavailable();
+  const signal = init?.signal !== undefined ? init.signal : input instanceof Request ? input.signal : undefined;
+  if (signal?.aborted) return unavailable();
+
+  const isBinding = url.pathname === "/v1/checkout-binding" || url.pathname === "/v1/existing-binding";
+  if (isBinding) {
+    if (method !== "GET" || url.searchParams.get("bindingRef") !== PAYMENTS_PLAYGROUND_BINDING_REF) return unavailable();
+    try {
+      return await playgroundPaymentsFetch(env, { fetchImpl: realFetch })(
+        url.href,
+        normalizePaymentsInit(input, init, undefined),
+      );
+    } catch {
+      return unavailable();
+    }
+  }
+
+  const isSessionOrLookup = url.pathname === "/v1/checkout/session" || url.pathname === "/v1/checkout/lookup";
+  if (!isSessionOrLookup || method !== "POST") return unavailable();
+  if (!checkoutVisitorReady(url.pathname)) return unavailable();
+
   // EmDash hands a plugin's request body over as bytes; the guard reads the attempt id from its text.
-  const raw = init?.body;
-  const body = raw instanceof ArrayBuffer || ArrayBuffer.isView(raw) ? new TextDecoder().decode(raw) : raw;
+  let body: BodyInit | null | undefined = init?.body;
+  if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+    if (body.byteLength > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
+    body = new TextDecoder().decode(body);
+  } else if (typeof body === "string") {
+    if (encoder.encode(body).byteLength > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
+  } else if (body === undefined && input instanceof Request) {
+    let cloned: Request;
+    try {
+      cloned = input.clone();
+    } catch {
+      return unavailable();
+    }
+    const text = await readBoundedRequestText(cloned, MAX_PAYMENTS_REQUEST_BYTES).catch(() => null);
+    if (text === null) return unavailable();
+    body = text;
+  }
+
   try {
-    return await playgroundPaymentsFetch(env, { fetchImpl: realFetch })(href, { ...init, body });
+    return await playgroundPaymentsFetch(env, { fetchImpl: realFetch })(
+      url.href,
+      normalizePaymentsInit(input, init, body),
+    );
   } catch {
-    return json({ error: { code: "UNAVAILABLE", message: "Playground checkout is unavailable." } }, 503);
+    return unavailable();
   }
 }
 
@@ -454,19 +585,37 @@ async function ship(path: string, method: string, init: RequestInit | undefined,
 // ---------------------------------------------------------------------------
 
 function headerOf(input: RequestInfo | URL, init: RequestInit | undefined, name: string): string | null {
-  if (init?.headers) return new Headers(init.headers).get(name);
+  if (init?.headers !== undefined) return new Headers(init.headers).get(name);
   return input instanceof Request ? input.headers.get(name) : null;
 }
 
-/** The checkout guard reads a string body. A Request keeps that body on itself, not on init. */
-async function paymentsInit(input: RequestInfo | URL, init: RequestInit | undefined): Promise<RequestInit | undefined> {
-  if (!(input instanceof Request)) return init;
-  const headers = new Headers(input.headers);
-  if (init?.headers) new Headers(init.headers).forEach((value, name) => headers.set(name, value));
+/** Normalizes a Request + RequestInit per Fetch semantics: init.headers replaces input.headers; signal/redirect/method are preserved. */
+function normalizePaymentsInit(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  body: BodyInit | null | undefined,
+): RequestInit {
+  if (!(input instanceof Request)) {
+    return { ...init, ...(body !== undefined ? { body } : {}) };
+  }
+  const headers = new Headers(init?.headers !== undefined ? init.headers : input.headers);
   const method = init?.method ?? input.method;
-  let body = init?.body;
-  if (body === undefined && method.toUpperCase() !== "GET" && method.toUpperCase() !== "HEAD") body = await input.clone().text();
-  return { ...init, method, headers, body };
+  const signal = init?.signal !== undefined ? init.signal : input.signal;
+  const redirect = init?.redirect ?? input.redirect;
+  const normalized: RequestInit = {
+    ...init,
+    method,
+    headers,
+    signal,
+    redirect,
+    ...(body !== undefined ? { body } : {}),
+  };
+  if (init?.cache !== undefined) {
+    normalized.cache = init.cache;
+  } else if ("cache" in input && input.cache !== undefined && input.cache !== "default") {
+    normalized.cache = input.cache;
+  }
+  return normalized;
 }
 
 /**
@@ -525,13 +674,23 @@ export function playgroundDinkusKitFetch(
       if (url.href === `${CONNECT_URL}/token` && method === "POST") return connectToken(init);
       if (url.href === JWKS_URL) return json({ keys: [(await key()).jwk] });
       if (url.href === STORE_PASSES_URL && method === "POST") return (await storePass(authorization, init, options.env())) ?? realFetch(input, init);
-      if (url.pathname === COMMERCE_SETTINGS_PATH && method === "GET" && await signedHere(authorization)) {
-        return commerceSettings(options.env(), playgroundSiteOrigin(options.origin()));
+      if (url.pathname === COMMERCE_SETTINGS_PATH && method === "GET") {
+        const auth = await verifyStandInBearer(authorization, COMMERCE_SETTINGS_GATE);
+        if (auth === "valid") return commerceSettings(options.env(), playgroundSiteOrigin(options.origin()));
+        if (auth === "rejected") return json({ error: "invalid_token" }, 401);
       }
     }
-    if (url.origin === PAYMENTS_ORIGIN && await signedHere(authorization)) return payments(url.pathname, method, options.env());
-    if (url.origin === PAYMENTS_ORIGIN) return guardedPayments(realFetch, options.env(), url.href, await paymentsInit(input, init));
-    if (url.origin === SHIP_ORIGIN && await signedHere(authorization)) return ship(url.pathname, method, init, options.origin());
+    if (url.origin === PAYMENTS_ORIGIN) {
+      const auth = await verifyStandInBearer(authorization, PAYMENTS_GATE);
+      if (auth === "valid") return payments(url.pathname, method, options.env());
+      if (auth === "rejected") return json({ error: "invalid_token" }, 401);
+      return guardedPayments(realFetch, options.env(), url, method, authorization, input, init);
+    }
+    if (url.origin === SHIP_ORIGIN) {
+      const auth = await verifyStandInBearer(authorization, SHIP_GATE);
+      if (auth === "valid") return ship(url.pathname, method, init, options.origin());
+      if (auth === "rejected") return json({ error: "invalid_token" }, 401);
+    }
     return realFetch(input, init);
   };
 }

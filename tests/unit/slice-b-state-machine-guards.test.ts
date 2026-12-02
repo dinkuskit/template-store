@@ -1,5 +1,5 @@
 import type { APIContext } from "astro";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CatalogIntegrityProbeRecord } from "@dinkuskit/commerce";
 
 import { readInstalledCommerceCatalog } from "../../src/features/commerce-catalog/installed.js";
@@ -15,7 +15,28 @@ import {
 import { confirmedOrderView, formatCheckoutMoneyValue } from "../../src/features/guest-cart/order-view.js";
 import { createStorefrontActions } from "../../src/features/guest-cart/webmcp.js";
 import { createMemoryCatalogStorage } from "../../src/features/managed-product-availability/memory-catalog-storage.js";
-import { playgroundDinkusKitFetch, standInStoreKey } from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
+import {
+  withCheckoutVisitor,
+  type PlaygroundCheckoutBindingStore,
+} from "../../src/features/playground-checkout/payments-port.js";
+import {
+  PLAYGROUND_SITE_ID,
+  STAND_IN_KID,
+  playgroundDinkusKitFetch,
+  standInStoreKey,
+} from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+const ENABLED_CHECKOUT_ENV: Record<string, unknown> = {
+  DINKUS_CHECKOUT_ENABLED: "1",
+  PAYMENTS_URL: "https://payments.dinkuskit.com",
+  PAYMENTS_STORE_KEY: `dk_store_${"k".repeat(43)}`,
+  PAYMENTS_STRIPE_ACCOUNT_ID: "acct_TEST1",
+  EMDASH_SITE_URL: "https://playground.dinkuskit.com",
+};
 
 const IMAGE: PublicCommerceImage = {
   id: "img_hat",
@@ -25,36 +46,71 @@ const IMAGE: PublicCommerceImage = {
   placeholder: false,
 };
 
-function encodePart(value: unknown): string {
-  const bytes = new TextEncoder().encode(JSON.stringify(value));
+function encodeBytes(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
 }
 
-/** A bearer whose header names the playground key but was not signed by it. */
-function forgedStandInToken(): string {
-  const head = encodePart({ alg: "none", typ: "JWT", kid: "dinkuskit-playground-stand-in" });
-  const body = encodePart({ sub: "forged" });
-  return `${head}.${body}.e30`;
+function encodePart(value: unknown): string {
+  return encodeBytes(new TextEncoder().encode(JSON.stringify(value)));
 }
 
-function standInHarness() {
-  const network = vi.fn(async () => new Response("network", { status: 599 }));
+/** A real ES256 JWT with matching kid/claims signed by an attacker's P-256 keypair (reaches crypto.subtle.verify). */
+async function attackerEs256Token(claims: Record<string, unknown>): Promise<string> {
+  const generated = await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign", "verify"],
+  );
+  const head = encodePart({ alg: "ES256", typ: "JWT", kid: STAND_IN_KID });
+  const body = encodePart(claims);
+  const signature = await crypto.subtle.sign(
+    { name: "ECDSA", hash: "SHA-256" },
+    generated.privateKey,
+    new TextEncoder().encode(`${head}.${body}`),
+  );
+  return `${head}.${body}.${encodeBytes(new Uint8Array(signature))}`;
+}
+
+function standInHarness(env: Record<string, unknown> = ENABLED_CHECKOUT_ENV) {
+  const network = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response("network", { status: 599 }));
   const standIn = playgroundDinkusKitFetch(network as unknown as typeof fetch, {
-    env: () => ({}),
+    env: () => env,
     origin: () => "https://playground.dinkuskit.com",
   });
   return { network, standIn };
 }
 
-function probe(id: string): CatalogIntegrityProbeRecord {
+function memoryBindings(): PlaygroundCheckoutBindingStore {
+  const records = new Map<string, Awaited<ReturnType<PlaygroundCheckoutBindingStore["get"]>>>();
+  return {
+    get: async (id) => records.get(id) ?? null,
+    put: async (id, value) => { records.set(id, value); },
+  };
+}
+
+function stalledStream(): { stream: ReadableStream<Uint8Array>; wasPulled: () => boolean } {
+  let pulled = false;
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull() {
+        pulled = true;
+        return new Promise(() => {});
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return { stream, wasPulled: () => pulled };
+}
+
+function probe(id: string, name = id): CatalogIntegrityProbeRecord {
   return {
     recordKind: "integrity-probe",
     itemId: id,
     commandId: `cmd_${id}`,
     kind: "integrity-probe",
-    name: id,
+    name,
     sku: id,
     skuKey: `sku_${id}`,
     state: "internal",
@@ -63,6 +119,7 @@ function probe(id: string): CatalogIntegrityProbeRecord {
 }
 
 type StoredLine = { catalogItemId: string; quantity: number };
+type WireLine = { catalogItemId?: string; productId?: string; options?: Record<string, string>; quantity: number };
 
 function mergingCommerce() {
   const carts = new Map<string, { lines: StoredLine[]; version: string | null; writes: number }>();
@@ -80,7 +137,7 @@ function mergingCommerce() {
     expect(pluginId).toBe(COMMERCE_REGISTRY_RUNTIME_ID);
     expect(method).toBe("POST");
     const route = path.replace("checkout/guest/", "");
-    const body = JSON.parse(await request.text()) as { lines?: StoredLine[]; version?: string | null };
+    const body = JSON.parse(await request.text()) as { lines?: WireLine[]; version?: string | null };
     const presented = request.headers.get(GUEST_CHECKOUT_CAPABILITY_HEADER);
     if (route === "prepare") {
       const id = `cap${++next}`;
@@ -107,7 +164,15 @@ function mergingCommerce() {
     }
     if (route === "cart" && body.lines) {
       const merged = new Map<string, number>();
-      for (const line of body.lines) merged.set(line.catalogItemId, (merged.get(line.catalogItemId) ?? 0) + line.quantity);
+      for (const line of body.lines) {
+        const resolvedId = line.catalogItemId
+          ?? (line.productId === "prod_tee" && line.options?.Size === "M" ? "item_tee_m"
+            : line.productId === "prod_tee" && line.options?.Size === "L" ? "item_tee_l" : null);
+        if (!resolvedId) {
+          return { success: true, data: { ok: false, error: { code: "PRODUCT_UNAVAILABLE", message: "missing" } } };
+        }
+        merged.set(resolvedId, (merged.get(resolvedId) ?? 0) + line.quantity);
+      }
       cart.lines = [...merged].map(([catalogItemId, quantity]) => ({ catalogItemId, quantity }));
       cart.version = `v${++cart.writes}`;
     }
@@ -167,62 +232,267 @@ function paidCheckout(couponMinor: string, currency = "USD"): GuestCheckoutProje
 }
 
 describe("slice B state-machine guards", () => {
-  it("accepts a pass this playground signed and refuses a forged kid", async () => {
-    const { network, standIn } = standInHarness();
-    const started = await (await standIn("https://dinkuskit.com/api/store-connections", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        protocol_version: 2,
-        client_id: "dinkus-payments-emdash",
-        service: "payments",
-      }),
-    })).json() as { connection_id: string };
-    const approved = await (await standIn("https://dinkuskit.com/api/store-connections/token", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        client_id: "dinkus-payments-emdash",
-        connection_id: started.connection_id,
-        code_verifier: "verifier",
-      }),
-    })).json() as { access_token: string; store_key: string };
-    expect(approved.store_key).toBe(await standInStoreKey("dinkus-payments-emdash"));
+  it("verifies ES256 signatures and rejects attacker-signed ES256 tokens, cross-audience passes, wrong scopes, and expired passes", async () => {
+    const { network, standIn } = standInHarness(ENABLED_CHECKOUT_ENV);
+    const issueConnectPass = async (clientId: string, service: string) => {
+      const started = await (await standIn("https://dinkuskit.com/api/store-connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ protocol_version: 2, client_id: clientId, service }),
+      })).json() as { connection_id: string };
+      return await (await standIn("https://dinkuskit.com/api/store-connections/token", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: clientId, connection_id: started.connection_id, code_verifier: "verifier" }),
+      })).json() as { access_token: string; store_key: string };
+    };
+
+    const paymentsConnect = await issueConnectPass("dinkus-payments-emdash", "payments");
+    expect(paymentsConnect.store_key).toBe(await standInStoreKey("dinkus-payments-emdash"));
     const ready = await standIn("https://payments.dinkuskit.com/v1/status", {
-      headers: { authorization: `Bearer ${approved.access_token}` },
+      headers: { authorization: `Bearer ${paymentsConnect.access_token}` },
     });
     expect(ready.status).toBe(200);
     expect(await ready.json()).toMatchObject({ state: "ready" });
 
-    network.mockClear();
-    const forged = await standIn("https://payments.dinkuskit.com/v1/status", {
-      headers: { authorization: `Bearer ${forgedStandInToken()}` },
+    // Cross-audience rejection: a genuine Payments pass must be rejected by Ship and Commerce settings.
+    const paymentsAtShip = await standIn("https://ship.dinkuskit.com/v1/admin/orders", {
+      headers: { authorization: `Bearer ${paymentsConnect.access_token}` },
     });
-    expect(forged.status).toBe(503);
+    expect(paymentsAtShip.status).toBe(401);
+    const paymentsAtSettings = await standIn("https://dinkuskit.com/api/commerce-settings", {
+      headers: { authorization: `Bearer ${paymentsConnect.access_token}` },
+    });
+    expect(paymentsAtSettings.status).toBe(401);
+
+    // Cross-audience rejection: a genuine Ship pass must be rejected by Payments.
+    const shipKey = await standInStoreKey("dinkus-ship-emdash");
+    const shipPass = await (await standIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${shipKey}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "ship:admin", audience: "dinkus-ship" }),
+    })).json() as { access_token: string };
+    const shipAtPayments = await standIn("https://payments.dinkuskit.com/v1/status", {
+      headers: { authorization: `Bearer ${shipPass.access_token}` },
+    });
+    expect(shipAtPayments.status).toBe(401);
+
+    // Wrong-scope rejection with matching audience: commerce:admin (aud: dinkuskit) cannot read commerce-settings (requires commerce:settings).
+    const commerceConnect = await issueConnectPass("dinkus-commerce-emdash", "commerce");
+    const wrongScopeSettings = await standIn("https://dinkuskit.com/api/commerce-settings", {
+      headers: { authorization: `Bearer ${commerceConnect.access_token}` },
+    });
+    expect(wrongScopeSettings.status).toBe(401);
+
+    // Valid commerce:settings pass is accepted on commerce-settings and rejected on Payments/Ship.
+    const commerceKey = await standInStoreKey("dinkus-commerce-emdash");
+    const settingsPass = await (await standIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${commerceKey}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "commerce:settings", audience: "dinkuskit" }),
+    })).json() as { access_token: string };
+    const validSettings = await standIn("https://dinkuskit.com/api/commerce-settings", {
+      headers: { authorization: `Bearer ${settingsPass.access_token}` },
+    });
+    expect(validSettings.status).toBe(200);
+    expect((await standIn("https://payments.dinkuskit.com/v1/status", {
+      headers: { authorization: `Bearer ${settingsPass.access_token}` },
+    })).status).toBe(401);
+    expect((await standIn("https://ship.dinkuskit.com/v1/admin/orders", {
+      headers: { authorization: `Bearer ${settingsPass.access_token}` },
+    })).status).toBe(401);
+    expect(network).not.toHaveBeenCalled();
+
+    // Real ES256 bad-signature rejection: signed by an attacker's P-256 keypair with matching alg, kid, and valid claims.
+    const now = Math.floor(Date.now() / 1000);
+    const badSigPayments = await attackerEs256Token({
+      iss: "https://dinkuskit.com/account",
+      aud: "dinkus-payments",
+      sub: "playground-owner",
+      site_id: PLAYGROUND_SITE_ID,
+      scope: "payments:admin",
+      iat: now,
+      exp: now + 300,
+    });
+    const forgedPayments = await standIn("https://payments.dinkuskit.com/v1/status", {
+      headers: { authorization: `Bearer ${badSigPayments}` },
+    });
+    expect(forgedPayments.status).toBe(503);
+    expect(network).not.toHaveBeenCalled();
+
+    const badSigShip = await attackerEs256Token({
+      iss: "https://dinkuskit.com/account",
+      aud: "dinkus-ship",
+      sub: "playground-owner",
+      site_id: PLAYGROUND_SITE_ID,
+      scope: "ship:admin",
+      iat: now,
+      exp: now + 300,
+    });
+    const forgedShip = await standIn("https://ship.dinkuskit.com/v1/admin/orders", {
+      headers: { authorization: `Bearer ${badSigShip}` },
+    });
+    expect(forgedShip.status).toBe(599);
+    expect(network).toHaveBeenCalledTimes(1);
+
+    // Expired pass rejection: advancing the clock past exp causes genuine stand-in passes to be rejected.
+    network.mockClear();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301_000);
+    expect((await standIn("https://payments.dinkuskit.com/v1/status", {
+      headers: { authorization: `Bearer ${paymentsConnect.access_token}` },
+    })).status).toBe(401);
+    expect((await standIn("https://ship.dinkuskit.com/v1/admin/orders", {
+      headers: { authorization: `Bearer ${shipPass.access_token}` },
+    })).status).toBe(401);
+    expect((await standIn("https://dinkuskit.com/api/commerce-settings", {
+      headers: { authorization: `Bearer ${settingsPass.access_token}` },
+    })).status).toBe(401);
     expect(network).not.toHaveBeenCalled();
   });
 
-  it("guards Payments calls that arrive as a Request or URL, and does not treat a forged kid as Ship", async () => {
-    const { network, standIn } = standInHarness();
-    const request = new Request("https://payments.dinkuskit.com/v1/checkout/session", {
+  it("replaces Request headers per Fetch spec, preserves signal, and refuses before buffering request bodies", async () => {
+    // 1) Checkout disabled: stalled body must be refused immediately without pulling from the stream.
+    const disabled = standInHarness({});
+    const disabledBody = stalledStream();
+    const disabledRequest = new Request("https://payments.dinkuskit.com/v1/checkout/session", {
       method: "POST",
       headers: { authorization: "Bearer real.pass.token", "content-type": "application/json" },
-      body: "{}",
+      body: disabledBody.stream,
+      duplex: "half",
+    } as RequestInit);
+    const disabledRes = await Promise.race([
+      disabled.standIn(disabledRequest),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("stalled on disabled checkout")), 500)),
+    ]);
+    expect(disabledRes.status).toBe(503);
+    expect(disabledBody.wasPulled()).toBe(false);
+    expect(disabled.network).not.toHaveBeenCalled();
+
+    // 2) Enabled checkout + Fetch header replacement: init.headers omitting Authorization drops Request's Authorization
+    //    and refuses BEFORE pulling from a stalled body.
+    const expiresAt = Math.floor(Date.now() / 1000) + 1800;
+    const capturedInits: RequestInit[] = [];
+    const enabledNetwork = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init) capturedInits.push(init);
+      return Response.json({
+        outcome: "open",
+        attemptId: JSON.parse(String(init?.body ?? "{}")).attemptId,
+        session: { sessionId: "cs_test_1", expiresAt },
+      });
     });
-    expect((await standIn(request)).status).toBe(503);
-    expect((await standIn(new URL("https://payments.dinkuskit.com/v1/checkout/session"), {
+    const enabledStandIn = playgroundDinkusKitFetch(enabledNetwork as unknown as typeof fetch, {
+      env: () => ENABLED_CHECKOUT_ENV,
+      origin: () => "https://playground.dinkuskit.com",
+    });
+    const bindings = memoryBindings();
+
+    // Omitting Authorization in init.headers drops a stand-in Payments token from Request.headers.
+    const started = await (await enabledStandIn("https://dinkuskit.com/api/store-connections", {
       method: "POST",
-      headers: { authorization: "Bearer real.pass.token", "content-type": "application/json" },
-      body: "{}",
-    })).status).toBe(503);
-    const ship = await standIn("https://ship.dinkuskit.com/v1/admin/orders", {
-      headers: { authorization: `Bearer ${forgedStandInToken()}` },
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments" }),
+    })).json() as { connection_id: string };
+    const approved = await (await enabledStandIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started.connection_id, code_verifier: "v" }),
+    })).json() as { access_token: string };
+    const authedStatusReq = new Request("https://payments.dinkuskit.com/v1/status", {
+      headers: { authorization: `Bearer ${approved.access_token}` },
     });
-    expect(ship.status).toBe(599);
-    expect(network).toHaveBeenCalledTimes(1);
+    const strippedStatus = await enabledStandIn(authedStatusReq, { headers: { "x-only": "1" } });
+    expect(strippedStatus.status).toBe(503);
+    expect(enabledNetwork).not.toHaveBeenCalled();
+
+    // Omitting Authorization in init.headers on a guarded checkout Request refuses before reading the body.
+    const unauthBody = stalledStream();
+    const unauthReq = new Request("https://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass.token", "x-leaked": "secret" },
+      body: unauthBody.stream,
+      duplex: "half",
+    } as RequestInit);
+    const unauthRes = await Promise.race([
+      withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+        enabledStandIn(unauthReq, { headers: { "content-type": "application/json" } }), bindings),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("stalled on stripped auth")), 500)),
+    ]);
+    expect(unauthRes.status).toBe(503);
+    expect(unauthBody.wasPulled()).toBe(false);
+    expect(enabledNetwork).not.toHaveBeenCalled();
+
+    // Missing visitor session refuses before reading a stalled body even when checkout is enabled and Authorization is present.
+    const noVisitorBody = stalledStream();
+    const noVisitorReq = new Request("https://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass.token" },
+      body: noVisitorBody.stream,
+      duplex: "half",
+    } as RequestInit);
+    const noVisitorRes = await Promise.race([
+      enabledStandIn(noVisitorReq),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("stalled without visitor")), 500)),
+    ]);
+    expect(noVisitorRes.status).toBe(503);
+    expect(noVisitorBody.wasPulled()).toBe(false);
+
+    // Unexpected Payments route refuses before reading a stalled body.
+    const badRouteBody = stalledStream();
+    const badRouteReq = new Request("https://payments.dinkuskit.com/v1/checkout/wakes", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass.token" },
+      body: badRouteBody.stream,
+      duplex: "half",
+    } as RequestInit);
+    const badRouteRes = await Promise.race([
+      withCheckoutVisitor("203.0.113.7", "visitor-a", () => enabledStandIn(badRouteReq), bindings),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("stalled on bad route")), 500)),
+    ]);
+    expect(badRouteRes.status).toBe(503);
+    expect(badRouteBody.wasPulled()).toBe(false);
+
+    // 3) Valid guarded checkout Request with init.headers replacing input.headers preserves input.signal and drops input headers.
+    const controller = new AbortController();
+    const validReq = new Request("https://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer old.pass", "x-req-only": "must-not-leak" },
+      body: JSON.stringify({ attemptId: "att_hdr_replace" }),
+      signal: controller.signal,
+    });
+    const okRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn(validReq, { headers: { authorization: "Bearer new.pass", "x-init-only": "present" } }), bindings);
+    expect(okRes.status).toBe(200);
+    expect(capturedInits).toHaveLength(1);
+    const forwardedHeaders = new Headers(capturedInits[0]!.headers);
+    expect(forwardedHeaders.get("authorization")).toBe("Bearer new.pass");
+    expect(forwardedHeaders.get("x-init-only")).toBe("present");
+    expect(forwardedHeaders.get("x-req-only")).toBeNull();
+    expect(forwardedHeaders.get("x-dinkus-client-ip")).toBe("203.0.113.7");
+    expect(capturedInits[0]!.signal).toBe(validReq.signal);
+    expect(capturedInits[0]!.signal?.aborted).toBe(false);
+    controller.abort();
+    expect(capturedInits[0]!.signal?.aborted).toBe(true);
+
+    // 4) Already-aborted Request signal refuses before buffering a stalled body.
+    const abortedController = new AbortController();
+    abortedController.abort();
+    const abortedBody = stalledStream();
+    const abortedReq = new Request("https://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass.token" },
+      body: abortedBody.stream,
+      duplex: "half",
+      signal: abortedController.signal,
+    } as RequestInit);
+    const abortedRes = await Promise.race([
+      withCheckoutVisitor("203.0.113.7", "visitor-a", () => enabledStandIn(abortedReq), bindings),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("stalled on aborted signal")), 500)),
+    ]);
+    expect(abortedRes.status).toBe(503);
+    expect(abortedBody.wasPulled()).toBe(false);
   });
 
-  it("drops media keys and URLs that leave the public file", async () => {
+  it("drops media keys and absolute or relative URLs that traverse out of the public directory", async () => {
     const parent = await resolveCommerceImage(IMAGE, {
       origin: "https://shop.example",
       getMedia: async () => ({ mimeType: "image/png", storageKey: "..", status: "ready" }),
@@ -236,14 +506,38 @@ describe("slice B state-machine guards", () => {
       getMedia: async () => ({ mimeType: "image/png", storageKey: "hat.png", status: "ready" }),
       getPublicMediaUrl: () => ["https://", "shopper", ":", "pw", "@cdn.example/hat.png"].join(""),
     });
-    const kept = await resolveCommerceImage(IMAGE, {
+    const unsafeUrls = [
+      "https://cdn.example/media/../secret.png",
+      "https://cdn.example/media/%2e%2e/secret.png",
+      "https://cdn.example/media/%2e./secret.png",
+      "https://cdn.example/media/%252e%252e/secret.png",
+      "https://cdn.example/media/..%5csecret.png",
+      "https://cdn.example/media/a%2fb.png",
+      "https://cdn.example/media/./hat.png",
+      "/_emdash/api/media/file/%2e%2e/secret.png",
+    ];
+    for (const unsafeUrl of unsafeUrls) {
+      const resolved = await resolveCommerceImage(IMAGE, {
+        origin: "https://shop.example",
+        getMedia: async () => ({ mimeType: "image/png", storageKey: "01HAT.png", status: "ready" }),
+        getPublicMediaUrl: () => unsafeUrl,
+      });
+      expect(resolved, `expected ${unsafeUrl} to be rejected`).toBeNull();
+    }
+    const keptRelative = await resolveCommerceImage(IMAGE, {
       origin: "https://shop.example",
       getMedia: async () => ({ mimeType: "image/png", storageKey: "01HAT.png", status: "ready" }),
+    });
+    const keptAbsolute = await resolveCommerceImage(IMAGE, {
+      origin: "https://shop.example",
+      getMedia: async () => ({ mimeType: "image/png", storageKey: "01HAT.png", status: "ready" }),
+      getPublicMediaUrl: (key) => `https://cdn.example/media/${key}`,
     });
     expect(parent).toBeNull();
     expect(dot).toBeNull();
     expect(credentials).toBeNull();
-    expect(kept?.src).toBe("/_emdash/api/media/file/01HAT.png");
+    expect(keptRelative?.src).toBe("/_emdash/api/media/file/01HAT.png");
+    expect(keptAbsolute?.src).toBe("https://cdn.example/media/01HAT.png");
   });
 
   it("does not navigate a product link that climbs out of /products", async () => {
@@ -265,21 +559,63 @@ describe("slice B state-machine guards", () => {
     expect(navigated).toEqual(["/products/sized-tee?variant=var_m"]);
   });
 
-  it("refuses two catalog lines whose quantities add past the per-item cap", async () => {
+  it("refuses duplicate catalog lines and duplicate { productId, options } selections past the 99-unit cap in cart-routes", async () => {
     const commerce = mergingCommerce();
-    const response = await postUpdate(updateContext(commerce, JSON.stringify({
+    const duplicateIds = await postUpdate(updateContext(commerce, JSON.stringify({
       version: null,
       lines: [
         { catalogItemId: "item_hat", quantity: 60 },
         { catalogItemId: "item_hat", quantity: 60 },
       ],
     })));
+    expect(duplicateIds.status).toBe(400);
+
+    // Same { productId, options } with reordered option keys (60 + 60 = 120 > 99) must be rejected at input guard.
+    const duplicateOptions = await postUpdate(updateContext(commerce, JSON.stringify({
+      version: null,
+      lines: [
+        { productId: "prod_tee", options: { Size: "M", Color: "Blue" }, quantity: 60 },
+        { productId: "prod_tee", options: { Color: "Blue", Size: "M" }, quantity: 60 },
+      ],
+    })));
+    expect(duplicateOptions.status).toBe(400);
+
+    // Same { productId, options } with surrounding whitespace must also be rejected at input guard.
+    const whitespaceOptions = await postUpdate(updateContext(commerce, JSON.stringify({
+      version: null,
+      lines: [
+        { productId: "prod_tee", options: { Size: "M" }, quantity: 60 },
+        { productId: "prod_tee", options: { " Size ": " M " }, quantity: 60 },
+      ],
+    })));
+    expect(whitespaceOptions.status).toBe(400);
+    expect(commerce.carts.size).toBe(0);
+
+    // Mixed direct catalogItemId + { productId, options } resolving to the same variant (60 + 60 = 120 > 99)
+    // must be rejected post-resolution with CART_FULL (422) without writing >99 to the shopper cart.
+    const mixedResolved = await postUpdate(updateContext(commerce, JSON.stringify({
+      version: null,
+      lines: [
+        { catalogItemId: "item_tee_m", quantity: 60 },
+        { productId: "prod_tee", options: { Size: "M" }, quantity: 60 },
+      ],
+    })));
+    expect(mixedResolved.status).toBe(422);
     const quantities = [...commerce.carts.values()].flatMap((cart) => cart.lines.map((line) => line.quantity));
-    expect(response.status).toBe(400);
     expect(quantities.every((quantity) => quantity <= 99)).toBe(true);
+
+    // Distinct options on the same product remain allowed.
+    const distinctOptions = await postUpdate(updateContext(commerce, JSON.stringify({
+      version: null,
+      lines: [
+        { productId: "prod_tee", options: { Size: "M" }, quantity: 60 },
+        { productId: "prod_tee", options: { Size: "L" }, quantity: 60 },
+      ],
+    })));
+    expect(distinctOptions.status).toBe(200);
   });
 
-  it("refuses duplicate catalog lines before the browser agent writes the cart", async () => {
+  it("refuses duplicate catalog lines and duplicate { productId, options } selections before the browser agent writes the cart", async () => {
     const requests: string[] = [];
     const actions = createStorefrontActions({
       fetch: async (path) => {
@@ -289,14 +625,32 @@ describe("slice B state-machine guards", () => {
       fetchSnapshot: async () => [],
       navigate: () => undefined,
     });
-    const result = await actions.updateCart({
+    const duplicateIds = await actions.updateCart({
       version: null,
       lines: [
         { id: "prod_cap", quantity: 60 },
         { id: "prod_cap", quantity: 60 },
       ],
     });
-    expect(result).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+    expect(duplicateIds).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+
+    const duplicateOptions = await actions.updateCart({
+      version: null,
+      lines: [
+        { productId: "prod_tee", options: { Size: "M", Color: "Blue" }, quantity: 60 },
+        { productId: "prod_tee", options: { Color: "Blue", Size: "M" }, quantity: 60 },
+      ],
+    });
+    expect(duplicateOptions).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+
+    const whitespaceOptions = await actions.updateCart({
+      version: null,
+      lines: [
+        { productId: "prod_tee", options: { Size: "M" }, quantity: 60 },
+        { productId: "prod_tee", options: { " Size ": " M " }, quantity: 60 },
+      ],
+    });
+    expect(whitespaceOptions).toMatchObject({ ok: false, code: "INVALID_INPUT" });
     expect(requests).toEqual([]);
   });
 
@@ -339,16 +693,31 @@ describe("slice B state-machine guards", () => {
     expect(products.map((product) => product.id)).toEqual(["mug"]);
   });
 
-  it("reports another catalog page when the query limit stops early", async () => {
+  it("continues cursor pagination monotonically when the cursor row is deleted or stops matching the filter", async () => {
     const storage = createMemoryCatalogStorage();
-    await storage.put("b", probe("b"));
-    await storage.put("a", probe("a"));
-    const first = await storage.query({ limit: 1 });
-    expect(first.items.map((item) => item.id)).toEqual(["a"]);
+    await storage.put("d", probe("d", "active"));
+    await storage.put("b", probe("b", "active"));
+    await storage.put("a", probe("a", "active"));
+    await storage.put("c", probe("c", "active"));
+
+    // Standard page boundary check.
+    const first = await storage.query({ limit: 2 });
+    expect(first.items.map((item) => item.id)).toEqual(["a", "b"]);
     expect(first.hasMore).toBe(true);
-    expect(first.cursor).toBe("a");
-    const second = await storage.query({ limit: 1, cursor: first.cursor });
-    expect(second.items.map((item) => item.id)).toEqual(["b"]);
-    expect(second.hasMore).toBe(false);
+    expect(first.cursor).toBe("b");
+
+    // Cursor row "b" stops matching the active filter before page 2 is fetched.
+    await storage.put("b", probe("b", "retired"));
+    const afterFilterChange = await storage.query({ where: { name: "active" }, limit: 1, cursor: first.cursor });
+    expect(afterFilterChange.items.map((item) => item.id)).toEqual(["c"]);
+    expect(afterFilterChange.hasMore).toBe(true);
+    expect(afterFilterChange.cursor).toBe("c");
+
+    // Cursor row "c" is deleted completely before page 3 is fetched.
+    await storage.delete("c");
+    const afterDelete = await storage.query({ where: { name: "active" }, limit: 2, cursor: afterFilterChange.cursor });
+    expect(afterDelete.items.map((item) => item.id)).toEqual(["d"]);
+    expect(afterDelete.hasMore).toBe(false);
+    expect(afterDelete.cursor).toBeUndefined();
   });
 });
