@@ -5,6 +5,10 @@ const port = process.env.DINKUS_PAIRED_PORT ?? "4651";
 
 export default defineConfig({
   testDir: ".",
+  // The checkout response proof has its own disposable store and offline Payments fixture.
+  ...(process.env.DINKUS_PAIRED_LARGE_CHECKOUT === "1"
+    ? { testMatch: "**/large-checkout-response.spec.ts" }
+    : { testIgnore: "**/large-checkout-response.spec.ts" }),
   workers: 1,
   retries: 0,
   expect: { timeout: 30_000 },

@@ -25,7 +25,9 @@ asking. It calls a private route with nobody signed in, the same way it asks
 Coupons (`src/features/tax/index.ts`).
 
 1. Pay first calls `POST checkout/answer` on Tax (`dinkus-tax`), before any
-   coupon holds a use, so a checkout Tax stops ties up no coupon. It sends
+   coupon holds a use, so a checkout Tax stops ties up no coupon. (Pay asks
+   nothing when it resumes a payment already open, which was priced with its
+   tax, or when a typed code meets an unavailable Coupons.) It sends
    `{ address, lines }`:
    - `address` is the delivery address, or billing when nothing ships;
    - `lines` are the cart's lines in Commerce's line order (sorted by catalog

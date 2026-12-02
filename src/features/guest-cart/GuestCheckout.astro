@@ -178,10 +178,10 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
                   <button type="submit" name="couponRemove" value={result.code} formnovalidate aria-label={`Remove ${result.code}`}>Remove</button>
                 </li>
               ))}
-              {unchecked.map((code) => (
+              {unchecked.map((code, index) => (
                 <li data-guest-cart-coupon-unchecked={code}>
                   <span><strong>{code}</strong> not checked yet</span>
-                  <button type="submit" name="couponRemove" value={code} formnovalidate aria-label={`Remove ${code}`}>Remove</button>
+                  <button type="submit" name="couponRemove" value={code} formnovalidate aria-label={`Remove ${code}`} autofocus={index === 0}>Remove</button>
                 </li>
               ))}
             </ul>
