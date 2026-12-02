@@ -340,11 +340,14 @@ describe("slice B state-machine guards", () => {
     expect(forgedShip.status).toBe(401);
     expect(network).not.toHaveBeenCalled();
 
-    // Malformed STAND_IN_KID tokens (empty signature, undecodable payload/sig, alg:none) must fail closed locally (401).
+    // Malformed STAND_IN_KID tokens (header-only, trailing token, empty signature, undecodable payload/sig, alg:none)
+    // must fail closed locally (401).
     const localHead = encodePart({ alg: "ES256", typ: "JWT", kid: STAND_IN_KID });
     const algNoneHead = encodePart({ alg: "none", typ: "JWT", kid: STAND_IN_KID });
     const validPayload = encodePart({ iss: "https://dinkuskit.com/account", aud: "dinkus-ship", site_id: PLAYGROUND_SITE_ID, scope: "ship:admin", exp: now + 300 });
     for (const malformed of [
+      localHead,
+      `${shipPass.access_token} extra`,
       `${localHead}.${validPayload}.`,
       `${localHead}.!!!.${validPayload}`,
       `${localHead}.${validPayload}.!!!`,
@@ -357,9 +360,21 @@ describe("slice B state-machine guards", () => {
         headers: { authorization: `Bearer ${malformed}` },
       })).status).toBe(401);
     }
+    // Lowercase `bearer` store key stays local (never leaks to realFetch), and non-GET /api/commerce-settings with a local JWT fails locally.
+    const lowercasePass = await standIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `bearer ${shipKey}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "ship:admin", audience: "dinkus-ship" }),
+    });
+    expect(lowercasePass.status).toBe(200);
+    const nonGetSettings = await standIn("https://dinkuskit.com/api/commerce-settings", {
+      method: "POST",
+      headers: { authorization: `Bearer ${settingsPass.access_token}` },
+    });
+    expect(nonGetSettings.status).toBe(405);
     expect(network).not.toHaveBeenCalled();
 
-    // Local POST handlers accept a Request carrying its own JSON body (no init).
+    // Local POST handlers accept a Request carrying its own JSON body (no init) and lock its stream synchronously across auth/key await.
     const connectReq = new Request("https://dinkuskit.com/api/store-connections", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -374,14 +389,16 @@ describe("slice B state-machine guards", () => {
       body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id, code_verifier: "v" }),
     }));
     expect(tokenFromReq.status).toBe(200);
-    const passFromReq = await standIn(new Request("https://dinkuskit.com/api/store-passes", {
+    const passReq = new Request("https://dinkuskit.com/api/store-passes", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${shipKey}` },
       body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "ship:admin", audience: "dinkus-ship" }),
-    }));
-    expect(passFromReq.status).toBe(200);
+    });
+    const passFromReqPromise = standIn(passReq);
+    await expect(passReq.text()).rejects.toThrow();
+    expect((await passFromReqPromise).status).toBe(200);
 
-    // A genuinely foreign (non-STAND_IN_KID) bearer still forwards to realFetch with snapshotted URL, headers, and duplex.
+    // A genuinely foreign (non-STAND_IN_KID) bearer forwards to realFetch with snapshotted URL, headers, duplex, URLSearchParams, and FormData.
     const sharedUrl = new URL("https://ship.dinkuskit.com/v1/admin/orders");
     const sharedHeaders = new Headers({ authorization: "Bearer foreign.real.token" });
     const passThroughStream = new ReadableStream<Uint8Array>({ start(controller) { controller.close(); } });
@@ -400,6 +417,32 @@ describe("slice B state-machine guards", () => {
     expect(forwardedTarget).toBe("https://ship.dinkuskit.com/v1/admin/orders");
     expect(new Headers(forwardedInit?.headers).get("authorization")).toBe("Bearer foreign.real.token");
     expect((forwardedInit as RequestInit & { duplex?: string })?.duplex).toBe("half");
+
+    // Pass-through URLSearchParams stays a cloned URLSearchParams (preserving form content-type), and FormData is cloned before await.
+    const sharedParams = new URLSearchParams({ a: "1" });
+    const paramsPromise = standIn("https://ship.dinkuskit.com/v1/admin/orders", {
+      method: "POST",
+      headers: { authorization: "Bearer foreign.real.token" },
+      body: sharedParams,
+    });
+    sharedParams.set("a", "mutated");
+    await paramsPromise;
+    const forwardedParams = network.mock.calls[1]![1]?.body;
+    expect(forwardedParams).toBeInstanceOf(URLSearchParams);
+    expect((forwardedParams as URLSearchParams).get("a")).toBe("1");
+
+    const sharedForm = new FormData();
+    sharedForm.set("k", "original");
+    const formPromise = standIn("https://ship.dinkuskit.com/v1/admin/orders", {
+      method: "POST",
+      headers: { authorization: "Bearer foreign.real.token" },
+      body: sharedForm,
+    });
+    sharedForm.set("k", "mutated");
+    await formPromise;
+    const forwardedForm = network.mock.calls[2]![1]?.body;
+    expect(forwardedForm).toBeInstanceOf(FormData);
+    expect((forwardedForm as FormData).get("k")).toBe("original");
 
     // Verifier exception on a recognized STAND_IN_KID must fail closed locally (401) and never leak to realFetch.
     network.mockClear();
@@ -528,7 +571,7 @@ describe("slice B state-machine guards", () => {
     expect(badRouteBody.wasPulled()).toBe(false);
 
     // 3) Valid guarded checkout Request with init.headers replacing input.headers preserves Request policies
-    //    (signal, integrity, credentials, mode) and drops discarded input headers (including an oversized Content-Length).
+    //    (signal, integrity, credentials, mode, empty referrer) and drops discarded input headers (including an oversized Content-Length).
     const controller = new AbortController();
     const validReq = new Request("https://payments.dinkuskit.com/v1/checkout/session", {
       method: "POST",
@@ -538,6 +581,7 @@ describe("slice B state-machine guards", () => {
       integrity: "sha256-test-integrity",
       credentials: "omit",
       mode: "same-origin",
+      referrer: "",
     });
     const okRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
       enabledStandIn(validReq, { headers: { authorization: "Bearer new.pass", "x-init-only": "present" } }), bindings);
@@ -552,6 +596,7 @@ describe("slice B state-machine guards", () => {
     expect(capturedInits[0]!.integrity).toBe("sha256-test-integrity");
     expect(capturedInits[0]!.credentials).toBe("omit");
     expect(capturedInits[0]!.mode).toBe("same-origin");
+    expect(capturedInits[0]!.referrer).toBe("");
     expect(capturedInits[0]!.signal?.aborted).toBe(false);
     controller.abort();
     expect(capturedInits[0]!.signal?.aborted).toBe(true);
@@ -713,7 +758,41 @@ describe("slice B state-machine guards", () => {
       }), bindings);
     expect(badUtf8Res.status).toBe(503);
 
-    // 4) Already-aborted Request signal refuses before pulling a stalled body AND cancels the producer.
+    // 3k) A partially read (disturbed) explicit ReadableStream is rejected rather than forwarding its unread suffix.
+    const disturbedStream = new ReadableStream<Uint8Array>({
+      start(streamController) {
+        streamController.enqueue(new TextEncoder().encode("prefix"));
+        streamController.enqueue(new TextEncoder().encode(JSON.stringify({ attemptId: "att_suffix" })));
+        streamController.close();
+      },
+    });
+    const partialReader = disturbedStream.getReader();
+    await partialReader.read();
+    partialReader.releaseLock();
+    const disturbedRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass" },
+        body: disturbedStream,
+        duplex: "half",
+      } as RequestInit), bindings);
+    expect(disturbedRes.status).toBe(503);
+
+    // 4) Already-aborted Request signal refuses before pulling a stalled body AND cancels the producer (including valid stand-in auth).
+    const abortedValidController = new AbortController();
+    abortedValidController.abort();
+    const abortedValidBody = stalledStream();
+    const abortedValidRes = await enabledStandIn("https://payments.dinkuskit.com/v1/connect", {
+      method: "POST",
+      headers: { authorization: `Bearer ${approved.access_token}` },
+      body: abortedValidBody.stream,
+      duplex: "half",
+      signal: abortedValidController.signal,
+    } as RequestInit);
+    expect(abortedValidRes.status).toBe(503);
+    expect(abortedValidBody.wasPulled()).toBe(false);
+    expect(abortedValidBody.wasCancelled()).toBe(true);
+
     const abortedController = new AbortController();
     abortedController.abort();
     const abortedBody = stalledStream();
