@@ -48,22 +48,77 @@ export function checkoutVisitorReady(pathname: string): boolean {
   return true;
 }
 
+const inFlightAttemptReservations = new WeakMap<PlaygroundCheckoutBindingStore, Set<string>>();
+
+function inFlightSetFor(store: PlaygroundCheckoutBindingStore): Set<string> {
+  let active = inFlightAttemptReservations.get(store);
+  if (!active) {
+    active = new Set<string>();
+    inFlightAttemptReservations.set(store, active);
+  }
+  return active;
+}
+
 /**
- * Validates checkout body `attemptId` and visitor attempt binding BEFORE exchanging a real Payments pass,
- * so malformed, expired, unbound, or cross-visitor checkout bodies never trigger `getStorePass`.
+ * Validates checkout body `attemptId`, visitor attempt binding, and atomically reserves new session
+ * creation attempts BEFORE exchanging a real Payments pass — so malformed, expired, unbound, cross-visitor,
+ * or concurrently racing session creation calls never trigger `getStorePass`.
+ * Returns a release callback when admitted, or `null` when refused.
  */
-export async function checkoutAttemptReady(env: EnvLike, pathname: string, body: string): Promise<boolean> {
-  if (pathname !== "/v1/checkout/session" && pathname !== "/v1/checkout/lookup") return false;
+export async function reserveCheckoutAttempt(
+  env: EnvLike,
+  pathname: string,
+  body: string,
+): Promise<(() => Promise<void>) | null> {
+  if (pathname !== "/v1/checkout/session" && pathname !== "/v1/checkout/lookup") return null;
   const currentVisitor = visitor.getStore();
-  if (!currentVisitor?.sessionId || !currentVisitor.bindings) return false;
-  if (pathname === "/v1/checkout/session" && !currentVisitor.clientIp) return false;
+  if (!currentVisitor?.sessionId || !currentVisitor.bindings) return null;
+  if (pathname === "/v1/checkout/session" && !currentVisitor.clientIp) return null;
   const attemptId = readAttemptId(body);
-  if (!attemptId) return false;
-  const binding = await currentVisitor.bindings.get(attemptId);
-  if (binding && binding.expiresAt <= playgroundNow(env)) return false;
-  if (binding && binding.sessionId !== currentVisitor.sessionId) return false;
-  if (pathname === "/v1/checkout/lookup" && !binding) return false;
-  return true;
+  if (!attemptId) return null;
+  const bindingStore = currentVisitor.bindings;
+  const isSessionCreate = pathname === "/v1/checkout/session";
+  const active = isSessionCreate ? inFlightSetFor(bindingStore) : null;
+  if (active) {
+    if (active.has(attemptId)) return null;
+    active.add(attemptId);
+  }
+  let releaseDurable: (() => Promise<void>) | null = null;
+  const releaseAll = async (): Promise<void> => {
+    if (active) active.delete(attemptId);
+    if (releaseDurable) {
+      const fn = releaseDurable;
+      releaseDurable = null;
+      await fn().catch(() => {});
+    }
+  };
+  try {
+    const now = playgroundNow(env);
+    if (isSessionCreate && bindingStore.reserve) {
+      releaseDurable = await bindingStore.reserve(attemptId, currentVisitor.sessionId, now);
+      if (!releaseDurable) {
+        await releaseAll();
+        return null;
+      }
+    }
+    const binding = await bindingStore.get(attemptId);
+    if (binding && binding.expiresAt <= now) {
+      await releaseAll();
+      return null;
+    }
+    if (binding && binding.sessionId !== currentVisitor.sessionId) {
+      await releaseAll();
+      return null;
+    }
+    if (pathname === "/v1/checkout/lookup" && !binding) {
+      await releaseAll();
+      return null;
+    }
+    return releaseAll;
+  } catch (error) {
+    await releaseAll();
+    throw error;
+  }
 }
 
 const stripeAccount = readStripeAccount;

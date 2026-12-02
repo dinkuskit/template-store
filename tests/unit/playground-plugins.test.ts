@@ -60,7 +60,7 @@ describe("Playground Payments, Ship and tour", () => {
 
     it("approves Connect at once and hands Payments a CSPRNG store key and a signed pass", async () => {
       const approved = await connectClient("dinkus-payments-emdash", "payments");
-      expect(approved.store_key).toMatch(/^dk_store_pg_[A-Za-z0-9_-]{40}$/);
+      expect(approved.store_key).toMatch(/^dk_store_playground__[A-Za-z0-9_-]{31}$/);
       expect(approved.store_key).toMatch(/^dk_store_[A-Za-z0-9_-]{43}$/);
       expect(approved.token_type).toBe("Bearer");
 
@@ -74,11 +74,25 @@ describe("Playground Payments, Ship and tour", () => {
 
     it("keeps everything it hands out inside the playground", async () => {
       network.mockClear();
-      // An unissued local-prefix store key is rejected without reaching real DinkusKit.com.
+      // An unissued local-prefix store key and legacy pre-upgrade deterministic stand-in key are both fenced (401)
+      // and never forwarded to real DinkusKit.com.
       const unissued = await post("https://dinkuskit.com/api/store-passes",
         { site_id: "playground", scope: "ship:admin", audience: "dinkus-ship" },
-        { authorization: `Bearer dk_store_pg_${"a".repeat(40)}` });
+        { authorization: `Bearer dk_store_playground__${"a".repeat(31)}` });
       expect(unissued.status).toBe(401);
+      const legacyDeterministicKey = `dk_store_${createHash("sha256").update("dinkuskit-playground-stand-in:key:dinkus-ship-emdash").digest("base64url")}`;
+      const legacyRefused = await post("https://dinkuskit.com/api/store-passes",
+        { site_id: "playground", scope: "ship:admin", audience: "dinkus-ship" },
+        { authorization: `Bearer ${legacyDeterministicKey}` });
+      expect(legacyRefused.status).toBe(401);
+      expect(network).not.toHaveBeenCalled();
+      // A genuine external key whose random suffix happens to start with `pg_` is NOT intercepted locally.
+      const externalPgKey = `dk_store_pg_${"a".repeat(40)}`;
+      expect((await post("https://dinkuskit.com/api/store-passes",
+        { site_id: "s", scope: "ship:admin", audience: "dinkus-ship" },
+        { authorization: `Bearer ${externalPgKey}` })).status).toBe(599);
+      expect(network).toHaveBeenCalledTimes(1);
+      network.mockClear();
       const { store_key: storeKey } = await connectClient("dinkus-ship-emdash", "ship");
       const refused = await post("https://dinkuskit.com/api/store-passes", { site_id: "someone-else", scope: "ship:admin", audience: "dinkus-ship" },
         { authorization: `Bearer ${storeKey}` });

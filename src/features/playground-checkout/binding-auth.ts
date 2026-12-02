@@ -8,6 +8,7 @@ export type PlaygroundCheckoutBindingRecord = {
 export type PlaygroundCheckoutBindingStore = {
   get(attemptId: string): Promise<PlaygroundCheckoutBindingRecord | null>;
   put(attemptId: string, value: PlaygroundCheckoutBindingRecord): Promise<void>;
+  reserve?(attemptId: string, sessionId: string, nowMs: number): Promise<(() => Promise<void>) | null>;
 };
 
 const BINDINGS_LOCAL = "__playgroundCheckoutBindings";

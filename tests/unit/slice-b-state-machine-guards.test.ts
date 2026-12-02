@@ -58,13 +58,13 @@ function encodePart(value: unknown): string {
 }
 
 /** A real ES256 JWT with matching kid/claims signed by an attacker's P-256 keypair (reaches crypto.subtle.verify). */
-async function attackerEs256Token(claims: Record<string, unknown>): Promise<string> {
+async function attackerEs256Token(claims: Record<string, unknown>, kid: string = STAND_IN_KID): Promise<string> {
   const generated = await crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
     false,
     ["sign", "verify"],
   );
-  const head = encodePart({ alg: "ES256", typ: "JWT", kid: STAND_IN_KID });
+  const head = encodePart({ alg: "ES256", typ: "JWT", kid });
   const body = encodePart(claims);
   const signature = await crypto.subtle.sign(
     { name: "ECDSA", hash: "SHA-256" },
@@ -267,7 +267,7 @@ describe("slice B state-machine guards", () => {
     };
 
     const paymentsConnect = await issueConnectPass("dinkus-payments-emdash", "payments");
-    expect(paymentsConnect.store_key).toMatch(/^dk_store_pg_[A-Za-z0-9_-]{40}$/u);
+    expect(paymentsConnect.store_key).toMatch(/^dk_store_playground__[A-Za-z0-9_-]{31}$/u);
     const ready = await standIn("https://payments.dinkuskit.com/v1/status", {
       headers: { authorization: `Bearer ${paymentsConnect.access_token}` },
     });
@@ -287,7 +287,7 @@ describe("slice B state-machine guards", () => {
     // An unissued/guessed local store key cannot mint Commerce checkout passes without completing Connect.
     const unissuedCheckoutPass = await standIn("https://dinkuskit.com/api/store-passes", {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer dk_store_pg_${"z".repeat(40)}` },
+      headers: { "content-type": "application/json", authorization: `Bearer dk_store_playground__${"z".repeat(31)}` },
       body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "payments:checkout", audience: "dinkus-payments" }),
     });
     expect(unissuedCheckoutPass.status).toBe(401);
@@ -330,8 +330,10 @@ describe("slice B state-machine guards", () => {
     })).status).toBe(401);
     expect(network).not.toHaveBeenCalled();
 
-    // Real ES256 bad-signature rejection: signed by an attacker's P-256 keypair with matching alg, kid, and valid claims.
-    // Once STAND_IN_KID is matched, bad signatures MUST fail closed locally (401) and never leak to realFetch.
+    // Real ES256 bad-signature rejection: signed by an attacker's P-256 keypair with the EXACT active JWKS `kid`,
+    // proving crypto.subtle.verify actually executes and rejects forged signatures (not just kid mismatch).
+    const activeJwks = await (await standIn("https://dinkuskit.com/account/.well-known/jwks.json")).json() as { keys: { kid: string }[] };
+    const activeKid = activeJwks.keys[0]!.kid;
     const now = Math.floor(Date.now() / 1000);
     const badSigPayments = await attackerEs256Token({
       iss: "https://dinkuskit.com/account",
@@ -341,11 +343,14 @@ describe("slice B state-machine guards", () => {
       scope: "payments:admin",
       iat: now,
       exp: now + 300,
-    });
+    }, activeKid);
+    const verifyCountSpy = vi.spyOn(crypto.subtle, "verify");
     const forgedPayments = await standIn("https://payments.dinkuskit.com/v1/status", {
       headers: { authorization: `Bearer ${badSigPayments}` },
     });
     expect(forgedPayments.status).toBe(401);
+    expect(verifyCountSpy).toHaveBeenCalledTimes(1);
+    verifyCountSpy.mockRestore();
     expect(network).not.toHaveBeenCalled();
 
     const badSigShip = await attackerEs256Token({
@@ -356,12 +361,44 @@ describe("slice B state-machine guards", () => {
       scope: "ship:admin",
       iat: now,
       exp: now + 300,
-    });
+    }, activeKid);
     const forgedShip = await standIn("https://ship.dinkuskit.com/v1/admin/orders", {
       headers: { authorization: `Bearer ${badSigShip}` },
     });
     expect(forgedShip.status).toBe(401);
     expect(network).not.toHaveBeenCalled();
+
+    // Streamed /api/store-passes TOCTOU: if a store_key is rotated out of the 4-key window while the request
+    // body stream is stalled, post-read re-verification rejects with 401 and never mints a pass.
+    let releaseStalledPassChunk!: () => void;
+    const stalledPassStream = new ReadableStream<Uint8Array>(
+      {
+        async pull(ctrl) {
+          await new Promise<void>((resolve) => { releaseStalledPassChunk = resolve; });
+          ctrl.enqueue(new TextEncoder().encode(JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "commerce:settings", audience: "dinkuskit" })));
+          ctrl.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const stalledPassPromise = standIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${commerceKey}` },
+      body: stalledPassStream,
+      duplex: "half",
+    } as RequestInit);
+    // Rotate commerce store_key 4 times while the stream is stalled so `commerceKey` ages out of the 4-key window.
+    let latestCommerceKey = commerceKey;
+    for (let i = 0; i < 4; i += 1) {
+      latestCommerceKey = (await issueConnectPass("dinkus-commerce-emdash", "commerce")).store_key;
+    }
+    releaseStalledPassChunk();
+    expect((await stalledPassPromise).status).toBe(401);
+    expect((await standIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${latestCommerceKey}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "commerce:settings", audience: "dinkuskit" }),
+    })).status).toBe(200);
 
     // Malformed STAND_IN_KID tokens (header-only, trailing token, empty signature, undecodable payload/sig, alg:none)
     // must fail closed locally (401).
@@ -1670,6 +1707,95 @@ describe("slice B state-machine guards", () => {
     expect(malformedBodyRes.status).toBe(503);
     expect(resolveRealPassSpy).not.toHaveBeenCalled();
     expect(enabledNetwork.mock.calls.length).toBe(networkCallsBeforeSlowExp);
+
+    // 3n) Two visitors racing to create a session for the same new attemptId: strictly one acquires
+    //     the reservation and invokes the real-pass broker; the racing second returns 503 with 0 extra broker calls.
+    let releaseFirstBroker!: () => void;
+    const racingBrokerSpy = vi.fn(async () => {
+      await new Promise<void>((resolve) => { releaseFirstBroker = resolve; });
+      return "real.racing.pass";
+    });
+    const racingStandIn = playgroundDinkusKitFetch(enabledNetwork as unknown as typeof fetch, {
+      env: () => slowPassEnv,
+      origin: () => "https://playground.dinkuskit.com",
+      resolveRealPass: racingBrokerSpy,
+    });
+    const racePkce = pkcePair("race_checkout_commerce");
+    const raceConn = await (await racingStandIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-commerce-emdash", service: "commerce", code_challenge: racePkce.challenge }),
+    })).json() as { connection_id: string };
+    const { store_key: raceCommerceKey } = await (await racingStandIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-commerce-emdash", connection_id: raceConn.connection_id, code_verifier: racePkce.verifier }),
+    })).json() as { store_key: string };
+    const racePass = await (await racingStandIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${raceCommerceKey}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "payments:checkout", audience: "dinkus-payments" }),
+    })).json() as { access_token: string };
+    const raceA = withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      racingStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${racePass.access_token}` },
+        body: JSON.stringify({ attemptId: "att_race_two_visitors" }),
+      }), bindings);
+    // Let raceA acquire reservation and pause inside racingBrokerSpy before launching raceB.
+    await new Promise<void>((resolve) => setTimeout(resolve, 15));
+    const raceB = await withCheckoutVisitor("203.0.113.8", "visitor-b", () =>
+      racingStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${racePass.access_token}` },
+        body: JSON.stringify({ attemptId: "att_race_two_visitors" }),
+      }), bindings);
+    expect(raceB.status).toBe(503);
+    expect(racingBrokerSpy).toHaveBeenCalledTimes(1);
+    releaseFirstBroker();
+    expect((await raceA).status).toBe(200);
+
+    // 3o) Storage read error or broker rejection inside guardedPayments returns checkout 503 (never rejects fetch).
+    const brokenBindings: PlaygroundCheckoutBindingStore = {
+      get: async () => { throw new Error("storage down"); },
+      put: async () => { throw new Error("storage down"); },
+    };
+    const brokenStorageRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      slowStreamStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${checkoutPass.access_token}` },
+        body: JSON.stringify({ attemptId: "att_storage_err" }),
+      }), brokenBindings);
+    expect(brokenStorageRes.status).toBe(503);
+
+    const throwingBrokerStandIn = playgroundDinkusKitFetch(enabledNetwork as unknown as typeof fetch, {
+      env: () => slowPassEnv,
+      origin: () => "https://playground.dinkuskit.com",
+      resolveRealPass: vi.fn(async () => { throw new Error("broker down"); }),
+    });
+    const tbPkce = pkcePair("throwing_broker_commerce");
+    const tbConn = await (await throwingBrokerStandIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-commerce-emdash", service: "commerce", code_challenge: tbPkce.challenge }),
+    })).json() as { connection_id: string };
+    const { store_key: tbKey } = await (await throwingBrokerStandIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-commerce-emdash", connection_id: tbConn.connection_id, code_verifier: tbPkce.verifier }),
+    })).json() as { store_key: string };
+    const tbPass = await (await throwingBrokerStandIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${tbKey}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "payments:checkout", audience: "dinkus-payments" }),
+    })).json() as { access_token: string };
+    const throwingBrokerRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      throwingBrokerStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tbPass.access_token}` },
+        body: JSON.stringify({ attemptId: "att_broker_err" }),
+      }), bindings);
+    expect(throwingBrokerRes.status).toBe(503);
 
     // 4) Already-aborted Request signal refuses before pulling a stalled body AND cancels the producer (including valid stand-in auth).
     const abortedValidController = new AbortController();

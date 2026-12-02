@@ -11,6 +11,13 @@ export type { PlaygroundCheckoutBindingRecord, PlaygroundCheckoutBindingStore } 
 
 /** The playground keeps its own checkout bindings under Commerce's package id; store-generation.ts skips them. */
 export const PLAYGROUND_BINDINGS_COLLECTION = "playground_checkout_bindings";
+const PLAYGROUND_RESERVATIONS_COLLECTION = "playground_checkout_reservations";
+const RESERVATION_TTL_MS = 60_000;
+
+type AttemptReservationRecord = {
+  sessionId: string;
+  expiresAt: number;
+};
 
 export function playgroundCheckoutBindingStore(
   db: ConstructorParameters<typeof PluginStorageRepository>[0],
@@ -21,6 +28,12 @@ export function playgroundCheckoutBindingStore(
     PLAYGROUND_BINDINGS_COLLECTION,
     [],
   );
+  const reservations = new PluginStorageRepository<AttemptReservationRecord>(
+    db,
+    COMMERCE_PLUGIN_ID,
+    PLAYGROUND_RESERVATIONS_COLLECTION,
+    [],
+  );
   return {
     async get(attemptId) {
       const value = await repository.get(attemptId);
@@ -28,6 +41,22 @@ export function playgroundCheckoutBindingStore(
     },
     async put(attemptId, value) {
       await repository.put(attemptId, value);
+    },
+    async reserve(attemptId, sessionId, nowMs) {
+      const next: AttemptReservationRecord = { sessionId, expiresAt: nowMs + RESERVATION_TTL_MS };
+      const inserted = await reservations.compareAndSet(attemptId, null, next);
+      if (inserted.applied) {
+        return async () => {
+          await reservations.compareAndDelete(attemptId, inserted.revision).catch(() => {});
+        };
+      }
+      const existing = await reservations.getVersioned(attemptId);
+      if (!existing || existing.value.expiresAt > nowMs) return null;
+      const reclaimed = await reservations.compareAndSet(attemptId, existing.revision, next);
+      if (!reclaimed.applied) return null;
+      return async () => {
+        await reservations.compareAndDelete(attemptId, reclaimed.revision).catch(() => {});
+      };
     },
   };
 }

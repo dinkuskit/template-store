@@ -14,7 +14,7 @@ import { getRequestContext } from "emdash/request-context";
 import { sql } from "kysely";
 import { CHECKOUT_PRICING_SCHEMA } from "@dinkuskit/commerce/features/checkout";
 import { getStorePass, isCheckoutEnabled, playgroundCheckoutConfigured, readPaymentsConfig, readStripeAccount } from "../playground-checkout/index.js";
-import { checkoutAttemptReady, checkoutVisitorReady, PAYMENTS_PLAYGROUND_BINDING_REF, playgroundPaymentsFetch } from "../playground-checkout/payments-port.js";
+import { checkoutVisitorReady, PAYMENTS_PLAYGROUND_BINDING_REF, playgroundPaymentsFetch, reserveCheckoutAttempt } from "../playground-checkout/payments-port.js";
 import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../playground/flat-rate-shipping.js";
 import { PLAYGROUND_INSTALLED_PLUGIN_IDS } from "./registry-plugins.mjs";
 
@@ -136,15 +136,28 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-const STAND_IN_STORE_KEY_PREFIX = "dk_store_pg_";
-const STAND_IN_STORE_KEY_PATTERN = /^dk_store_pg_[A-Za-z0-9_-]{40}$/u;
+// 12-char unmistakable playground marker (`playground__`) + 31 base64url CSPRNG chars (184 bits entropy):
+// matches Commerce's `^dk_store_[A-Za-z0-9_-]{43}$` format with 2^-72 collision rate against genuine issuer keys.
+const STAND_IN_STORE_KEY_PREFIX = "dk_store_playground__";
+const STAND_IN_STORE_KEY_PATTERN = /^dk_store_playground__[A-Za-z0-9_-]{31}$/u;
+const MAX_ACTIVE_STORE_KEYS_PER_CLIENT = 4;
+
+// Pre-upgrade deterministic stand-in keys: fenced locally (401) so they never leak upstream to real DinkusKit.com
+// and never mint privileged passes without completing Connect.
+const LEGACY_STAND_IN_STORE_KEYS: readonly string[] = (Object.keys(SERVICES) as ClientId[]).map(
+  (clientId) => `dk_store_${base64url(sha256Sync(`dinkuskit-playground-stand-in:key:${clientId}`))}`,
+);
 
 function mintStandInStoreKey(): string {
-  return `${STAND_IN_STORE_KEY_PREFIX}${random(30)}`;
+  return `${STAND_IN_STORE_KEY_PREFIX}${random(23)}`;
 }
 
-function storeKeyDbOption(clientId: ClientId): string {
-  return `plugin:${STAND_IN}:store-key:${clientId}`;
+function storeKeyDbPrefix(clientId: ClientId): string {
+  return `plugin:${STAND_IN}:store-key:${clientId}:`;
+}
+
+function storeKeyDbOption(clientId: ClientId, issuedAt: number, storeKey: string): string {
+  return `${storeKeyDbPrefix(clientId)}${String(Math.max(0, Math.trunc(issuedAt))).padStart(16, "0")}:${base64url(sha256Sync(storeKey))}`;
 }
 
 function signingKeyDbOption(): string {
@@ -392,7 +405,9 @@ function classifyAuthorization(authorization: string | null): AuthClassification
       singleToken: null,
     };
   }
-  const hasStandInKey = authorization.includes(STAND_IN_STORE_KEY_PREFIX);
+  const hasStandInKey =
+    authorization.includes(STAND_IN_STORE_KEY_PREFIX) ||
+    LEGACY_STAND_IN_STORE_KEYS.some((legacyKey) => authorization.includes(legacyKey));
   let hasStandInJwt = authorization.includes(STAND_IN_KID) ||
     STAND_IN_KID_B64_SIGNATURES.some((signature) => authorization.includes(signature));
   if (!hasStandInJwt) {
@@ -472,6 +487,14 @@ async function verifyStandInBearer(
   }
 }
 
+async function pruneDbActiveStoreKeys(options: OptionsRepository, clientId: ClientId): Promise<void> {
+  const existing = await options.getByPrefix(storeKeyDbPrefix(clientId), { limit: 64 });
+  if (existing.size <= MAX_ACTIVE_STORE_KEYS_PER_CLIENT) return;
+  const names = [...existing.keys()];
+  const stale = names.slice(0, names.length - MAX_ACTIVE_STORE_KEYS_PER_CLIENT);
+  if (stale.length > 0) await options.deleteMany(stale);
+}
+
 async function resolveConnectedClientIdForStoreKey(
   presentedKey: string,
   localState: LocalStandInState,
@@ -481,19 +504,21 @@ async function resolveConnectedClientIdForStoreKey(
   const db = getRequestContext()?.db as Db | undefined;
   if (db) {
     const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
-    const optionKeys = clientIds.map((clientId) => storeKeyDbOption(clientId));
-    const stored = await options.getMany(optionKeys);
-    for (let index = 0; index < clientIds.length; index += 1) {
-      const candidate = stored.get(optionKeys[index]!);
-      if (typeof candidate === "string" && constantTimeEqual(encoder.encode(candidate), presentedBytes)) {
-        return clientIds[index]!;
+    for (const clientId of clientIds) {
+      const entries = await options.getByPrefix(storeKeyDbPrefix(clientId), { limit: 64 });
+      for (const candidate of entries.values()) {
+        if (typeof candidate === "string" && constantTimeEqual(encoder.encode(candidate), presentedBytes)) {
+          return clientId;
+        }
       }
     }
     return null;
   }
-  for (const [clientId, issuedKey] of localState.issuedStoreKeys) {
-    if (constantTimeEqual(encoder.encode(issuedKey), presentedBytes)) {
-      return clientId;
+  for (const [clientId, issuedKeys] of localState.issuedStoreKeys) {
+    for (const issuedKey of issuedKeys) {
+      if (constantTimeEqual(encoder.encode(issuedKey), presentedBytes)) {
+        return clientId;
+      }
     }
   }
   return null;
@@ -571,7 +596,7 @@ type PendingConnection = Readonly<{
 
 type LocalStandInState = {
   pendingConnections: Map<string, PendingConnection>;
-  issuedStoreKeys: Map<ClientId, string>;
+  issuedStoreKeys: Map<ClientId, string[]>;
   signingKey: Promise<SigningKeyMaterial> | undefined;
 };
 
@@ -690,6 +715,7 @@ async function connect(
     if (db) {
       const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
       await pruneDbPendingConnections(options, Date.now()).catch(() => {});
+      await pruneDbActiveStoreKeys(options, body.client_id).catch(() => {});
       if (snap.signal?.aborted) {
         return json({ error: "temporarily_unavailable" }, 503);
       }
@@ -760,6 +786,11 @@ class RollbackRedemptionError extends Error {
   }
 }
 
+type CommitRedemptionOutcome =
+  | Readonly<{ status: "ok"; expiresIn: number }>
+  | Readonly<{ status: "conflict" }>
+  | Readonly<{ status: "expired" }>;
+
 async function commitConnectRedemption(
   db: Db,
   params: Readonly<{
@@ -772,34 +803,48 @@ async function commitConnectRedemption(
     signedExp: number;
     signal: AbortSignal | null | undefined;
   }>,
-): Promise<"ok" | "conflict" | "expired"> {
-  const runOps = async (execDb: Db): Promise<"ok" | "conflict" | "expired"> => {
+): Promise<CommitRedemptionOutcome> {
+  const runOps = async (execDb: Db, inTransaction: boolean): Promise<CommitRedemptionOutcome> => {
     const opts = new OptionsRepository(execDb as ConstructorParameters<typeof OptionsRepository>[0]);
     const deleted = await opts.compareAndDelete(params.pendingKey, params.expectedRevision);
-    if (!deleted.applied) return "conflict";
+    if (!deleted.applied) return { status: "conflict" };
     if (params.signal?.aborted) {
       throw new DOMException("The operation was aborted.", "AbortError");
     }
     const midNow = Date.now();
-    if (midNow >= params.expiresAt) return "expired";
-    if (params.expiresAt > midNow + CONNECT_MS) throw new RollbackRedemptionError("invalid");
-    if (remainingTokenSeconds(params.signedExp) <= 0) throw new RollbackRedemptionError("retry");
-    await opts.set(params.storeKeyOption, params.storeKey);
-    await opts.setIfAbsent(standInConnectedOption(params.service), new Date().toISOString());
+    if (midNow >= params.expiresAt) return { status: "expired" };
+    if (inTransaction) {
+      if (params.expiresAt > midNow + CONNECT_MS) throw new RollbackRedemptionError("invalid");
+      if (remainingTokenSeconds(params.signedExp) <= 0) throw new RollbackRedemptionError("retry");
+    }
+    // Separate per-key option row prevents concurrent Connect redemptions for the same plugin
+    // from overwriting each other's store_key when responses arrive out of order.
+    await opts.setIfAbsent(params.storeKeyOption, params.storeKey);
+    if (inTransaction) {
+      await opts.setIfAbsent(standInConnectedOption(params.service), new Date().toISOString());
+      if (params.signal?.aborted) {
+        throw new DOMException("The operation was aborted.", "AbortError");
+      }
+      const endNow = Date.now();
+      if (endNow >= params.expiresAt) throw new RollbackRedemptionError("expired");
+      if (params.expiresAt > endNow + CONNECT_MS) throw new RollbackRedemptionError("invalid");
+      const expiresIn = remainingTokenSeconds(params.signedExp);
+      if (expiresIn <= 0) throw new RollbackRedemptionError("retry");
+      return { status: "ok", expiresIn };
+    }
+    // Non-transactional fallback (e.g. D1): once pending deletion + store_key have committed,
+    // tour progress is strictly best-effort so a tour-marker error never loses committed credentials.
+    await opts.setIfAbsent(standInConnectedOption(params.service), new Date().toISOString()).catch(() => {});
     if (params.signal?.aborted) {
       throw new DOMException("The operation was aborted.", "AbortError");
     }
-    const endNow = Date.now();
-    if (endNow >= params.expiresAt) throw new RollbackRedemptionError("expired");
-    if (params.expiresAt > endNow + CONNECT_MS) throw new RollbackRedemptionError("invalid");
-    if (remainingTokenSeconds(params.signedExp) <= 0) throw new RollbackRedemptionError("retry");
-    return "ok";
+    return { status: "ok", expiresIn: Math.max(0, remainingTokenSeconds(params.signedExp)) };
   };
   try {
-    return await db.transaction().execute((trx) => runOps(trx as unknown as Db));
+    return await db.transaction().execute((trx) => runOps(trx as unknown as Db, true));
   } catch (error) {
     if (error instanceof Error && /transactions are not supported/iu.test(error.message)) {
-      return await runOps(db);
+      return await runOps(db, false);
     }
     throw error;
   }
@@ -896,13 +941,14 @@ async function connectToken(
         return json({ error: "temporarily_unavailable" }, 503);
       }
       const storeKey = mintStandInStoreKey();
-      let outcome: "ok" | "conflict" | "expired";
+      const keyOption = storeKeyDbOption(clientId, beforeConsume, storeKey);
+      let outcome: CommitRedemptionOutcome;
       try {
         outcome = await commitConnectRedemption(db, {
           pendingKey,
           expectedRevision: found.revision,
           service: client.service,
-          storeKeyOption: storeKeyDbOption(clientId),
+          storeKeyOption: keyOption,
           storeKey,
           expiresAt: record.expiresAt,
           signedExp: signed.exp,
@@ -920,23 +966,16 @@ async function connectToken(
         }
         return json({ error: "temporarily_unavailable" }, 503);
       }
-      if (outcome === "conflict") return json({ error: "invalid_request" }, 400);
-      if (outcome === "expired") return json({ error: "expired_token" }, 400);
+      if (outcome.status === "conflict") return json({ error: "invalid_request" }, 400);
+      if (outcome.status === "expired") return json({ error: "expired_token" }, 400);
       if (snap.signal?.aborted) {
         throw new DOMException("The operation was aborted.", "AbortError");
       }
-      const postNow = Date.now();
-      if (postNow >= record.expiresAt) {
-        return json({ error: "expired_token" }, 400);
-      }
-      const expiresIn = remainingTokenSeconds(signed.exp);
-      if (expiresIn <= 0) {
-        return json({ error: "temporarily_unavailable" }, 503);
-      }
+      // Never return 400/503 after commitConnectRedemption already consumed the pending ID and persisted store_key.
       return json({
         access_token: signed.accessToken,
         token_type: "Bearer",
-        expires_in: expiresIn,
+        expires_in: outcome.expiresIn,
         site_id: PLAYGROUND_SITE_ID,
         store_key: storeKey,
       });
@@ -989,7 +1028,10 @@ async function connectToken(
       }
       pruneLocalPendingConnections(localState.pendingConnections, beforeConsume, false);
       const storeKey = mintStandInStoreKey();
-      localState.issuedStoreKeys.set(clientId, storeKey);
+      const activeKeys = localState.issuedStoreKeys.get(clientId) ?? [];
+      activeKeys.push(storeKey);
+      while (activeKeys.length > MAX_ACTIVE_STORE_KEYS_PER_CLIENT) activeKeys.shift();
+      localState.issuedStoreKeys.set(clientId, activeKeys);
       return json({
         access_token: signed.accessToken,
         token_type: "Bearer",
@@ -1004,6 +1046,7 @@ async function connectToken(
 }
 
 async function storePass(
+  presentedStoreKey: string,
   clientId: ClientId,
   snap: RequestMeta,
   localBody: LocalBodySnapshot,
@@ -1021,6 +1064,16 @@ async function storePass(
       return json({ error: "temporarily_unavailable" }, 503);
     }
     if (!parsed.ok) return json({ error: "site_mismatch" }, 403);
+    // Re-verify the presented store_key AFTER reading a potentially stalled body stream so a key
+    // rotated out during the read cannot mint a fresh pass.
+    let recheckedClientId: ClientId | null;
+    try {
+      recheckedClientId = await resolveConnectedClientIdForStoreKey(presentedStoreKey, localState);
+    } catch {
+      return json({ error: "temporarily_unavailable" }, 503);
+    }
+    if (snap.signal?.aborted) return json({ error: "temporarily_unavailable" }, 503);
+    if (recheckedClientId !== clientId) return json({ error: "invalid_token" }, 401);
     const body = parsed.value;
     if (body.site_id !== PLAYGROUND_SITE_ID) return json({ error: "site_mismatch" }, 403);
     const allowed = SERVICES[clientId].passes.some(([scope, audience]) => scope === body.scope && audience === body.audience);
@@ -1398,30 +1451,35 @@ async function guardedPayments(
   const outboundHeaders = outboundInit.headers as Headers;
   outboundHeaders.delete("content-length");
   delete (outboundInit as RequestInitWithDuplex).duplex;
-  if (options.swapRealPass) {
-    if (snap.signal?.aborted) return unavailable();
-    if (options.standInExp !== undefined && Date.now() / 1000 >= options.standInExp) {
-      return json({ error: "invalid_token" }, 401);
-    }
-    // Validate attemptId and visitor attempt binding BEFORE triggering the real-pass broker.
-    if (!(await checkoutAttemptReady(env, snap.url.pathname, bodyText))) {
-      return unavailable();
-    }
-    if (snap.signal?.aborted) return unavailable();
-    if (options.standInExp !== undefined && Date.now() / 1000 >= options.standInExp) {
-      return json({ error: "invalid_token" }, 401);
-    }
-    const realPass = await (options.resolveRealPass ?? getStorePass)(config);
-    if (snap.signal?.aborted || !realPass) return unavailable();
-    if (options.standInExp !== undefined && Date.now() / 1000 >= options.standInExp) {
-      return json({ error: "invalid_token" }, 401);
-    }
-    outboundHeaders.set("authorization", `Bearer ${realPass}`);
-  }
+  let releaseAttempt: (() => Promise<void>) | null = null;
   try {
+    if (options.swapRealPass) {
+      if (snap.signal?.aborted) return unavailable();
+      if (options.standInExp !== undefined && Date.now() / 1000 >= options.standInExp) {
+        return json({ error: "invalid_token" }, 401);
+      }
+      // Validate attemptId, visitor attempt binding, and atomically reserve new session creation
+      // INSIDE the checkout error handler BEFORE triggering the real-pass broker.
+      releaseAttempt = await reserveCheckoutAttempt(env, snap.url.pathname, bodyText);
+      if (!releaseAttempt) {
+        return unavailable();
+      }
+      if (snap.signal?.aborted) return unavailable();
+      if (options.standInExp !== undefined && Date.now() / 1000 >= options.standInExp) {
+        return json({ error: "invalid_token" }, 401);
+      }
+      const realPass = await (options.resolveRealPass ?? getStorePass)(config);
+      if (snap.signal?.aborted || !realPass) return unavailable();
+      if (options.standInExp !== undefined && Date.now() / 1000 >= options.standInExp) {
+        return json({ error: "invalid_token" }, 401);
+      }
+      outboundHeaders.set("authorization", `Bearer ${realPass}`);
+    }
     return await playgroundPaymentsFetch(env, { fetchImpl: realFetch })(snap.href, outboundInit);
   } catch {
     return unavailable();
+  } finally {
+    if (releaseAttempt) await releaseAttempt().catch(() => {});
   }
 }
 
@@ -2359,7 +2417,7 @@ export function playgroundDinkusKitFetch(
 ): typeof fetch {
   const localState: LocalStandInState = {
     pendingConnections: new Map<string, PendingConnection>(),
-    issuedStoreKeys: new Map<ClientId, string>(),
+    issuedStoreKeys: new Map<ClientId, string[]>(),
     signingKey: undefined,
   };
   return async (input, init) => {
@@ -2433,7 +2491,7 @@ export function playgroundDinkusKitFetch(
               releaseLocalReader(localBody, false);
               return json({ error: "invalid_token" }, 401);
             }
-            return await storePass(clientId, snap, localBody, options.env(), localState);
+            return await storePass(authInfo.exactStandInKey, clientId, snap, localBody, options.env(), localState);
           } finally {
             releaseLocalReader(localBody, Boolean(snap.signal?.aborted));
           }

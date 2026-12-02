@@ -257,26 +257,91 @@ describe("playground visitor database state", () => {
     const jwtPayload = JSON.parse(Buffer.from(exchangedBody.access_token.split(".")[1]!, "base64url").toString("utf8")) as { iat: number; exp: number };
     expect(exchangedBody.expires_in).toBeGreaterThan(0);
     expect(exchangedBody.expires_in).toBeLessThanOrEqual(Math.floor(jwtPayload.exp - beforeExchangeMs / 1000));
-    expect(exchangedBody.store_key).toMatch(/^dk_store_pg_[A-Za-z0-9_-]{40}$/u);
+    expect(exchangedBody.store_key).toMatch(/^dk_store_playground__[A-Za-z0-9_-]{31}$/u);
 
-    // Cross-isolate key & store_key persistence: a brand-new third wrapper sharing `db` verifies the token
-    // issued by `secondWrapper`, publishes the exact same JWKS kid, and accepts its store_key on /api/store-passes,
-    // while a separate visitor DB has a distinct key/kid and rejects both the token and store_key with 401.
+    // Cross-isolate cold reload of persisted signing key & store_key: wrap `db` in a distinct handle object
+    // so `dbSigningKeys` WeakMap misses and reloads the persisted JWK signing key from SQLite.
+    const coldDbHandle: object = new Proxy(db as object, {
+      get(target, prop, receiver) {
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
     const thirdWrapper = playgroundDinkusKitFetch(network as unknown as typeof fetch, { env: () => sharedEnv, origin: () => "https://playground.dinkuskit.com" });
     const jwks1 = await runWithContext({ editMode: false, db } as never, async () =>
       (await secondWrapper("https://dinkuskit.com/account/.well-known/jwks.json")).json() as Promise<{ keys: { kid: string }[] }>);
-    const jwks3 = await runWithContext({ editMode: false, db } as never, async () =>
+    const jwks3 = await runWithContext({ editMode: false, db: coldDbHandle } as never, async () =>
       (await thirdWrapper("https://dinkuskit.com/account/.well-known/jwks.json")).json() as Promise<{ keys: { kid: string }[] }>);
     expect(jwks3.keys[0]!.kid).toBe(jwks1.keys[0]!.kid);
-    const crossIsolateStatus = await runWithContext({ editMode: false, db } as never, () => thirdWrapper("https://payments.dinkuskit.com/v1/status", {
+    const crossIsolateStatus = await runWithContext({ editMode: false, db: coldDbHandle } as never, () => thirdWrapper("https://payments.dinkuskit.com/v1/status", {
       headers: { authorization: `Bearer ${exchangedBody.access_token}` },
     }));
     expect(crossIsolateStatus.status).toBe(200);
-    const crossIsolatePass = await runWithContext({ editMode: false, db } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
+    const crossIsolatePass = await runWithContext({ editMode: false, db: coldDbHandle } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
       method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${exchangedBody.store_key}` },
       body: JSON.stringify({ site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" }),
     }));
     expect(crossIsolatePass.status).toBe(200);
+
+    // Concurrent distinct Connect redemptions for the same plugin both stay active (out-of-order 200s never 401),
+    // and in non-transactional D1 fallback a failed tour-marker write never fails a committed redemption with 503.
+    const concV1 = "concurrent-key-verifier-1-0123456789abcdef01";
+    const concC1 = createHash("sha256").update(concV1).digest("base64url");
+    const concV2 = "concurrent-key-verifier-2-0123456789abcdef02";
+    const concC2 = createHash("sha256").update(concV2).digest("base64url");
+    const [concStart1, concStart2] = await Promise.all([
+      runWithContext({ editMode: false, db } as never, async () =>
+        (await standIn("https://dinkuskit.com/api/store-connections", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: concC1 }),
+        })).json() as Promise<{ connection_id: string }>),
+      runWithContext({ editMode: false, db } as never, async () =>
+        (await standIn("https://dinkuskit.com/api/store-connections", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: concC2 }),
+        })).json() as Promise<{ connection_id: string }>),
+    ]);
+    let nonTxInsertCalls = 0;
+    const nonTxTourFailDb: object = new Proxy(db as object, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return () => ({ execute: async () => { throw new Error("Transactions are not supported"); } });
+        }
+        if (prop === "insertInto") {
+          return (table: string) => {
+            nonTxInsertCalls += 1;
+            // Insert #1 is store_key (succeeds); Insert #2 is tour marker (fails).
+            if (nonTxInsertCalls === 2) throw new Error("tour marker write failed");
+            const origInsert = (target as { insertInto: (t: string) => unknown }).insertInto;
+            return origInsert.call(target, table);
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const [concRes1, concRes2] = await Promise.all([
+      runWithContext({ editMode: false, db: nonTxTourFailDb } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: concStart1.connection_id, code_verifier: concV1 }),
+      })),
+      runWithContext({ editMode: false, db } as never, () => secondWrapper("https://dinkuskit.com/api/store-connections/token", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: concStart2.connection_id, code_verifier: concV2 }),
+      })),
+    ]);
+    expect(concRes1.status).toBe(200);
+    expect(concRes2.status).toBe(200);
+    const concKey1 = (await concRes1.json() as { store_key: string }).store_key;
+    const concKey2 = (await concRes2.json() as { store_key: string }).store_key;
+    expect((await runWithContext({ editMode: false, db } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${concKey1}` },
+      body: JSON.stringify({ site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" }),
+    }))).status).toBe(200);
+    expect((await runWithContext({ editMode: false, db } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${concKey2}` },
+      body: JSON.stringify({ site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" }),
+    }))).status).toBe(200);
 
     const isolatedVisitorDb = await visitorDb();
     try {
