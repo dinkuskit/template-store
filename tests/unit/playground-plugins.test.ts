@@ -45,7 +45,7 @@ describe("Playground Payments, Ship and tour", () => {
       standIn(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 
     it("approves Connect at once and hands Payments a store key and a signed pass", async () => {
-      const verifier = "playground-connect-pkce-verifier";
+      const verifier = "playground-connect-pkce-verifier-0123456789abcdef";
       const challenge = createHash("sha256").update(verifier).digest("base64url");
       const started = await (await post("https://dinkuskit.com/api/store-connections", {
         protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments",

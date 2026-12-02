@@ -79,9 +79,8 @@ const SHA256_K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
-/** Synchronous FIPS 180-4 SHA-256 for deterministic local stand-in store key classification without async yields. */
-function sha256Sync(value: string): Uint8Array {
-  const msg = encoder.encode(value);
+/** Synchronous FIPS 180-4 SHA-256 over bytes for deterministic stand-in key classification and stateless Connect MACs. */
+function sha256BytesSync(msg: Uint8Array): Uint8Array {
   const bitLen = msg.length * 8;
   const paddedLen = Math.ceil((msg.length + 9) / 64) * 64;
   const buf = new Uint8Array(paddedLen);
@@ -119,6 +118,31 @@ function sha256Sync(value: string): Uint8Array {
   outView.setUint32(0, h0, false); outView.setUint32(4, h1, false); outView.setUint32(8, h2, false); outView.setUint32(12, h3, false);
   outView.setUint32(16, h4, false); outView.setUint32(20, h5, false); outView.setUint32(24, h6, false); outView.setUint32(28, h7, false);
   return out;
+}
+
+function sha256Sync(value: string): Uint8Array {
+  return sha256BytesSync(encoder.encode(value));
+}
+
+function hmacSha256Sync(keyBytes: Uint8Array, data: Uint8Array): Uint8Array {
+  const blockKey = new Uint8Array(64);
+  blockKey.set(keyBytes.byteLength > 64 ? sha256BytesSync(keyBytes) : keyBytes);
+  const ipad = new Uint8Array(64 + data.byteLength);
+  const opad = new Uint8Array(64 + 32);
+  for (let i = 0; i < 64; i += 1) {
+    ipad[i] = blockKey[i]! ^ 0x36;
+    opad[i] = blockKey[i]! ^ 0x5c;
+  }
+  ipad.set(data, 64);
+  opad.set(sha256BytesSync(ipad), 64);
+  return sha256BytesSync(opad);
+}
+
+function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  let diff = 0;
+  for (let i = 0; i < a.byteLength; i += 1) diff |= a[i]! ^ b[i]!;
+  return diff === 0;
 }
 
 function standInStoreKeySync(clientId: ClientId): string {
@@ -383,9 +407,7 @@ async function readJson(snap: RequestMeta, localBody: LocalBodySnapshot): Promis
       if (localBody.body.byteLength <= MAX_PAYMENTS_REQUEST_BYTES) text = fatalUtf8.decode(localBody.body);
     } else if (localBody.body instanceof URLSearchParams) {
       releaseLocalReader(localBody, false);
-      if (!urlSearchParamsExceedBytes(localBody.body, MAX_PAYMENTS_REQUEST_BYTES)) {
-        text = localBody.body.toString();
-      }
+      text = serializeBoundedSearchParams(localBody.body, MAX_PAYMENTS_REQUEST_BYTES);
     } else if (localBody.body instanceof Blob) {
       releaseLocalReader(localBody, false);
       if (localBody.body.size <= MAX_PAYMENTS_REQUEST_BYTES) {
@@ -407,29 +429,71 @@ async function readJson(snap: RequestMeta, localBody: LocalBodySnapshot): Promis
   }
 }
 
-const MAX_PENDING_CONNECTIONS = 128;
 const PKCE_S256_CHALLENGE = /^[A-Za-z0-9_-]{43}$/u;
+const PKCE_CODE_VERIFIER = /^[A-Za-z0-9\-._~]{43,128}$/u;
+const CLIENT_IDS: readonly ClientId[] = [
+  "dinkus-payments-emdash",
+  "dinkus-ship-emdash",
+  "dinkus-commerce-emdash",
+];
 
-type PendingConnection = Readonly<{
-  clientId: ClientId;
-  expiresAt: number;
-  codeChallenge: string;
-}>;
-
-const pendingConnections = new Map<string, PendingConnection>();
-
-function prunePendingConnections(now: number): void {
-  for (const [id, entry] of pendingConnections) {
-    if (entry.expiresAt <= now) pendingConnections.delete(id);
-  }
-  while (pendingConnections.size >= MAX_PENDING_CONNECTIONS) {
-    const oldest = pendingConnections.keys().next().value;
-    if (oldest === undefined) break;
-    pendingConnections.delete(oldest);
-  }
+function connectMacKey(env: Record<string, unknown>): Uint8Array {
+  const secret = typeof env.PAYMENTS_STORE_KEY === "string" && env.PAYMENTS_STORE_KEY ? env.PAYMENTS_STORE_KEY : "checkout-off";
+  return sha256Sync(`dinkuskit-playground-stand-in:connect-mac:${secret}`);
 }
 
-async function connect(snap: RequestMeta, localBody: LocalBodySnapshot): Promise<Response> {
+/**
+ * Mints a compact stateless HMAC-SHA256-authenticated connection_id (82 bytes -> 110 base64url chars <= 200)
+ * encoding client_id, expires_at, S256 code_challenge, and a random nonce. Works across Worker isolates
+ * and restarts without an evicting isolate-local Map.
+ */
+function mintConnectionId(
+  clientId: ClientId,
+  expiresAt: number,
+  challengeBytes: Uint8Array,
+  env: Record<string, unknown>,
+): string {
+  const payload = new Uint8Array(50);
+  payload[0] = 1;
+  payload[1] = CLIENT_IDS.indexOf(clientId);
+  new DataView(payload.buffer).setBigUint64(2, BigInt(Math.max(0, Math.trunc(expiresAt))), false);
+  payload.set(challengeBytes, 10);
+  payload.set(crypto.getRandomValues(new Uint8Array(8)), 42);
+  const tag = hmacSha256Sync(connectMacKey(env), payload);
+  const tokenBytes = new Uint8Array(82);
+  tokenBytes.set(payload, 0);
+  tokenBytes.set(tag, 50);
+  return base64url(tokenBytes);
+}
+
+type VerifiedConnection =
+  | Readonly<{ ok: true }>
+  | Readonly<{ ok: false; expired: boolean }>;
+
+function verifyConnectionId(
+  connectionId: string,
+  clientId: ClientId,
+  codeVerifier: string,
+  env: Record<string, unknown>,
+): VerifiedConnection {
+  const raw = bytesFromBase64Url(connectionId);
+  if (!raw || raw.byteLength !== 82) return { ok: false, expired: false };
+  const payload = raw.subarray(0, 50);
+  const tag = raw.subarray(50, 82);
+  if (!constantTimeEqual(tag, hmacSha256Sync(connectMacKey(env), payload))) {
+    return { ok: false, expired: false };
+  }
+  if (payload[0] !== 1) return { ok: false, expired: false };
+  if (CLIENT_IDS[payload[1]!] !== clientId) return { ok: false, expired: false };
+  const expiresAt = Number(new DataView(payload.buffer, payload.byteOffset, 50).getBigUint64(2, false));
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return { ok: false, expired: true };
+  if (!constantTimeEqual(payload.subarray(10, 42), sha256Sync(codeVerifier))) {
+    return { ok: false, expired: false };
+  }
+  return { ok: true };
+}
+
+async function connect(snap: RequestMeta, localBody: LocalBodySnapshot, env: Record<string, unknown>): Promise<Response> {
   try {
     if (snap.signal?.aborted) {
       releaseLocalReader(localBody, true);
@@ -451,15 +515,10 @@ async function connect(snap: RequestMeta, localBody: LocalBodySnapshot): Promise
     if (body.code_challenge_method !== undefined && body.code_challenge_method !== "S256") {
       return json({ error: "invalid_request" }, 400);
     }
-    const now = Date.now();
-    const expiresAt = now + CONNECT_MS;
-    const connectionId = random(18);
-    prunePendingConnections(now);
-    pendingConnections.set(connectionId, {
-      clientId: body.client_id,
-      expiresAt,
-      codeChallenge: body.code_challenge,
-    });
+    const challengeBytes = bytesFromBase64Url(body.code_challenge);
+    if (!challengeBytes || challengeBytes.byteLength !== 32) return json({ error: "invalid_request" }, 400);
+    const expiresAt = Date.now() + CONNECT_MS;
+    const connectionId = mintConnectionId(body.client_id, expiresAt, challengeBytes, env);
     return json({
       protocol_version: 2,
       site_id: PLAYGROUND_SITE_ID,
@@ -475,7 +534,7 @@ async function connect(snap: RequestMeta, localBody: LocalBodySnapshot): Promise
 }
 
 /** The business owner's Approve is pretend: the first check after Connect finds it approved. */
-async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot): Promise<Response> {
+async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot, env: Record<string, unknown>): Promise<Response> {
   try {
     if (snap.signal?.aborted) {
       releaseLocalReader(localBody, true);
@@ -492,30 +551,23 @@ async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot): Pr
       !isClientId(body.client_id) ||
       typeof body.connection_id !== "string" ||
       typeof body.code_verifier !== "string" ||
-      body.code_verifier.length === 0 ||
-      body.code_verifier.length > 256
+      !PKCE_CODE_VERIFIER.test(body.code_verifier)
     ) {
       return json({ error: "invalid_request" }, 400);
     }
-    const pending = pendingConnections.get(body.connection_id);
-    if (!pending) return json({ error: "invalid_request" }, 400);
-    if (pending.expiresAt <= Date.now()) {
-      pendingConnections.delete(body.connection_id);
-      return json({ error: "expired_token" }, 400);
-    }
     const clientId = body.client_id;
-    if (pending.clientId !== clientId) return json({ error: "invalid_request" }, 400);
-    if (base64url(sha256Sync(body.code_verifier)) !== pending.codeChallenge) {
-      return json({ error: "invalid_request" }, 400);
+    const verified = verifyConnectionId(body.connection_id, clientId, body.code_verifier, env);
+    if (!verified.ok) {
+      return json({ error: verified.expired ? "expired_token" : "invalid_request" }, 400);
     }
-    // Single-use consumption before the first async boundary prevents concurrent replay.
-    pendingConnections.delete(body.connection_id);
     const client = SERVICES[clientId];
-    await recordConnected(client.service);
+    // Sign the access token before recording connected state so an abort during signing
+    // leaves no partial connected state and allows the caller to retry cleanly.
+    const accessToken = await token(client.connectAudience, `${client.service}:admin`);
     if (snap.signal?.aborted) {
       return json({ error: "temporarily_unavailable" }, 503);
     }
-    const accessToken = await token(client.connectAudience, `${client.service}:admin`);
+    await recordConnected(client.service);
     if (snap.signal?.aborted) {
       return json({ error: "temporarily_unavailable" }, 503);
     }
@@ -745,8 +797,10 @@ function cancelUndisturbedBodyStream(input: RequestInfo | URL, snap: RequestMeta
     }
     return;
   }
-  if ((snap.rawBody === undefined || snap.rawBody === null) && input instanceof Request && !input.bodyUsed && input.body) {
-    const reader = lockUndisturbedStream(snap.href, input.body);
+  if ((snap.rawBody === undefined || snap.rawBody === null) && input instanceof Request && !readRequestBodyUsed(input)) {
+    const reqBody = readRequestBody(input);
+    if (!reqBody) return;
+    const reader = lockUndisturbedStream(snap.href, reqBody);
     if (reader) {
       reader.cancel().catch(() => {});
       try {
@@ -820,8 +874,9 @@ async function guardedPayments(
         return unavailable();
       }
     } else if (localBody.body instanceof URLSearchParams) {
-      if (urlSearchParamsExceedBytes(localBody.body, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
-      bodyText = localBody.body.toString();
+      const serialized = serializeBoundedSearchParams(localBody.body, MAX_PAYMENTS_REQUEST_BYTES);
+      if (serialized === null) return unavailable();
+      bodyText = serialized;
     } else if (localBody.body instanceof Blob) {
       if (localBody.body.size > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
       const read = await readBoundedReaderText(localBody.body.stream().getReader(), MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
@@ -832,7 +887,7 @@ async function guardedPayments(
       if (!read.ok) return unavailable();
       bodyText = read.text;
     } else if (snap.rawBody === undefined || snap.rawBody === null) {
-      if (!(input instanceof Request) || input.bodyUsed) return unavailable();
+      if (!(input instanceof Request) || readRequestBodyUsed(input)) return unavailable();
       bodyText = "";
     } else {
       return unavailable();
@@ -854,8 +909,9 @@ async function guardedPayments(
         return unavailable();
       }
     } else if (rawBody instanceof URLSearchParams) {
-      if (urlSearchParamsExceedBytes(rawBody, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
-      bodyText = rawBody.toString();
+      const serialized = serializeBoundedSearchParams(rawBody, MAX_PAYMENTS_REQUEST_BYTES);
+      if (serialized === null) return unavailable();
+      bodyText = serialized;
     } else if (rawBody instanceof Blob) {
       if (rawBody.size > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
       const read = await readBoundedReaderText(rawBody.stream().getReader(), MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
@@ -868,9 +924,10 @@ async function guardedPayments(
       if (!read.ok) return unavailable();
       bodyText = read.text;
     } else if (rawBody === undefined || rawBody === null) {
-      if (!(input instanceof Request) || input.bodyUsed) return unavailable();
-      if (input.body) {
-        const reader = lockUndisturbedStream(snap.href, input.body);
+      if (!(input instanceof Request) || readRequestBodyUsed(input)) return unavailable();
+      const reqBody = readRequestBody(input);
+      if (reqBody) {
+        const reader = lockUndisturbedStream(snap.href, reqBody);
         if (!reader) return unavailable();
         const read = await readBoundedReaderText(reader, MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
         if (!read.ok) return unavailable();
@@ -1141,6 +1198,7 @@ type RequestMeta = Readonly<{
   duplex: "half" | undefined;
   rawBody: BodyInit | null | undefined;
   rawInit: RequestInitSnapshot;
+  hasInit: boolean;
 }>;
 
 type LocalBodySnapshot = Readonly<{
@@ -1149,6 +1207,46 @@ type LocalBodySnapshot = Readonly<{
   unavailable: boolean;
   lockedReader: ReadableStreamDefaultReader<Uint8Array> | null;
 }>;
+
+function nativeGetter<T, R>(proto: object, prop: string): ((target: T) => R) | null {
+  const getter = Object.getOwnPropertyDescriptor(proto, prop)?.get;
+  return typeof getter === "function" ? (target: T) => getter.call(target) as R : null;
+}
+
+const requestUrlGetter = nativeGetter<Request, string>(Request.prototype, "url");
+const requestMethodGetter = nativeGetter<Request, string>(Request.prototype, "method");
+const requestHeadersGetter = nativeGetter<Request, Headers>(Request.prototype, "headers");
+const requestSignalGetter = nativeGetter<Request, AbortSignal>(Request.prototype, "signal");
+const requestRedirectGetter = nativeGetter<Request, RequestRedirect>(Request.prototype, "redirect");
+const requestCredentialsGetter = nativeGetter<Request, RequestCredentials>(Request.prototype, "credentials");
+const requestModeGetter = nativeGetter<Request, RequestMode>(Request.prototype, "mode");
+const requestIntegrityGetter = nativeGetter<Request, string>(Request.prototype, "integrity");
+const requestReferrerGetter = nativeGetter<Request, string>(Request.prototype, "referrer");
+const requestReferrerPolicyGetter = nativeGetter<Request, ReferrerPolicy>(Request.prototype, "referrerPolicy");
+const requestKeepaliveGetter = nativeGetter<Request, boolean>(Request.prototype, "keepalive");
+const requestCacheGetter = nativeGetter<Request, RequestCache>(Request.prototype, "cache");
+const requestBodyUsedGetter = nativeGetter<Request, boolean>(Request.prototype, "bodyUsed");
+const requestBodyGetter = nativeGetter<Request, ReadableStream<Uint8Array> | null>(Request.prototype, "body");
+const urlHrefGetter = nativeGetter<URL, string>(URL.prototype, "href");
+const headersEntries = Headers.prototype.entries;
+const urlSearchParamsEntries = URLSearchParams.prototype.entries;
+const urlSearchParamsToString = URLSearchParams.prototype.toString;
+
+const readRequestUrl = (req: Request): string => (requestUrlGetter ? requestUrlGetter(req) : req.url);
+const readRequestMethod = (req: Request): string => (requestMethodGetter ? requestMethodGetter(req) : req.method);
+const readRequestHeaders = (req: Request): Headers => (requestHeadersGetter ? requestHeadersGetter(req) : req.headers);
+const readRequestSignal = (req: Request): AbortSignal => (requestSignalGetter ? requestSignalGetter(req) : req.signal);
+const readRequestRedirect = (req: Request): RequestRedirect => (requestRedirectGetter ? requestRedirectGetter(req) : req.redirect);
+const readRequestCredentials = (req: Request): RequestCredentials => (requestCredentialsGetter ? requestCredentialsGetter(req) : req.credentials);
+const readRequestMode = (req: Request): RequestMode => (requestModeGetter ? requestModeGetter(req) : req.mode);
+const readRequestIntegrity = (req: Request): string => (requestIntegrityGetter ? requestIntegrityGetter(req) : req.integrity);
+const readRequestReferrer = (req: Request): string => (requestReferrerGetter ? requestReferrerGetter(req) : req.referrer);
+const readRequestReferrerPolicy = (req: Request): ReferrerPolicy => (requestReferrerPolicyGetter ? requestReferrerPolicyGetter(req) : req.referrerPolicy);
+const readRequestKeepalive = (req: Request): boolean => (requestKeepaliveGetter ? requestKeepaliveGetter(req) : req.keepalive);
+const readRequestCache = (req: Request): RequestCache | undefined => (requestCacheGetter ? requestCacheGetter(req) : "cache" in req ? req.cache : undefined);
+const readRequestBodyUsed = (req: Request): boolean => (requestBodyUsedGetter ? requestBodyUsedGetter(req) : req.bodyUsed);
+const readRequestBody = (req: Request): ReadableStream<Uint8Array> | null => (requestBodyGetter ? requestBodyGetter(req) : req.body);
+const readUrlHref = (url: URL): string => (urlHrefGetter ? urlHrefGetter(url) : url.href);
 
 /** Exact application/x-www-form-urlencoded encoded UTF-8 byte count without allocating a serialized string. */
 function encodedFormPartBytes(value: string, remaining: number): number {
@@ -1183,7 +1281,7 @@ function encodedFormPartBytes(value: string, remaining: number): number {
 function urlSearchParamsExceedBytes(params: URLSearchParams, limit: number): boolean {
   let total = 0;
   let first = true;
-  for (const [entryKey, entryValue] of params.entries()) {
+  for (const [entryKey, entryValue] of urlSearchParamsEntries.call(params)) {
     // Each pair contributes '=' (1 byte) plus '&' (1 byte) between pairs.
     total += (first ? 0 : 1) + 1;
     first = false;
@@ -1194,6 +1292,16 @@ function urlSearchParamsExceedBytes(params: URLSearchParams, limit: number): boo
     if (total > limit) return true;
   }
   return false;
+}
+
+/**
+ * Serializes URLSearchParams through native prototype methods so an overridden `toString()`
+ * or `entries()` cannot smuggle an oversized payload past the 128 KiB limit.
+ */
+function serializeBoundedSearchParams(params: URLSearchParams, limit: number): string | null {
+  if (urlSearchParamsExceedBytes(params, limit)) return null;
+  const serialized = urlSearchParamsToString.call(params);
+  return exceedsUtf8Bytes(serialized, limit) ? null : serialized;
 }
 
 /** Verifies a ReadableStream is neither locked nor disturbed (without pulling) and acquires its reader. */
@@ -1257,23 +1365,42 @@ function passThroughInitFrom(rawInit: RequestInitSnapshot, headers: Headers): Re
 }
 
 function passThroughToRealFetch(realFetch: typeof fetch, input: RequestInfo | URL, snap: RequestMeta): Promise<Response> {
+  if (input instanceof Request && !snap.hasInit) {
+    return realFetch(input);
+  }
   const forwardedInit = passThroughInitFrom(snap.rawInit, snap.headers);
   return input instanceof Request ? realFetch(input, forwardedInit) : realFetch(snap.href, forwardedInit);
 }
 
 type CapturedRequest =
   | Readonly<{ kind: "parsed"; snap: RequestMeta }>
-  | Readonly<{ kind: "unparsed"; rawHref: string; headers: Headers; authInfo: AuthClassification; rawInit: RequestInitSnapshot }>;
+  | Readonly<{ kind: "unparsed"; rawHref: string; headers: Headers; authInfo: AuthClassification; rawInit: RequestInitSnapshot; hasInit: boolean }>;
+
+function cloneHeadersFrom(inputHeaders: HeadersInit | undefined, req: Request | null): Headers {
+  if (inputHeaders !== undefined) {
+    if (inputHeaders instanceof Headers) {
+      return new Headers(Array.from(headersEntries.call(inputHeaders)));
+    }
+    return new Headers(inputHeaders);
+  }
+  if (req) {
+    return new Headers(Array.from(headersEntries.call(readRequestHeaders(req))));
+  }
+  return new Headers();
+}
 
 /**
- * Reads caller-owned `input` URL and `init` properties ONCE synchronously (zero body allocation,
- * preventing getter TOCTOU and single-use header iterator loss).
+ * Reads caller-owned `input` URL (via native `Request.prototype`/`URL.prototype` getters) and `init`
+ * properties ONCE synchronously (zero body allocation, preventing shadowed-accessor bypasses, getter
+ * TOCTOU, and single-use header iterator loss).
  */
 function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined): CapturedRequest {
   const isRequest = input instanceof Request;
-  const rawHref = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const req = isRequest ? input : null;
+  const hasInit = init !== undefined;
+  const rawHref = typeof input === "string" ? input : input instanceof URL ? readUrlHref(input) : readRequestUrl(input);
   const rawHeaders = init?.headers;
-  const headers = new Headers(rawHeaders !== undefined ? rawHeaders : isRequest ? input.headers : undefined);
+  const headers = cloneHeadersFrom(rawHeaders, req);
   const rawInit = captureRawInit(init);
   const authorization = headers.get("authorization");
   const authInfo = classifyAuthorization(authorization);
@@ -1281,29 +1408,32 @@ function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined)
   try {
     url = new URL(rawHref);
   } catch {
-    return { kind: "unparsed", rawHref, headers, authInfo, rawInit };
+    return { kind: "unparsed", rawHref, headers, authInfo, rawInit, hasInit };
   }
   const hostname = canonicalHostname(url);
   const origin = canonicalOrigin(url);
   const canonicalHref = url.hostname.endsWith(".") ? `${origin}${url.pathname}${url.search}${url.hash}` : url.href;
-  const method = (rawInit.method ?? (isRequest ? input.method : "GET")).toUpperCase();
-  const signal = rawInit.signal !== undefined ? rawInit.signal : isRequest ? input.signal : undefined;
-  const redirect = rawInit.redirect ?? (isRequest ? input.redirect : undefined);
-  const credentials = rawInit.credentials ?? (isRequest ? input.credentials : undefined);
-  const mode = rawInit.mode ?? (isRequest && input.mode !== "navigate" ? input.mode : undefined);
-  const integrity = rawInit.integrity !== undefined ? rawInit.integrity : isRequest ? (input.integrity || undefined) : undefined;
+  const method = (rawInit.method ?? (req ? readRequestMethod(req) : "GET")).toUpperCase();
+  const signal = rawInit.signal !== undefined ? rawInit.signal : req ? readRequestSignal(req) : undefined;
+  const redirect = rawInit.redirect ?? (req ? readRequestRedirect(req) : undefined);
+  const credentials = rawInit.credentials ?? (req ? readRequestCredentials(req) : undefined);
+  const reqMode = req ? readRequestMode(req) : undefined;
+  const mode = rawInit.mode ?? (reqMode !== undefined && reqMode !== "navigate" ? reqMode : undefined);
+  const integrity = rawInit.integrity !== undefined ? rawInit.integrity : req ? (readRequestIntegrity(req) || undefined) : undefined;
+  const reqReferrer = req ? readRequestReferrer(req) : undefined;
   const referrer = rawInit.referrer !== undefined
     ? rawInit.referrer
-    : isRequest && input.referrer !== "about:client" ? input.referrer : undefined;
+    : reqReferrer !== undefined && reqReferrer !== "about:client" ? reqReferrer : undefined;
   const referrerPolicy = rawInit.referrerPolicy !== undefined
     ? rawInit.referrerPolicy
-    : isRequest ? (input.referrerPolicy || undefined) : undefined;
+    : req ? (readRequestReferrerPolicy(req) || undefined) : undefined;
   const keepalive = rawInit.keepalive !== undefined
     ? rawInit.keepalive
-    : isRequest && input.keepalive ? true : undefined;
+    : req && readRequestKeepalive(req) ? true : undefined;
+  const reqCache = req ? readRequestCache(req) : undefined;
   const cache = rawInit.cache !== undefined
     ? rawInit.cache
-    : isRequest && "cache" in input && input.cache !== undefined && input.cache !== "default" ? input.cache : undefined;
+    : reqCache !== undefined && reqCache !== "default" ? reqCache : undefined;
 
   return {
     kind: "parsed",
@@ -1329,6 +1459,7 @@ function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined)
       duplex: rawInit.duplex,
       rawBody: rawInit.body,
       rawInit,
+      hasInit,
     },
   };
 }
@@ -1345,9 +1476,10 @@ function snapshotLocalBody(input: RequestInfo | URL, snap: RequestMeta, needsBod
     return { body: undefined, oversized: false, unavailable: reader === null, lockedReader: reader };
   }
   if ((rawBody === undefined || rawBody === null) && input instanceof Request) {
-    if (input.bodyUsed) return { body: undefined, oversized: false, unavailable: true, lockedReader: null };
-    if (input.body) {
-      const reader = lockUndisturbedStream(snap.href, input.body);
+    if (readRequestBodyUsed(input)) return { body: undefined, oversized: false, unavailable: true, lockedReader: null };
+    const reqBody = readRequestBody(input);
+    if (reqBody) {
+      const reader = lockUndisturbedStream(snap.href, reqBody);
       return { body: undefined, oversized: false, unavailable: reader === null, lockedReader: reader };
     }
     return { body: undefined, oversized: false, unavailable: false, lockedReader: null };
@@ -1373,7 +1505,12 @@ function snapshotLocalBody(input: RequestInfo | URL, snap: RequestMeta, needsBod
     if (urlSearchParamsExceedBytes(rawBody, MAX_PAYMENTS_REQUEST_BYTES)) {
       return { body: undefined, oversized: true, unavailable: false, lockedReader: null };
     }
-    return { body: new URLSearchParams(rawBody), oversized: false, unavailable: false, lockedReader: null };
+    return {
+      body: new URLSearchParams(Array.from(urlSearchParamsEntries.call(rawBody))),
+      oversized: false,
+      unavailable: false,
+      lockedReader: null,
+    };
   }
   if (rawBody instanceof Blob) {
     return rawBody.size > MAX_PAYMENTS_REQUEST_BYTES
@@ -1468,6 +1605,9 @@ export function playgroundDinkusKitFetch(
       if (captured.authInfo.hasStandInJwt || captured.authInfo.hasStandInKey) {
         return json({ error: "invalid_token" }, 401);
       }
+      if (input instanceof Request && !captured.hasInit) {
+        return realFetch(input);
+      }
       const forwardedInit = passThroughInitFrom(captured.rawInit, captured.headers);
       return input instanceof Request ? realFetch(input, forwardedInit) : realFetch(captured.rawHref, forwardedInit);
     }
@@ -1489,10 +1629,10 @@ export function playgroundDinkusKitFetch(
         return json({ error: "https_required" }, 403);
       }
       if (canonicalHref === CONNECT_URL && method === "POST") {
-        return connect(snap, snapshotLocalBody(input, snap, true));
+        return connect(snap, snapshotLocalBody(input, snap, true), options.env());
       }
       if (canonicalHref === `${CONNECT_URL}/token` && method === "POST") {
-        return connectToken(snap, snapshotLocalBody(input, snap, true));
+        return connectToken(snap, snapshotLocalBody(input, snap, true), options.env());
       }
       if (canonicalHref === JWKS_URL) return json({ keys: [(await key()).jwk] });
       if (canonicalHref === STORE_PASSES_URL) {

@@ -159,7 +159,7 @@ describe("playground visitor database state", () => {
     // Finish Payments' pretend Connect through the stand-in, inside the visitor's request.
     const network = async () => new Response("network", { status: 599 });
     const standIn = playgroundDinkusKitFetch(network as unknown as typeof fetch, { env: () => ({}), origin: () => "https://playground.dinkuskit.com" });
-    const verifier = "existing-state-pkce-verifier";
+    const verifier = "existing-state-pkce-verifier-0123456789abcdef";
     const challenge = createHash("sha256").update(verifier).digest("base64url");
     const started = await (await standIn("https://dinkuskit.com/api/store-connections", {
       method: "POST", headers: { "content-type": "application/json" },

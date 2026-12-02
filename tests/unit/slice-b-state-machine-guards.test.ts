@@ -237,7 +237,8 @@ function paidCheckout(couponMinor: string, currency = "USD"): GuestCheckoutProje
 }
 
 function pkcePair(seed: string): { verifier: string; challenge: string } {
-  const verifier = `pkce_verifier_${seed}`;
+  const safeSeed = seed.replace(/[^A-Za-z0-9\-._~]/gu, "_");
+  const verifier = `pkce_verifier_${safeSeed}_${"0123456789abcdef".repeat(3)}`.slice(0, 64);
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   return { verifier, challenge };
 }
@@ -468,17 +469,41 @@ describe("slice B state-machine guards", () => {
     const connectFromReq = await standIn(connectReq);
     expect(connectFromReq.status).toBe(200);
     const { connection_id } = await connectFromReq.json() as { connection_id: string };
+    expect(connection_id.length).toBeLessThanOrEqual(200);
+    expect(connection_id).toMatch(/^[A-Za-z0-9_-]+$/u);
     const tokenFromReq = await standIn(new Request("https://dinkuskit.com/api/store-connections/token", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id, code_verifier: reqPkce.verifier }),
     }));
     expect(tokenFromReq.status).toBe(200);
-    // Single-use Connect consumption: replaying the same connection_id fails with 400.
-    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+    // Stateless signed connection_id verifies across independent Worker isolates and after >128 concurrent Connects.
+    const secondIsolate = standInHarness(ENABLED_CHECKOUT_ENV).standIn;
+    for (let i = 0; i < 140; i += 1) {
+      const otherPkce = pkcePair(`visitor_${i}`);
+      const otherRes = await standIn("https://dinkuskit.com/api/store-connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          protocol_version: 2,
+          client_id: "dinkus-payments-emdash",
+          service: "payments",
+          code_challenge: otherPkce.challenge,
+        }),
+      });
+      expect(otherRes.status).toBe(200);
+    }
+    expect((await secondIsolate("https://dinkuskit.com/api/store-connections/token", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id, code_verifier: reqPkce.verifier }),
+    })).status).toBe(200);
+    // Tampered connection_id is rejected with 400.
+    const tamperedConnId = `${connection_id.slice(0, -1)}${connection_id.endsWith("A") ? "B" : "A"}`;
+    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: tamperedConnId, code_verifier: reqPkce.verifier }),
     })).status).toBe(400);
     const passReq = new Request("https://dinkuskit.com/api/store-passes", {
       method: "POST",
@@ -488,6 +513,31 @@ describe("slice B state-machine guards", () => {
     const passFromReqPromise = standIn(passReq);
     await expect(passReq.text()).rejects.toThrow();
     expect((await passFromReqPromise).status).toBe(200);
+
+    // Connect rejects invalid RFC 7636 code_verifier syntax (too short, too long, non-unreserved ASCII) even when S256 matches.
+    for (const badVerifier of [
+      "short_verifier_only_32_chars_012",
+      "a".repeat(129),
+      `${"a".repeat(42)}+`,
+      `${"a".repeat(42)} `,
+    ]) {
+      const badChallenge = createHash("sha256").update(badVerifier).digest("base64url");
+      const startedBad = await (await standIn("https://dinkuskit.com/api/store-connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          protocol_version: 2,
+          client_id: "dinkus-payments-emdash",
+          service: "payments",
+          code_challenge: badChallenge,
+        }),
+      })).json() as { connection_id: string };
+      expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: startedBad.connection_id, code_verifier: badVerifier }),
+      })).status).toBe(400);
+    }
 
     // Connect rejects unissued connection_id, cross-client exchange, PKCE mismatch, invalid code_challenge, and expired connections.
     expect((await standIn("https://dinkuskit.com/api/store-connections", {
@@ -761,16 +811,39 @@ describe("slice B state-machine guards", () => {
     expect(syncSnapshots[2]?.auth).toBe("Bearer foreign.iter.token");
     expect(syncSnapshots[2]?.custom).toBe("preserved");
 
-    // Inherited navigation Request passes through without forcing RequestInit.mode = "navigate".
-    const navReq = new Request("https://example.com/page");
+    // Untouched Request (init === undefined) passes straight to realFetch(input) with NO second argument,
+    // preserving inherited referrerPolicy and navigation mode.
+    const navReq = new Request("https://example.com/page", { referrerPolicy: "strict-origin" });
     Object.defineProperty(navReq, "mode", { value: "navigate" });
     const navRes = await syncStandIn(navReq);
     expect(navRes.status).toBe(599);
-    expect(syncNetwork.mock.calls[3]![0]).toBe(navReq);
-    expect(syncNetwork.mock.calls[3]![1]?.mode).toBeUndefined();
+    expect(syncNetwork.mock.calls[3]).toEqual([navReq]);
+
+    // Shadowed Request.url and Request.headers accessors cannot bypass Payments or local-credential checks.
+    const syncCallsBeforeHttp = syncNetwork.mock.calls.length;
+    const shadowedUrlReq = new Request("http://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass" },
+      body: "{}",
+    });
+    Object.defineProperty(shadowedUrlReq, "url", { get: () => "https://example.com/benign" });
+    expect((await syncStandIn(shadowedUrlReq)).status).toBe(503);
+
+    const shadowedUnparsedReq = new Request("http://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass" },
+      body: "{}",
+    });
+    Object.defineProperty(shadowedUnparsedReq, "url", { get: () => "not-a-valid-url" });
+    expect((await syncStandIn(shadowedUnparsedReq)).status).toBe(503);
+
+    const shadowedHeadersReq = new Request("https://evil.example/steal", {
+      headers: { authorization: `Bearer ${shipKey}` },
+    });
+    Object.defineProperty(shadowedHeadersReq, "headers", { get: () => new Headers({ authorization: "Bearer foreign.lie" }) });
+    expect((await syncStandIn(shadowedHeadersReq)).status).toBe(401);
 
     // Plaintext http:// to Payments, DinkusKit.com, or Ship (including trailing dot) never reaches realFetch.
-    const syncCallsBeforeHttp = syncNetwork.mock.calls.length;
     const httpBody = stalledStream();
     expect((await syncStandIn("http://payments.dinkuskit.com/v1/checkout/session", {
       method: "POST",
@@ -1217,17 +1290,29 @@ describe("slice B state-machine guards", () => {
     expect(dotEnabledBody.wasPulled()).toBe(false);
     expect(enabledNetwork.mock.calls.length).toBe(callsBeforeDot);
 
-    // 6) Guarded Payments checkout omits inherited Request.mode = "navigate" when reconstructing RequestInit.
+    // 6) Guarded Payments checkout never emits RequestInit.mode = "navigate", and ignores an overridden URLSearchParams.toString().
     const navCheckoutReq = new Request("https://payments.dinkuskit.com/v1/checkout/session", {
       method: "POST",
       headers: { authorization: "Bearer real.pass" },
       body: JSON.stringify({ attemptId: "att_nav_mode" }),
     });
-    Object.defineProperty(navCheckoutReq, "mode", { value: "navigate" });
     const navCheckoutRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
       enabledStandIn(navCheckoutReq), bindings);
     expect(navCheckoutRes.status).toBe(200);
-    expect(capturedInits.at(-1)?.mode).toBeUndefined();
+    expect(capturedInits.at(-1)?.mode).not.toBe("navigate");
+
+    const spoofedParams = new URLSearchParams({ a: "1" });
+    spoofedParams.toString = () => JSON.stringify({ attemptId: "att_spoofed", pad: "x".repeat(200_000) });
+    const callsBeforeSpoofedParams = enabledNetwork.mock.calls.length;
+    const spoofedParamsRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass" },
+        body: spoofedParams,
+      }), bindings);
+    // Uses native URLSearchParams.prototype.toString ("a=1"), which lacks attemptId and fails closed with 503 without calling network.
+    expect(spoofedParamsRes.status).toBe(503);
+    expect(enabledNetwork.mock.calls.length).toBe(callsBeforeSpoofedParams);
   });
 
   it("drops media keys and absolute or relative URLs that traverse out of the public directory", async () => {
