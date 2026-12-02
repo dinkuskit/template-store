@@ -11,6 +11,7 @@
  */
 import { OptionsRepository, PluginStorageRepository } from "emdash";
 import { getRequestContext } from "emdash/request-context";
+import { sql } from "kysely";
 import { CHECKOUT_PRICING_SCHEMA } from "@dinkuskit/commerce/features/checkout";
 import { getStorePass, isCheckoutEnabled, playgroundCheckoutConfigured, readPaymentsConfig, readStripeAccount } from "../playground-checkout/index.js";
 import { checkoutVisitorReady, PAYMENTS_PLAYGROUND_BINDING_REF, playgroundPaymentsFetch } from "../playground-checkout/payments-port.js";
@@ -149,30 +150,26 @@ export async function standInStoreKey(clientId: ClientId): Promise<string> {
 }
 
 // ---------------------------------------------------------------------------
-// Signing. Every Worker isolate derives the same P-256 key from a fixed public
-// seed, so a token one isolate signs is accepted by every other. Only this
-// playground's own plugins are ever told to trust it.
+// Signing. Each runtime isolate lazily generates an ephemeral CSPRNG P-256 keypair
+// with a non-extractable private key (never derived from a source literal), so no
+// external caller can forge stand-in JWT claims (including playground checkout passes).
 
 let signingKey: Promise<{ privateKey: CryptoKey; publicKey: CryptoKey; jwk: JsonWebKey }> | undefined;
 
 function key() {
   if (!signingKey) {
     signingKey = (async () => {
-      const d = await sha256("dinkuskit-playground-stand-in:signing-key");
-      // PKCS #8 for a P-256 private key without its public half; the runtime derives it.
-      const prefix = [0x30, 0x41, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08,
-        0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x27, 0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20];
-      const pkcs8 = new Uint8Array([...prefix, ...d]);
-      const privateKey = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
-      const { kty, crv, x, y } = await crypto.subtle.exportKey("jwk", privateKey) as JsonWebKey;
-      const publicKey = await crypto.subtle.importKey(
-        "jwk",
-        { kty, crv, x, y },
+      const pair = await crypto.subtle.generateKey(
         { name: "ECDSA", namedCurve: "P-256" },
         false,
-        ["verify"],
+        ["sign", "verify"],
       );
-      return { privateKey, publicKey, jwk: { kty, crv, x, y, kid: STAND_IN_KID, alg: "ES256", use: "sig" } as JsonWebKey };
+      const { kty, crv, x, y } = await crypto.subtle.exportKey("jwk", pair.publicKey) as JsonWebKey;
+      return {
+        privateKey: pair.privateKey,
+        publicKey: pair.publicKey,
+        jwk: { kty, crv, x, y, kid: STAND_IN_KID, alg: "ES256", use: "sig" } as JsonWebKey,
+      };
     })().catch((error: unknown) => {
       // Never cache a rejected WebCrypto initialization promise on the isolate.
       signingKey = undefined;
@@ -527,6 +524,29 @@ async function pruneDbPendingConnections(options: OptionsRepository, now: number
   }
 }
 
+/**
+ * Atomically inserts a pending Connect row into `options` ONLY while fewer than `cap` pending rows exist,
+ * eliminating the TOCTOU window between separate count and insert statements.
+ */
+async function insertPendingConnectionCapped(
+  db: Db,
+  pendingKey: string,
+  record: PendingConnection,
+  prefix: string,
+  cap: number,
+): Promise<boolean> {
+  const revision = crypto.randomUUID();
+  const serialized = JSON.stringify(record);
+  const likePattern = `${prefix.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`;
+  const result = await sql`
+    INSERT INTO options (name, value, revision)
+    SELECT ${pendingKey}, ${serialized}, ${revision}
+    WHERE (SELECT COUNT(*) FROM options WHERE name LIKE ${likePattern} ESCAPE ${"\\"}) < ${cap}
+    ON CONFLICT (name) DO NOTHING
+  `.execute(db);
+  return Number(result.numAffectedRows ?? 0n) > 0;
+}
+
 async function connect(
   snap: RequestMeta,
   localBody: LocalBodySnapshot,
@@ -563,15 +583,6 @@ async function connect(
       if (snap.signal?.aborted) {
         return json({ error: "temporarily_unavailable" }, 503);
       }
-      let liveCount: number;
-      try {
-        liveCount = await options.countByPrefix(pendingDbPrefix());
-      } catch {
-        return json({ error: "temporarily_unavailable" }, 503);
-      }
-      if (snap.signal?.aborted || liveCount >= MAX_DB_PENDING_CONNECTIONS) {
-        return json({ error: "temporarily_unavailable" }, 503);
-      }
       const expiresAt = Date.now() + CONNECT_MS;
       const connectionId = mintPendingConnectionId(expiresAt);
       const pendingKey = pendingDbOptionKey(expiresAt, connectionId);
@@ -582,7 +593,7 @@ async function connect(
       };
       let stored: boolean;
       try {
-        stored = await options.setIfAbsent(pendingKey, record);
+        stored = await insertPendingConnectionCapped(db, pendingKey, record, pendingDbPrefix(), MAX_DB_PENDING_CONNECTIONS);
       } catch {
         return json({ error: "temporarily_unavailable" }, 503);
       }
@@ -717,6 +728,10 @@ async function connectToken(
       if (record.expiresAt > beforeConsume + CONNECT_MS) {
         return json({ error: "invalid_request" }, 400);
       }
+      // Require generous remaining TTL BEFORE consuming the row so no post-delete re-sign is needed.
+      if (remainingTokenSeconds(signed.exp) < 60) {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
       // Atomic single-use deletion: strictly one caller across concurrent isolates can consume
       // this revision; once deleted by redemption or expiry sweep, compareAndDelete always fails.
       let consumed: boolean;
@@ -728,6 +743,9 @@ async function connectToken(
       if (!consumed) {
         return json({ error: "invalid_request" }, 400);
       }
+      if (snap.signal?.aborted) {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
       // Re-check expiry after consuming so a request paused past expiry (with no intervening sweep)
       // never returns credentials; the expired row is already deleted.
       const postNow = Date.now();
@@ -737,41 +755,20 @@ async function connectToken(
       if (record.expiresAt > postNow + CONNECT_MS) {
         return json({ error: "invalid_request" }, 400);
       }
-      // Ensure we hold a valid positive-lifetime token BEFORE ticking tour progress (pruning stays on `connect`).
       if (remainingTokenSeconds(signed.exp) <= 0) {
-        try {
-          const refreshed = await signFreshAccessToken(client.connectAudience, `${client.service}:admin`);
-          if (!refreshed) return json({ error: "temporarily_unavailable" }, 503);
-          signed = refreshed;
-        } catch {
-          return json({ error: "temporarily_unavailable" }, 503);
-        }
+        return json({ error: "temporarily_unavailable" }, 503);
       }
-      // Best-effort tour progress tick; track whether this call inserted the marker so we can roll back
-      // if a stalled DB write forces an unrecoverable post-tick refresh failure.
-      let tourMarked = false;
+      // Best-effort strictly additive tour progress tick (never deleted on rollback).
       try {
-        tourMarked = await recordConnected(client.service);
+        await recordConnected(client.service);
       } catch {
         // Ignore non-security tour tick failure after single-use consumption has committed.
       }
-      let expiresIn = remainingTokenSeconds(signed.exp);
-      if (expiresIn <= 0) {
-        try {
-          const refreshed = await signFreshAccessToken(client.connectAudience, `${client.service}:admin`);
-          if (!refreshed) {
-            if (tourMarked) await options.delete(standInConnectedOption(client.service)).catch(() => {});
-            return json({ error: "temporarily_unavailable" }, 503);
-          }
-          signed = refreshed;
-          expiresIn = remainingTokenSeconds(signed.exp);
-        } catch {
-          if (tourMarked) await options.delete(standInConnectedOption(client.service)).catch(() => {});
-          return json({ error: "temporarily_unavailable" }, 503);
-        }
+      if (snap.signal?.aborted) {
+        return json({ error: "temporarily_unavailable" }, 503);
       }
+      const expiresIn = remainingTokenSeconds(signed.exp);
       if (expiresIn <= 0) {
-        if (tourMarked) await options.delete(standInConnectedOption(client.service)).catch(() => {});
         return json({ error: "temporarily_unavailable" }, 503);
       }
       return json({
@@ -1271,11 +1268,11 @@ const STAND_IN = STAND_IN_STORAGE.pluginId;
 /** The store option that says when a plugin's pretend Connect finished, so the tour can tick it off. */
 export const standInConnectedOption = (service: string) => `plugin:${STAND_IN}:connected:${service}`;
 
-async function recordConnected(service: string): Promise<boolean> {
+async function recordConnected(service: string): Promise<void> {
   const db = getRequestContext()?.db as Db | undefined;
-  if (!db) return false;
+  if (!db) return;
   const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
-  return await options.setIfAbsent(standInConnectedOption(service), new Date().toISOString());
+  await options.setIfAbsent(standInConnectedOption(service), new Date().toISOString());
 }
 const LABEL_WEIGHT_OZ = 8;
 export const BOXES = [
@@ -1925,25 +1922,35 @@ function cloneHeadersFrom(inputHeaders: HeadersInit | undefined, req: Request | 
  * native brand checks for `URL` and `Request` (including subclasses), stringifies non-native inputs once so
  * spoofed objects never forward raw to `realFetch`, and prevents shadowed-accessor bypasses and getter TOCTOU.
  */
-function resolveBaseOrigin(requestOrigin: string): string {
+function resolveBaseOrigin(requestOrigin: string): string | null {
   try {
     return new URL(playgroundSiteOrigin(requestOrigin)).origin;
   } catch {
-    return "https://playground.dinkuskit.com";
+    return null;
   }
 }
 
-function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined, baseOrigin: string): CapturedRequest {
+/** Strips WHATWG-ignored embedded ASCII tabs/CR/LF and leading/trailing C0 controls/spaces. */
+function normalizeUrlPrefix(raw: string): string {
+  return raw.replace(/[\t\r\n]/gu, "").replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/gu, "");
+}
+
+const SCHEME_RELATIVE_PREFIX = /^[/\\]{2}/u;
+const SINGLE_SLASH_HTTP_SCHEME = /^https?:(?:[^/\\]|[/\\](?![/\\]))/iu;
+
+function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined, baseOrigin: string | null): CapturedRequest {
   const rawHeaders = init?.headers;
   const rawInit = captureRawInit(init, rawHeaders !== undefined);
   const hasEffectiveInit = hasEffectiveInitFields(rawInit);
   let req: Request | null = null;
+  let isNativeUrl = false;
   let rawHref: string;
   if (typeof input === "string") {
     rawHref = input;
   } else {
     const urlHref = tryReadNativeUrlHref(input);
     if (urlHref !== null) {
+      isNativeUrl = true;
       rawHref = urlHref;
     } else if (isNativeRequest(input)) {
       req = input;
@@ -1959,20 +1966,30 @@ function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined,
   const authInfo = classifyAuthorization(authorization);
   let url: URL;
   try {
-    url = new URL(rawHref);
-  } catch {
-    // Resolve scheme-relative URLs (`//host/...`, `/\host/...`, `\\host/...`) against the site origin
-    // so relative-URL-resolving transports can never bypass Payments/DinkusKit/Ship host guards.
-    const trimmedLeading = rawHref.replace(/^[\u0000-\u0020]+/u, "");
-    if (/^[/\\]{2}/u.test(trimmedLeading)) {
-      try {
+    if (isRequest || isNativeUrl) {
+      url = new URL(rawHref);
+    } else if (isStringInput) {
+      const normalized = normalizeUrlPrefix(rawHref);
+      if (baseOrigin !== null) {
         url = new URL(rawHref, baseOrigin);
-      } catch {
+      } else if (SCHEME_RELATIVE_PREFIX.test(normalized) || SINGLE_SLASH_HTTP_SCHEME.test(normalized)) {
         return { kind: "unparsed", rawHref, headers, authInfo, rawInit, hasEffectiveInit, isRequest, isStringInput };
+      } else {
+        url = new URL(rawHref);
       }
     } else {
-      return { kind: "unparsed", rawHref, headers, authInfo, rawInit, hasEffectiveInit, isRequest, isStringInput };
+      const normalized = normalizeUrlPrefix(rawHref);
+      if (SCHEME_RELATIVE_PREFIX.test(normalized) || SINGLE_SLASH_HTTP_SCHEME.test(normalized)) {
+        if (baseOrigin === null) {
+          return { kind: "unparsed", rawHref, headers, authInfo, rawInit, hasEffectiveInit, isRequest, isStringInput };
+        }
+        url = new URL(rawHref, baseOrigin);
+      } else {
+        url = new URL(rawHref);
+      }
     }
+  } catch {
+    return { kind: "unparsed", rawHref, headers, authInfo, rawInit, hasEffectiveInit, isRequest, isStringInput };
   }
   const hostname = canonicalHostname(url);
   const origin = canonicalOrigin(url);
@@ -2170,18 +2187,9 @@ export function playgroundDinkusKitFetch(
       if (captured.authInfo.hasStandInJwt || captured.authInfo.hasStandInKey) {
         return json({ error: "invalid_token" }, 401);
       }
-      // Fail closed on non-string, non-native inputs whose stringification is not a valid URL
-      // (such as a separately branded foreign Request stringifying to "[object Request]").
-      if (!captured.isStringInput && !captured.isRequest) {
-        throw new TypeError("Failed to parse URL from non-native fetch input");
-      }
-      if (captured.isRequest) {
-        return forwardCleanRequest(realFetch, input as Request, captured.rawInit, captured.headers, captured.hasEffectiveInit);
-      }
-      if (!captured.hasEffectiveInit) {
-        return realFetch(captured.rawHref);
-      }
-      return realFetch(captured.rawHref, passThroughInitFrom(captured.rawInit, captured.headers, false));
+      // Fail closed on every unparseable fetch input (including foreign "[object Request]" or
+      // relative/single-slash URLs without a valid baseOrigin) rather than forwarding raw strings.
+      throw new TypeError("Failed to parse URL from fetch input");
     }
     const { snap } = captured;
     const { url, hostname, origin, method, authInfo } = snap;

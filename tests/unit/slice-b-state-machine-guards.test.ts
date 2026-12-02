@@ -1073,7 +1073,8 @@ describe("slice B state-machine guards", () => {
     })).status).toBe(200);
     expect(syncNetwork.mock.calls.length).toBe(callsBeforeFrag);
 
-    // Scheme-relative Payments URLs (`//...` and `/\...`) are resolved before routing and never bypass Payments guards.
+    // Scheme-relative Payments URLs (`//...`, `/\...`, and tab/newline-split `/\t/...`, `/\r\n\...`)
+    // are resolved via WHATWG URL parsing before routing and never bypass Payments guards.
     expect((await syncStandIn("//payments.dinkuskit.com/v1/checkout/session", {
       method: "POST",
       headers: { authorization: "Bearer real.pass" },
@@ -1084,7 +1085,61 @@ describe("slice B state-machine guards", () => {
       headers: { authorization: "Bearer real.pass" },
       body: "{}",
     })).status).toBe(503);
+    expect((await syncStandIn("/\t/payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass" },
+      body: "{}",
+    })).status).toBe(503);
+    expect((await syncStandIn("/\r\n\\payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass" },
+      body: "{}",
+    })).status).toBe(503);
     expect(syncNetwork.mock.calls.length).toBe(callsBeforeFrag);
+
+    // Single-slash same-scheme URLs (`https:/api/orders`) resolve against storefront baseOrigin instead of
+    // turning the first path segment into a foreign hostname, and fail closed when baseOrigin is unavailable.
+    expect((await syncStandIn("https:/api/orders", {
+      headers: { authorization: "Bearer storefront.session" },
+    })).status).toBe(599);
+    expect(syncNetwork.mock.calls.at(-1)![0]).toBe("https://playground.dinkuskit.com/api/orders");
+    const noOriginNetwork = vi.fn(async () => new Response("network", { status: 599 }));
+    const noOriginStandIn = playgroundDinkusKitFetch(noOriginNetwork as unknown as typeof fetch, {
+      env: () => ENABLED_CHECKOUT_ENV,
+      origin: () => "",
+    });
+    await expect(noOriginStandIn("https:/api/orders", {
+      headers: { authorization: "Bearer storefront.session" },
+    })).rejects.toThrow(TypeError);
+    expect(noOriginNetwork).not.toHaveBeenCalled();
+
+    // Ephemeral CSPRNG signing key: a JWT signed with the legacy hardcoded source-literal P-256 seed is rejected (401).
+    const legacySeed = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("dinkuskit-playground-stand-in:signing-key")));
+    const pkcs8Prefix = [0x30, 0x41, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08,
+      0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x27, 0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20];
+    const legacyKey = await crypto.subtle.importKey("pkcs8", new Uint8Array([...pkcs8Prefix, ...legacySeed]), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+    const legacyHead = encodePart({ alg: "ES256", typ: "JWT", kid: STAND_IN_KID });
+    const legacyBody = encodePart({
+      iss: "https://dinkuskit.com/account",
+      aud: "dinkus-payments",
+      sub: "playground-owner",
+      site_id: PLAYGROUND_SITE_ID,
+      scope: "payments:checkout",
+      playground_checkout: true,
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 300,
+    });
+    const legacySig = await crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      legacyKey,
+      new TextEncoder().encode(`${legacyHead}.${legacyBody}`),
+    );
+    const legacyForgedCheckoutJwt = `${legacyHead}.${legacyBody}.${encodeBytes(new Uint8Array(legacySig))}`;
+    expect((await syncStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: `Bearer ${legacyForgedCheckoutJwt}` },
+      body: JSON.stringify({ attemptId: "att_forged_seed" }),
+    })).status).toBe(401);
 
     // No-DB local pendingConnections enforces an O(1)-pruned 1024-entry cap AND reclaims expired entries
     // stranded behind a live entry after a backward wall-clock step.
@@ -1233,7 +1288,7 @@ describe("slice B state-machine guards", () => {
       if (init) capturedInits.push(init);
       return Response.json({
         outcome: "open",
-        attemptId: JSON.parse(String(init?.body ?? "{}")).attemptId,
+        attemptId: (JSON.parse(String(init?.body ?? "{}")) as { attemptId?: string }).attemptId,
         session: { sessionId: "cs_test_1", expiresAt },
       });
     });
@@ -1536,9 +1591,14 @@ describe("slice B state-machine guards", () => {
     expect(disturbedRes.status).toBe(503);
 
     // 3l) If a local checkout stand-in JWT expires while a slow body stream is being read,
-    //     guardedPayments rejects with 401 before exchanging or dispatching a real Payments pass.
+    //     guardedPayments rejects with 401 BEFORE calling getStorePass (0 real-pass fetches) or Payments.
+    const slowPassEnv = { ...ENABLED_CHECKOUT_ENV, PAYMENTS_STORE_KEY: `dk_store_${"s".repeat(43)}` };
+    const slowStreamStandIn = playgroundDinkusKitFetch(enabledNetwork as unknown as typeof fetch, {
+      env: () => slowPassEnv,
+      origin: () => "https://playground.dinkuskit.com",
+    });
     const commerceKey = await standInStoreKey("dinkus-commerce-emdash");
-    const checkoutPassRes = await enabledStandIn("https://dinkuskit.com/api/store-passes", {
+    const checkoutPassRes = await slowStreamStandIn("https://dinkuskit.com/api/store-passes", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${commerceKey}` },
       body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "payments:checkout", audience: "dinkus-payments" }),
@@ -1549,6 +1609,7 @@ describe("slice B state-machine guards", () => {
     let slowClockNow = slowBaseNow;
     let slowPullCalls = 0;
     const slowClockSpy = vi.spyOn(Date, "now").mockImplementation(() => slowClockNow);
+    const getStorePassFetchSpy = vi.spyOn(globalThis, "fetch");
     // highWaterMark: 0 prevents stream prefetch so pull() runs ONLY after initial JWT verification passes.
     const expiringStream = new ReadableStream<Uint8Array>(
       {
@@ -1565,7 +1626,7 @@ describe("slice B state-machine guards", () => {
     expect(slowPullCalls).toBe(0);
     const networkCallsBeforeSlowExp = enabledNetwork.mock.calls.length;
     const slowExpiredRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
-      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+      slowStreamStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
         method: "POST",
         headers: { authorization: `Bearer ${checkoutPass.access_token}` },
         body: expiringStream,
@@ -1574,6 +1635,8 @@ describe("slice B state-machine guards", () => {
     slowClockSpy.mockRestore();
     expect(slowPullCalls).toBe(1);
     expect(slowExpiredRes.status).toBe(401);
+    expect(getStorePassFetchSpy).not.toHaveBeenCalled();
+    getStorePassFetchSpy.mockRestore();
     expect(enabledNetwork.mock.calls.length).toBe(networkCallsBeforeSlowExp);
 
     // 4) Already-aborted Request signal refuses before pulling a stalled body AND cancels the producer (including valid stand-in auth).

@@ -84,7 +84,11 @@ describe("the pretend DinkusKit sets up the visitor's Commerce (template-one-bui
     const ask = post({ site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" }, key);
     const expiresAt = Math.floor(Date.now() / 1000) + 1800;
     const network = vi.fn(async (_url: string, init: RequestInit) =>
-      Response.json({ outcome: "open", attemptId: JSON.parse(init.body as string).attemptId, session: { sessionId: "cs_test_1", expiresAt } }));
+      Response.json({
+        outcome: "open",
+        attemptId: (JSON.parse(init.body as string) as { attemptId?: string }).attemptId,
+        session: { sessionId: "cs_test_1", expiresAt },
+      }));
     const { fetch } = standIn(env, network as never);
     const answer = await (await fetch("https://dinkuskit.com/api/store-passes", ask)).json() as { access_token: string; expires_in: number };
     // Never hands the raw real playground Payments JWT back to storePass callers.
@@ -127,7 +131,11 @@ describe("the pretend DinkusKit sets up the visitor's Commerce (template-one-bui
   it("puts Commerce's real-pass Payments calls through the playground's checkout guard", async () => {
     const expiresAt = Math.floor(Date.now() / 1000) + 1800;
     const network = vi.fn(async (_url: string, init: RequestInit) =>
-      Response.json({ outcome: "open", attemptId: JSON.parse(init.body as string).attemptId, session: { sessionId: "cs_test_1", expiresAt } }));
+      Response.json({
+        outcome: "open",
+        attemptId: (JSON.parse(init.body as string) as { attemptId?: string }).attemptId,
+        session: { sessionId: "cs_test_1", expiresAt },
+      }));
     const { fetch } = standIn(env, network as never);
     const binding = await fetch("https://payments.dinkuskit.com/v1/checkout-binding?bindingRef=playground", { method: "GET", headers: { authorization: `Bearer ${realPass()}` } });
     expect(await binding.json()).toEqual({ bindingRef: "playground", providerId: "stripe", stripeAccountId: "acct_TEST1", mode: "test", ready: true });
@@ -177,7 +185,7 @@ describe("the playground's checkout guard", () => {
 
   it("binds payment attempts to the playground session before lookup, and refuses expired ones", async () => {
     const upstream = vi.fn(async (_url: string, init: RequestInit) => Response.json({
-      outcome: "open", attemptId: JSON.parse(init.body as string).attemptId,
+      outcome: "open", attemptId: (JSON.parse(init.body as string) as { attemptId?: string }).attemptId,
       session: { sessionId: "cs_isolated", expiresAt: Math.floor(Date.now() / 1000) + 1800 },
     }));
     const scoped = playgroundPaymentsFetch(env, { fetchImpl: upstream as never });
