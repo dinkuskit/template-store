@@ -372,6 +372,70 @@ describe("slice B state-machine guards", () => {
       headers: { authorization: `Bearer ${settingsPass.access_token}` },
     });
     expect(nonGetSettings.status).toBe(405);
+
+    // Unified local-credential fencing across all origins & combined Authorization headers:
+    // (a) Store Pass POST must never forward a stand-in JWT or header-only STAND_IN_KID to realFetch.
+    expect((await standIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${shipPass.access_token}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "ship:admin", audience: "dinkus-ship" }),
+    })).status).toBe(401);
+    expect((await standIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${localHead}` },
+      body: "{}",
+    })).status).toBe(401);
+    // (b) Local stand-in store key must never leak through Ship or Payments.
+    expect((await standIn("https://ship.dinkuskit.com/v1/admin/orders", {
+      headers: { authorization: `Bearer ${shipKey}` },
+    })).status).toBe(401);
+    expect((await standIn("https://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: `Bearer ${shipKey}` },
+      body: JSON.stringify({ attemptId: "att_local_key" }),
+    })).status).toBe(401);
+    // (c) Combined Authorization header with foreign first bearer + local second bearer fails closed locally.
+    const combinedJwtHeaders = new Headers();
+    combinedJwtHeaders.append("authorization", "Bearer foreign.real.token");
+    combinedJwtHeaders.append("authorization", `Bearer ${shipPass.access_token}`);
+    expect((await standIn("https://ship.dinkuskit.com/v1/admin/orders", { headers: combinedJwtHeaders })).status).toBe(401);
+    expect((await standIn("https://dinkuskit.com/api/commerce-settings", { headers: combinedJwtHeaders })).status).toBe(401);
+    const combinedKeyHeaders = new Headers();
+    combinedKeyHeaders.append("authorization", "Bearer foreign.real.token");
+    combinedKeyHeaders.append("authorization", `Bearer ${shipKey}`);
+    expect((await standIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: combinedKeyHeaders,
+      body: "{}",
+    })).status).toBe(401);
+
+    // Aborted signal on Store Pass refuses consistently for explicit JSON string and Uint8Array bodies (never issues a pass).
+    const abortedPassCtrl = new AbortController();
+    abortedPassCtrl.abort();
+    expect((await standIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${shipKey}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "ship:admin", audience: "dinkus-ship" }),
+      signal: abortedPassCtrl.signal,
+    })).status).toBe(503);
+    expect((await standIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${shipKey}` },
+      body: new TextEncoder().encode(JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "ship:admin", audience: "dinkus-ship" })),
+      signal: abortedPassCtrl.signal,
+    })).status).toBe(503);
+
+    // Valid Ship label/price POST returning missing-DB 503 unlocks inherited Request stream in finally.
+    const shipLabelStream = stalledStream();
+    const shipLabelReq = new Request("https://ship.dinkuskit.com/v1/admin/orders/ord_1/labels", {
+      method: "POST",
+      headers: { authorization: `Bearer ${shipPass.access_token}` },
+      body: shipLabelStream.stream,
+      duplex: "half",
+    } as RequestInit);
+    expect((await standIn(shipLabelReq)).status).toBe(503);
+    expect(shipLabelReq.body?.locked).toBe(false);
+    expect(shipLabelStream.wasPulled()).toBe(false);
     expect(network).not.toHaveBeenCalled();
 
     // Local POST handlers accept a Request carrying its own JSON body (no init) and lock its stream synchronously across auth/key await.
@@ -486,6 +550,18 @@ describe("slice B state-machine guards", () => {
     expect(disabledRes.status).toBe(503);
     expect(disabledBody.wasPulled()).toBe(false);
     expect(disabled.network).not.toHaveBeenCalled();
+
+    // Disabled checkout refuses FormData without cloning or iterating FormData entries.
+    const disabledForm = new FormData();
+    disabledForm.set("k", "v");
+    const entriesSpy = vi.spyOn(disabledForm, "entries");
+    const disabledFormRes = await disabled.standIn("https://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass.token" },
+      body: disabledForm,
+    });
+    expect(disabledFormRes.status).toBe(503);
+    expect(entriesSpy).not.toHaveBeenCalled();
 
     // 2) Enabled checkout + Fetch header replacement: init.headers omitting Authorization drops Request's Authorization
     //    and refuses BEFORE pulling from a stalled body.
@@ -692,7 +768,7 @@ describe("slice B state-machine guards", () => {
     expect(declaredOverRes.status).toBe(503);
     expect(declaredOverStream.wasPulled()).toBe(false);
 
-    // 3g) Oversized string body is refused cleanly without reaching upstream.
+    // 3g) Oversized string and oversized empty-pair URLSearchParams bodies are refused without allocating serialized strings.
     const bigStringRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
       enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
         method: "POST",
@@ -700,6 +776,18 @@ describe("slice B state-machine guards", () => {
         body: "a".repeat(128 * 1024 + 1),
       }), bindings);
     expect(bigStringRes.status).toBe(503);
+
+    const manyEmptyParams = new URLSearchParams();
+    for (let index = 0; index < 70_000; index += 1) manyEmptyParams.append("", "");
+    const toStringSpy = vi.spyOn(manyEmptyParams, "toString");
+    const bigParamsRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass" },
+        body: manyEmptyParams,
+      }), bindings);
+    expect(bigParamsRes.status).toBe(503);
+    expect(toStringSpy).not.toHaveBeenCalled();
     expect(enabledNetwork.mock.calls.length).toBe(callsBeforeExplicitBody);
 
     // 3h) Caller-owned Uint8Array body is copied synchronously before auth yields; mutating it afterwards cannot alter attemptId.
