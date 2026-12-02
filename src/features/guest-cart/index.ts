@@ -64,6 +64,13 @@ export {
   SUPPORTED_GUEST_CHECKOUT_ROUTES,
   resolveGuestCheckoutAdmission,
 } from "./checkout-admission.js";
+export {
+  REVIEWED_CART_CHANGED_MESSAGE,
+  REVIEWED_CART_FIELD,
+  readReviewedToken,
+  reviewedCartFingerprint,
+  reviewedCartStale,
+} from "./reviewed-cart.js";
 export type {
   GuestCheckoutAdmission,
   RuntimeGuestCheckoutMetadata,
