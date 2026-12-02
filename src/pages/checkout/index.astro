@@ -65,19 +65,22 @@ if (Astro.request.method === "POST") {
   } else if (!admitted || !page.view.checkoutEnabled) {
     values = read.values;
     error = { field: null, message: page.view.checkoutReason };
+  } else if (page.openPayment) {
+    // Resuming an already-open payment redirects directly to its verified payment URL without calling
+    // startServerCheckout with empty add-ons (which could open a full-price replacement if another tab
+    // stopped the payment before dispatch) and without letting Coupons unavailability block the resume.
+    return Astro.redirect(page.openPayment, 303);
   } else {
     // A code posted while Coupons is unavailable stops here with the code kept unchecked (issue #286);
     // without posted codes, checkout goes ahead at full price as before.
-    const blocked = blockCouponPay(typed, coupons.on, page.openPayment);
+    const blocked = blockCouponPay(typed, coupons.on, null);
     if (blocked) {
       coupons = blocked;
       values = read.values;
       error = { field: null, message: blocked.message ?? "Check your discount codes, then continue." };
     } else {
       // Each code is checked again and holds a use for this cart; a code refused now stops here, so the shopper sees why.
-      // Resuming an already-open payment skips that recheck: Commerce already priced the payment, and Coupons
-      // being unavailable must not block returning to it (template-store#286).
-      const checked = typed && !page.openPayment ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true) : null;
+      const checked = typed ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true) : null;
       if (checked) coupons = checked.box;
       const started = checked && !checked.ok
         ? null

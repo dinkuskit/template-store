@@ -39,11 +39,12 @@ async function paySequence(
   email = "shopper@example.test",
 ) {
   const starts: unknown[] = [];
-  const blocked = blockCouponPay(typed, boxOn, openPayment);
-  if (blocked) return { status: 422, blocked, starts, checked: null };
-  const checked = !openPayment ? await checkCoupons(ctx, page, typed.codes, email, true) : null;
-  const started = checked && !checked.ok ? null : (starts.push(checked?.answer ? [checked.answer] : []), true);
-  return { status: started ? 303 : 422, blocked: null, starts, checked };
+  if (openPayment) return { status: 303, redirect: openPayment, blocked: null, starts, checked: null };
+  const blocked = blockCouponPay(typed, boxOn, null);
+  if (blocked) return { status: 422, redirect: null, blocked, starts, checked: null };
+  const checked = await checkCoupons(ctx, page, typed.codes, email, true);
+  const started = !checked.ok ? null : (starts.push(checked.answer ? [checked.answer] : []), true);
+  return { status: started ? 303 : 422, redirect: started ? "https://checkout.stripe.com/c/pay/new" : null, blocked: null, starts, checked };
 }
 
 describe("Pay with discount codes while Coupons is unavailable (#286)", () => {
@@ -106,16 +107,17 @@ describe("Pay with discount codes while Coupons is unavailable (#286)", () => {
     expect(outcome.status).toBe(303);
   });
 
-  it("resuming an already-open payment skips coupon revalidation and reaches checkout, even with FIELD25 on a stale form while Coupons is unavailable", async () => {
+  it("resuming an already-open payment redirects directly to it without rechecking Coupons or calling startServerCheckout", async () => {
     askResult = null;
     const typed = readCouponForm(form([["coupon", "FIELD25"], ["email", "shopper@example.test"]]));
-    const outcome = await paySequence(typed, false, "https://checkout.example/pay/c1");
+    const outcome = await paySequence(typed, false, "https://checkout.stripe.com/c/pay/c1");
     expect(outcome.blocked).toBeNull();
     // No coupon refusal: Coupons is never asked, so its unavailability cannot block the resume.
     expect(outcome.checked).toBeNull();
     expect(askCalls).toEqual([]);
-    // The ordinary checkout/resume path runs exactly once, with no fresh coupon answer.
-    expect(outcome.starts).toEqual([[]]);
+    // startServerCheckout is NEVER called on resume, so a stopped payment in another tab cannot open a full-price replacement.
+    expect(outcome.starts).toEqual([]);
+    expect(outcome.redirect).toBe("https://checkout.stripe.com/c/pay/c1");
     expect(outcome.status).toBe(303);
   });
 
@@ -143,13 +145,20 @@ describe("Pay with discount codes while Coupons is unavailable (#286)", () => {
     expect(pageAstro).toContain("if (!typed?.applying) Astro.response.status = 422;");
   });
 
-  it("the checkout page skips the Pay recheck when an open payment is being resumed", () => {
+  it("the checkout page redirects directly to page.openPayment before starting a new checkout and never calls startServerCheckout on resume", () => {
     const pageAstro = readFileSync("src/pages/checkout/index.astro", "utf8");
-    // The holding recheck on the Pay path is gated on there being no open payment to resume.
-    expect(pageAstro).toContain("const checked = typed && !page.openPayment ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true) : null;");
+    const openRedirectIdx = pageAstro.indexOf("else if (page.openPayment)");
+    const blockIdx = pageAstro.indexOf("blockCouponPay(");
+    const checkIdx = pageAstro.indexOf("const checked = typed ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true) : null;");
+    const startIdx = pageAstro.indexOf("startServerCheckout(");
+    expect(openRedirectIdx).toBeGreaterThan(-1);
+    expect(pageAstro).toContain("return Astro.redirect(page.openPayment, 303);");
+    expect(openRedirectIdx).toBeLessThan(blockIdx);
+    expect(blockIdx).toBeLessThan(checkIdx);
+    expect(checkIdx).toBeLessThan(startIdx);
+    // startServerCheckout is never reachable with a skipped coupon recheck for an open payment.
+    expect(pageAstro).not.toContain("typed && !page.openPayment ? await checkCoupons");
     // The redraw after a stopped Pay likewise never rechecks codes for an open payment.
     expect(pageAstro).toContain("typed.codes.length && !page.openPayment && !coupons.results.length");
-    // A skipped recheck falls through to the ordinary checkout/resume start with no coupon answer.
-    expect(pageAstro.indexOf("startServerCheckout(")).toBeGreaterThan(pageAstro.indexOf("const checked = typed && !page.openPayment"));
   });
 });
