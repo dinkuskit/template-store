@@ -12,7 +12,7 @@ import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../../features/playground/flat-ra
 import { storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { loadServerCartPage, openPaymentUrl } from "../../features/guest-cart/server-view.js";
 import { readBoundedForm, readContactForm, sameStoreRequest, startServerCheckout, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
-import { COUPONS_OFF, checkCoupons, couponBoxOn, type CouponBox } from "../../features/coupons/checkout.js";
+import { COUPONS_OFF, blockCouponPay, checkCoupons, couponBoxOn, type CouponBox } from "../../features/coupons/checkout.js";
 import { readCouponForm } from "../../features/coupons/index.js";
 import "../../features/store-shell/global.css";
 
@@ -47,7 +47,9 @@ let couponDraft = "";
 if (Astro.request.method === "POST") {
   // Contact, delivery and billing fit well under 16 KB; a longer body is never parsed.
   const form = sameStoreRequest(cartContext) ? await readBoundedForm(Astro.request, 16 * 1024) : null;
-  const typed = form && coupons.on ? readCouponForm(form) : null;
+  // Always parse the posted coupon fields, even while Coupons is unavailable: a code the shopper already
+  // applied must never drop into a full-price checkout (template-store#286).
+  const typed = form ? readCouponForm(form) : null;
   const read = form ? readContactForm(form, page.view.needsDelivery) : null;
   if (form && typed?.applying) {
     // Remove carries a draft forward without sending it to Coupons. Apply checks the typed code.
@@ -63,28 +65,42 @@ if (Astro.request.method === "POST") {
   } else if (!admitted || !page.view.checkoutEnabled) {
     values = read.values;
     error = { field: null, message: page.view.checkoutReason };
+  } else if (page.openPayment) {
+    // Resuming an already-open payment redirects directly to its verified payment URL without calling
+    // startServerCheckout with empty add-ons (which could open a full-price replacement if another tab
+    // stopped the payment before dispatch) and without letting Coupons unavailability block the resume.
+    return Astro.redirect(page.openPayment, 303);
   } else {
-    // Each code is checked again and holds a use for this cart; a code refused now stops here, so the shopper sees why.
-    const checked = typed ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true) : null;
-    if (checked) coupons = checked.box;
-    const started = checked && !checked.ok
-      ? null
-      : await startServerCheckout(cartContext, read.contact, read.news, checked?.answer ? [checked.answer] : []);
-    if (!started) {
+    // A code posted while Coupons is unavailable stops here with the code kept unchecked (issue #286);
+    // without posted codes, checkout goes ahead at full price as before.
+    const blocked = blockCouponPay(typed, coupons.on, null);
+    if (blocked) {
+      coupons = blocked;
       values = read.values;
-      error = { field: null, message: coupons.message ?? "Check your discount codes, then continue." };
+      error = { field: null, message: blocked.message ?? "Check your discount codes, then continue." };
     } else {
-      if (started.ok && started.checkout.state === "paid") return Astro.redirect("/checkout/success", 303);
-      const payment = started.ok ? openPaymentUrl(started) : null;
-      if (payment) return Astro.redirect(payment, 303);
-      values = read.values;
-      error = { field: null, message: started.ok ? "Checkout could not start. Try again." : started.error.message };
-      page = await loadServerCartPage(cartContext, admitted);
+      // Each code is checked again and holds a use for this cart; a code refused now stops here, so the shopper sees why.
+      const checked = typed ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true) : null;
+      if (checked) coupons = checked.box;
+      const started = checked && !checked.ok
+        ? null
+        : await startServerCheckout(cartContext, read.contact, read.news, checked?.answer ? [checked.answer] : []);
+      if (!started) {
+        values = read.values;
+        error = { field: null, message: coupons.message ?? "Check your discount codes, then continue." };
+      } else {
+        if (started.ok && started.checkout.state === "paid") return Astro.redirect("/checkout/success", 303);
+        const payment = started.ok ? openPaymentUrl(started) : null;
+        if (payment) return Astro.redirect(payment, 303);
+        values = read.values;
+        error = { field: null, message: started.ok ? "Checkout could not start. Try again." : started.error.message };
+        page = await loadServerCartPage(cartContext, admitted);
+      }
     }
   }
   // Pay stopped before Coupons was asked (a contact field, or checkout closed): keep the codes and redraw what they
-  // take off, holding nothing, so the next Pay still carries them.
-  if (typed && !typed.applying && typed.codes.length && !coupons.results.length && !coupons.message) {
+  // take off, holding nothing, so the next Pay still carries them. An open payment resumes without a recheck.
+  if (typed && !typed.applying && typed.codes.length && !page.openPayment && !coupons.results.length && !coupons.message) {
     const email = read?.values.email ?? "";
     coupons = (await checkCoupons(cartContext, page, typed.codes, /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) ? email : undefined, false)).box;
   }
