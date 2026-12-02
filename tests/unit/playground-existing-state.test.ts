@@ -188,15 +188,45 @@ describe("playground visitor database state", () => {
       })),
     ]);
     expect([r1.status, r2.status].sort()).toEqual([200, 400]);
-    // Second concurrent Connect's ID also validates under the shared winning MAC secret, and an expired DB marker is pruned.
+    // Second concurrent Connect's ID validates across a separate standIn wrapper sharing `db`,
+    // and expired DB markers past the 60s grace window are pruned while within-grace markers are retained.
+    const secondWrapper = playgroundDinkusKitFetch(network as unknown as typeof fetch, { env: () => ({}), origin: () => "https://playground.dinkuskit.com" });
     const optionsRepo = new OptionsRepository(db as never);
-    await optionsRepo.set("plugin:dinkuskit-playground:connect-redeemed:stale_marker", String(Date.now() - 1000));
-    const secondExchanged = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+    const staleAt = Date.now() - 70_000;
+    const graceAt = Date.now() - 1_000;
+    const staleKey = `plugin:dinkuskit-playground:connect-redeemed:${String(staleAt).padStart(16, "0")}:stale_marker`;
+    const graceKey = `plugin:dinkuskit-playground:connect-redeemed:${String(graceAt).padStart(16, "0")}:grace_marker`;
+    await optionsRepo.set(staleKey, String(staleAt));
+    await optionsRepo.set(graceKey, String(graceAt));
+    const secondExchanged = await runWithContext({ editMode: false, db } as never, () => secondWrapper("https://dinkuskit.com/api/store-connections/token", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started2.connection_id, code_verifier: verifier2 }),
     }));
     expect(secondExchanged.status).toBe(200);
-    expect(await optionsRepo.get("plugin:dinkuskit-playground:connect-redeemed:stale_marker")).toBeNull();
+    // Replay on the first wrapper fails with 400 via atomic DB claim.
+    const crossReplay = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started2.connection_id, code_verifier: verifier2 }),
+    }));
+    expect(crossReplay.status).toBe(400);
+    expect(await optionsRepo.get(staleKey)).toBeNull();
+    expect(await optionsRepo.get(graceKey)).toBe(String(graceAt));
+
+    // A DB outage during Connect or token redemption returns retryable 503 instead of rejecting fetch.
+    const brokenDb = {
+      selectFrom: () => { throw new Error("d1 down"); },
+      insertInto: () => { throw new Error("d1 down"); },
+    };
+    const dbDownConnect = await runWithContext({ editMode: false, db: brokenDb } as never, () => standIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: challenge }),
+    }));
+    expect(dbDownConnect.status).toBe(503);
+    const dbDownToken = await runWithContext({ editMode: false, db: brokenDb } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started2.connection_id, code_verifier: verifier2 }),
+    }));
+    expect(dbDownToken.status).toBe(503);
 
     // The visitor's own paid order and practice label.
     await new PluginStorageRepository<Record<string, unknown>>(db as never, COMMERCE_PLUGIN_ID, ORDERS_COLLECTION, [])

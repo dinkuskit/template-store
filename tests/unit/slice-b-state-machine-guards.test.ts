@@ -512,20 +512,26 @@ describe("slice B state-machine guards", () => {
       expect(otherRes.status).toBe(200);
     }
     const secondIsolate = standInHarness(ENABLED_CHECKOUT_ENV).standIn;
-    // Tampering even the last base64url char (including padding-bit flips) fails deterministically with 400.
-    const tamperedConnId = `${crossStarted.connection_id.slice(0, -1)}${crossStarted.connection_id.endsWith("A") ? "B" : "A"}`;
-    expect((await secondIsolate("https://dinkuskit.com/api/store-connections/token", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: tamperedConnId, code_verifier: crossPkce.verifier }),
-    })).status).toBe(400);
+    // Without a shared DB, a separate wrapper instance has its own MAC key and cannot double-redeem another wrapper's ID.
     expect((await secondIsolate("https://dinkuskit.com/api/store-connections/token", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: crossStarted.connection_id, code_verifier: crossPkce.verifier }),
+    })).status).toBe(400);
+    // Tampering even the last base64url char (including padding-bit flips) fails deterministically with 400.
+    const tamperedConnId = `${crossStarted.connection_id.slice(0, -1)}${crossStarted.connection_id.endsWith("A") ? "B" : "A"}`;
+    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: tamperedConnId, code_verifier: crossPkce.verifier }),
+    })).status).toBe(400);
+    // The issuing wrapper still redeems its own connection_id after >128 other Connects (no eviction), then rejects replay.
+    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: crossStarted.connection_id, code_verifier: crossPkce.verifier }),
     })).status).toBe(200);
-    // Replaying the redeemed connection_id fails with 400.
-    expect((await secondIsolate("https://dinkuskit.com/api/store-connections/token", {
+    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: crossStarted.connection_id, code_verifier: crossPkce.verifier }),
@@ -897,6 +903,25 @@ describe("slice B state-machine guards", () => {
     } as RequestInit;
     expect((await syncStandIn(mutatedReq, mutatingInit)).status).toBe(401);
     expect(syncNetwork.mock.calls.length).toBe(callsBeforeGetterMut);
+
+    // Cross-realm URL objects pass through by href without throwing, and cross-realm Request objects preserve
+    // Request identity (forwarding the original Request object rather than downgrading POST to GET).
+    const foreignUrlProto = {};
+    Object.defineProperty(foreignUrlProto, Symbol.toStringTag, { value: "URL" });
+    Object.defineProperty(foreignUrlProto, "href", { get: () => "https://example.com/cross-realm-url" });
+    const crossRealmUrl = Object.create(foreignUrlProto) as URL;
+    expect((await syncStandIn(crossRealmUrl)).status).toBe(599);
+    expect(syncNetwork.mock.calls.at(-1)).toEqual(["https://example.com/cross-realm-url"]);
+
+    const foreignReqProto = {};
+    const foreignReqHeaders = new Headers({ authorization: "Bearer foreign.cross.realm" });
+    Object.defineProperty(foreignReqProto, Symbol.toStringTag, { value: "Request" });
+    Object.defineProperty(foreignReqProto, "url", { get: () => "https://example.com/cross-realm-post" });
+    Object.defineProperty(foreignReqProto, "method", { get: () => "POST" });
+    Object.defineProperty(foreignReqProto, "headers", { get: () => foreignReqHeaders });
+    const crossRealmReq = Object.create(foreignReqProto) as Request;
+    expect((await syncStandIn(crossRealmReq)).status).toBe(599);
+    expect(syncNetwork.mock.calls.at(-1)).toEqual([crossRealmReq]);
 
     // Shadowed Request.url and Request.headers accessors cannot bypass Payments or local-credential checks.
     const syncCallsBeforeHttp = syncNetwork.mock.calls.length;

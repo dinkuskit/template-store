@@ -442,36 +442,60 @@ const CLIENT_IDS: readonly ClientId[] = [
   "dinkus-commerce-emdash",
 ];
 
-/** Lazily initialized CSPRNG fallback when neither PAYMENTS_STORE_KEY nor a request DB is present (zero global-scope randomness). */
-let lazyFallbackConnectMacKey: Uint8Array | null = null;
-const redeemedConnections = new Map<string, number>();
+const REDEEMED_GRACE_MS = 60_000;
 
-function pruneRedeemedConnections(now: number): void {
+type LocalConnectState = {
+  fallbackMacKey: Uint8Array | null;
+  redeemedConnections: Map<string, number>;
+};
+
+function redeemedDbPrefix(): string {
+  return `plugin:${STAND_IN}:connect-redeemed:`;
+}
+
+function redeemedDbOptionKey(expiresAt: number, connectionId: string): string {
+  return `${redeemedDbPrefix()}${String(Math.max(0, Math.trunc(expiresAt))).padStart(16, "0")}:${base64url(sha256Sync(connectionId))}`;
+}
+
+function pruneRedeemedConnections(redeemedConnections: Map<string, number>, now: number): void {
+  const cutoff = now - REDEEMED_GRACE_MS;
   for (const [id, expiresAt] of redeemedConnections) {
-    if (expiresAt <= now) redeemedConnections.delete(id);
+    if (expiresAt <= cutoff) redeemedConnections.delete(id);
   }
 }
 
-async function pruneDbRedeemedConnections(
-  options: OptionsRepository,
-  prefix: string,
-  now: number,
-): Promise<void> {
-  const existing = await options.getByPrefix(prefix, { limit: 64 });
-  const expired: string[] = [];
-  for (const [name, value] of existing) {
-    const expiresAt = Number(value);
-    if (!Number.isFinite(expiresAt) || expiresAt <= now) expired.push(name);
+/**
+ * Deletes expired DB redemption markers past the 60s grace window in ascending expiry order
+ * (oldest first because option keys are prefixed with zero-padded `expiresAt`), so live rows
+ * never hide expired rows behind the page limit.
+ */
+async function pruneDbRedeemedConnections(options: OptionsRepository, now: number): Promise<void> {
+  const cutoff = now - REDEEMED_GRACE_MS;
+  const prefix = redeemedDbPrefix();
+  for (let page = 0; page < 16; page += 1) {
+    const existing = await options.getByPrefix(prefix, { limit: 64 });
+    if (existing.size === 0) break;
+    const expired: string[] = [];
+    for (const [name, value] of existing) {
+      const expiresAt = Number(value);
+      if (!Number.isFinite(expiresAt) || expiresAt <= cutoff) expired.push(name);
+    }
+    if (expired.length === 0) break;
+    await options.deleteMany(expired);
+    if (expired.length < existing.size) break;
   }
-  if (expired.length > 0) await options.deleteMany(expired);
 }
 
-async function resolveConnectMacKey(env: Record<string, unknown>, createIfMissing: boolean): Promise<Uint8Array | null> {
-  if (typeof env.PAYMENTS_STORE_KEY === "string" && env.PAYMENTS_STORE_KEY.length > 0) {
-    return sha256Sync(`dinkuskit-playground-stand-in:connect-mac:${env.PAYMENTS_STORE_KEY}`);
-  }
+async function resolveConnectMacKey(
+  env: Record<string, unknown>,
+  createIfMissing: boolean,
+  localState: LocalConnectState,
+): Promise<Uint8Array | null> {
   const db = getRequestContext()?.db as Db | undefined;
   if (db) {
+    if (typeof env.PAYMENTS_STORE_KEY === "string" && env.PAYMENTS_STORE_KEY.length > 0) {
+      return sha256Sync(`dinkuskit-playground-stand-in:connect-mac:${env.PAYMENTS_STORE_KEY}`);
+    }
     const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
     const optionKey = `plugin:${STAND_IN}:connect-mac-secret`;
     const readSecret = async (): Promise<Uint8Array | null> => {
@@ -488,10 +512,12 @@ async function resolveConnectMacKey(env: Record<string, unknown>, createIfMissin
     const inserted = await options.setIfAbsent(optionKey, base64url(generated));
     return inserted ? generated : await readSecret();
   }
-  if (createIfMissing && lazyFallbackConnectMacKey === null) {
-    lazyFallbackConnectMacKey = crypto.getRandomValues(new Uint8Array(32));
+  // Without a shared DB, bind both MAC key and single-use redemption strictly to this wrapper instance
+  // so two isolates can never accept and double-redeem the same connection_id.
+  if (createIfMissing && localState.fallbackMacKey === null) {
+    localState.fallbackMacKey = crypto.getRandomValues(new Uint8Array(32));
   }
-  return lazyFallbackConnectMacKey;
+  return localState.fallbackMacKey;
 }
 
 /**
@@ -547,7 +573,12 @@ function verifyConnectionId(
   return { ok: true, expiresAt };
 }
 
-async function connect(snap: RequestMeta, localBody: LocalBodySnapshot, env: Record<string, unknown>): Promise<Response> {
+async function connect(
+  snap: RequestMeta,
+  localBody: LocalBodySnapshot,
+  env: Record<string, unknown>,
+  localState: LocalConnectState,
+): Promise<Response> {
   try {
     if (snap.signal?.aborted) {
       releaseLocalReader(localBody, true);
@@ -571,9 +602,22 @@ async function connect(snap: RequestMeta, localBody: LocalBodySnapshot, env: Rec
     }
     const challengeBytes = bytesFromBase64Url(body.code_challenge);
     if (!challengeBytes || challengeBytes.byteLength !== 32) return json({ error: "invalid_request" }, 400);
-    const macKey = await resolveConnectMacKey(env, true);
+    let macKey: Uint8Array | null;
+    try {
+      macKey = await resolveConnectMacKey(env, true, localState);
+    } catch {
+      return json({ error: "temporarily_unavailable" }, 503);
+    }
     if (snap.signal?.aborted || !macKey) {
       return json({ error: "temporarily_unavailable" }, 503);
+    }
+    const db = getRequestContext()?.db as Db | undefined;
+    if (db) {
+      const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
+      await pruneDbRedeemedConnections(options, Date.now()).catch(() => {});
+      if (snap.signal?.aborted) {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
     }
     const expiresAt = Date.now() + CONNECT_MS;
     const connectionId = mintConnectionId(body.client_id, expiresAt, challengeBytes, macKey);
@@ -592,7 +636,12 @@ async function connect(snap: RequestMeta, localBody: LocalBodySnapshot, env: Rec
 }
 
 /** The business owner's Approve is pretend: the first check after Connect finds it approved. */
-async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot, env: Record<string, unknown>): Promise<Response> {
+async function connectToken(
+  snap: RequestMeta,
+  localBody: LocalBodySnapshot,
+  env: Record<string, unknown>,
+  localState: LocalConnectState,
+): Promise<Response> {
   try {
     if (snap.signal?.aborted) {
       releaseLocalReader(localBody, true);
@@ -615,7 +664,12 @@ async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot, env
     }
     const connectionId = body.connection_id;
     const clientId = body.client_id;
-    const macKey = await resolveConnectMacKey(env, false);
+    let macKey: Uint8Array | null;
+    try {
+      macKey = await resolveConnectMacKey(env, false, localState);
+    } catch {
+      return json({ error: "temporarily_unavailable" }, 503);
+    }
     if (snap.signal?.aborted) {
       return json({ error: "temporarily_unavailable" }, 503);
     }
@@ -632,19 +686,28 @@ async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot, env
     if (snap.signal?.aborted) {
       return json({ error: "temporarily_unavailable" }, 503);
     }
+    // Re-check expiry AFTER async signing and BEFORE claiming so an expired ID cannot be claimed
+    // after a grace-window sweep.
+    if (Date.now() >= verified.expiresAt) {
+      return json({ error: "expired_token" }, 400);
+    }
 
     const db = getRequestContext()?.db as Db | undefined;
     if (db) {
       const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
-      const redeemedPrefix = `plugin:${STAND_IN}:connect-redeemed:`;
-      const redeemedOptionKey = `${redeemedPrefix}${base64url(sha256Sync(connectionId))}`;
+      const redeemedOptionKey = redeemedDbOptionKey(verified.expiresAt, connectionId);
       // Atomic INSERT OR IGNORE: across concurrent isolates, strictly one exchange can claim the ID.
-      const claimed = await options.setIfAbsent(redeemedOptionKey, String(verified.expiresAt));
+      let claimed: boolean;
+      try {
+        claimed = await options.setIfAbsent(redeemedOptionKey, String(verified.expiresAt));
+      } catch {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
       if (!claimed) {
         return json({ error: "invalid_request" }, 400);
       }
-      // Best-effort bounded cleanup of expired DB redemption markers.
-      await pruneDbRedeemedConnections(options, redeemedPrefix, Date.now()).catch(() => {});
+      // Best-effort bounded cleanup of expired DB redemption markers past the 60s grace window.
+      await pruneDbRedeemedConnections(options, Date.now()).catch(() => {});
       // Best-effort tour progress tick: never throw or withhold credentials once redemption has committed.
       try {
         await recordConnected(client.service);
@@ -654,11 +717,11 @@ async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot, env
     } else {
       // Synchronous check-and-set with zero awaits prevents concurrent double redemption without DB.
       const now = Date.now();
-      pruneRedeemedConnections(now);
-      if (redeemedConnections.has(connectionId)) {
+      pruneRedeemedConnections(localState.redeemedConnections, now);
+      if (localState.redeemedConnections.has(connectionId)) {
         return json({ error: "invalid_request" }, 400);
       }
-      redeemedConnections.set(connectionId, verified.expiresAt);
+      localState.redeemedConnections.set(connectionId, verified.expiresAt);
     }
     return json({
       access_token: accessToken,
@@ -896,8 +959,8 @@ function cancelUndisturbedBodyStream(input: RequestInfo | URL, snap: RequestMeta
     }
     return;
   }
-  if ((snap.rawBody === undefined || snap.rawBody === null) && input instanceof Request && !readRequestBodyUsed(input)) {
-    const reqBody = readRequestBody(input);
+  if ((snap.rawBody === undefined || snap.rawBody === null) && snap.isRequest && !readRequestBodyUsed(input as Request)) {
+    const reqBody = readRequestBody(input as Request);
     if (!reqBody) return;
     const reader = lockUndisturbedStream(snap.href, reqBody);
     if (reader) {
@@ -986,7 +1049,7 @@ async function guardedPayments(
       if (!read.ok) return unavailable();
       bodyText = read.text;
     } else if (snap.rawBody === undefined || snap.rawBody === null) {
-      if (!(input instanceof Request) || readRequestBodyUsed(input)) return unavailable();
+      if (!snap.isRequest || readRequestBodyUsed(input as Request)) return unavailable();
       bodyText = "";
     } else {
       return unavailable();
@@ -1020,8 +1083,8 @@ async function guardedPayments(
       if (!read.ok) return unavailable();
       bodyText = read.text;
     } else if (rawBody === undefined || rawBody === null) {
-      if (!(input instanceof Request) || readRequestBodyUsed(input)) return unavailable();
-      const reqBody = readRequestBody(input);
+      if (!snap.isRequest || readRequestBodyUsed(input as Request)) return unavailable();
+      const reqBody = readRequestBody(input as Request);
       if (reqBody) {
         const reader = lockUndisturbedStream(snap.href, reqBody);
         if (!reader) return unavailable();
@@ -1298,6 +1361,7 @@ type RequestMeta = Readonly<{
   rawBody: BodyInit | null | undefined;
   rawInit: RequestInitSnapshot;
   hasEffectiveInit: boolean;
+  isRequest: boolean;
 }>;
 
 type LocalBodySnapshot = Readonly<{
@@ -1345,21 +1409,72 @@ const dataViewBufferGetter = nativeGetter<DataView, ArrayBufferLike>(DataView.pr
 const dataViewByteOffsetGetter = nativeGetter<DataView, number>(DataView.prototype, "byteOffset");
 const dataViewByteLengthGetter = nativeGetter<DataView, number>(DataView.prototype, "byteLength");
 
-const readRequestUrl = (req: Request): string => (requestUrlGetter ? requestUrlGetter(req) : req.url);
-const readRequestMethod = (req: Request): string => (requestMethodGetter ? requestMethodGetter(req) : req.method);
-const readRequestHeaders = (req: Request): Headers => (requestHeadersGetter ? requestHeadersGetter(req) : req.headers);
-const readRequestSignal = (req: Request): AbortSignal => (requestSignalGetter ? requestSignalGetter(req) : req.signal);
-const readRequestRedirect = (req: Request): RequestRedirect => (requestRedirectGetter ? requestRedirectGetter(req) : req.redirect);
-const readRequestCredentials = (req: Request): RequestCredentials => (requestCredentialsGetter ? requestCredentialsGetter(req) : req.credentials);
-const readRequestMode = (req: Request): RequestMode => (requestModeGetter ? requestModeGetter(req) : req.mode);
-const readRequestIntegrity = (req: Request): string => (requestIntegrityGetter ? requestIntegrityGetter(req) : req.integrity);
-const readRequestReferrer = (req: Request): string => (requestReferrerGetter ? requestReferrerGetter(req) : req.referrer);
-const readRequestReferrerPolicy = (req: Request): ReferrerPolicy => (requestReferrerPolicyGetter ? requestReferrerPolicyGetter(req) : req.referrerPolicy);
-const readRequestKeepalive = (req: Request): boolean => (requestKeepaliveGetter ? requestKeepaliveGetter(req) : req.keepalive);
-const readRequestCache = (req: Request): RequestCache | undefined => (requestCacheGetter ? requestCacheGetter(req) : "cache" in req ? req.cache : undefined);
-const readRequestBodyUsed = (req: Request): boolean => (requestBodyUsedGetter ? requestBodyUsedGetter(req) : req.bodyUsed);
-const readRequestBody = (req: Request): ReadableStream<Uint8Array> | null => (requestBodyGetter ? requestBodyGetter(req) : req.body);
-const readUrlHref = (url: URL): string => (urlHrefGetter ? urlHrefGetter(url) : url.href);
+function readPrototypeGetter<T extends object, R>(
+  target: T,
+  localGetter: ((t: T) => R) | null,
+  prop: string,
+): R | undefined {
+  if (localGetter) {
+    try {
+      return localGetter(target);
+    } catch {
+      // Cross-realm instance: try its own prototype's getter (never an own shadowed property).
+    }
+  }
+  const proto = Object.getPrototypeOf(target) as object | null;
+  if (!proto || proto === Object.prototype) return undefined;
+  const foreignGetter = Object.getOwnPropertyDescriptor(proto, prop)?.get;
+  if (typeof foreignGetter !== "function") return undefined;
+  try {
+    return foreignGetter.call(target) as R;
+  } catch {
+    return undefined;
+  }
+}
+
+function tryReadUrlHref(value: unknown): string | null {
+  if (typeof value !== "object" || value === null) return null;
+  if (urlHrefGetter) {
+    try {
+      const href = urlHrefGetter(value as URL);
+      if (typeof href === "string") return href;
+    } catch {
+      // Not a same-realm URL; check cross-realm URL prototype below.
+    }
+  }
+  if (Object.prototype.toString.call(value) !== "[object URL]") return null;
+  const href = readPrototypeGetter<object, string>(value, null, "href");
+  return typeof href === "string" ? href : null;
+}
+
+function isRequestObject(value: unknown): value is Request {
+  if (typeof value !== "object" || value === null) return false;
+  if (value instanceof Request) return true;
+  if (requestUrlGetter) {
+    try {
+      if (typeof requestUrlGetter(value as Request) === "string") return true;
+    } catch {
+      // Check cross-realm Request prototype below.
+    }
+  }
+  if (Object.prototype.toString.call(value) !== "[object Request]") return false;
+  return typeof readPrototypeGetter<object, string>(value, null, "url") === "string";
+}
+
+const readRequestUrl = (req: Request): string => readPrototypeGetter(req, requestUrlGetter, "url") ?? "";
+const readRequestMethod = (req: Request): string => readPrototypeGetter(req, requestMethodGetter, "method") ?? "GET";
+const readRequestHeaders = (req: Request): Headers | undefined => readPrototypeGetter(req, requestHeadersGetter, "headers");
+const readRequestSignal = (req: Request): AbortSignal | undefined => readPrototypeGetter(req, requestSignalGetter, "signal");
+const readRequestRedirect = (req: Request): RequestRedirect | undefined => readPrototypeGetter(req, requestRedirectGetter, "redirect");
+const readRequestCredentials = (req: Request): RequestCredentials | undefined => readPrototypeGetter(req, requestCredentialsGetter, "credentials");
+const readRequestMode = (req: Request): RequestMode | undefined => readPrototypeGetter(req, requestModeGetter, "mode");
+const readRequestIntegrity = (req: Request): string | undefined => readPrototypeGetter(req, requestIntegrityGetter, "integrity");
+const readRequestReferrer = (req: Request): string | undefined => readPrototypeGetter(req, requestReferrerGetter, "referrer");
+const readRequestReferrerPolicy = (req: Request): ReferrerPolicy | undefined => readPrototypeGetter(req, requestReferrerPolicyGetter, "referrerPolicy");
+const readRequestKeepalive = (req: Request): boolean | undefined => readPrototypeGetter(req, requestKeepaliveGetter, "keepalive");
+const readRequestCache = (req: Request): RequestCache | undefined => (requestCacheGetter ? readPrototypeGetter(req, requestCacheGetter, "cache") : undefined);
+const readRequestBodyUsed = (req: Request): boolean => readPrototypeGetter(req, requestBodyUsedGetter, "bodyUsed") ?? false;
+const readRequestBody = (req: Request): ReadableStream<Uint8Array> | null => readPrototypeGetter(req, requestBodyGetter, "body") ?? null;
 const readBlobSize = (blob: Blob): number => (blobSizeGetter ? blobSizeGetter(blob) : blob.size);
 const openBlobReader = (blob: Blob): ReadableStreamDefaultReader<Uint8Array> =>
   readableStreamGetReader.call(blobStreamMethod.call(blob)) as ReadableStreamDefaultReader<Uint8Array>;
@@ -1596,43 +1711,77 @@ function passThroughInitFrom(rawInit: RequestInitSnapshot, headers: Headers, for
 
 function passThroughToRealFetch(realFetch: typeof fetch, input: RequestInfo | URL, snap: RequestMeta): Promise<Response> {
   if (!snap.hasEffectiveInit) {
-    return input instanceof Request ? realFetch(input) : realFetch(snap.href);
+    return snap.isRequest ? realFetch(input) : realFetch(snap.href);
   }
   // When forwarding a non-empty init on a Request, include the frozen `snap.headers` snapshot so
   // nested getters inside `cf`/etc. cannot mutate `input.headers` after classification.
-  const forwardedInit = passThroughInitFrom(snap.rawInit, snap.headers, input instanceof Request);
-  return input instanceof Request ? realFetch(input, forwardedInit) : realFetch(snap.href, forwardedInit);
+  const forwardedInit = passThroughInitFrom(snap.rawInit, snap.headers, snap.isRequest);
+  return snap.isRequest ? realFetch(input, forwardedInit) : realFetch(snap.href, forwardedInit);
 }
 
 type CapturedRequest =
   | Readonly<{ kind: "parsed"; snap: RequestMeta }>
-  | Readonly<{ kind: "unparsed"; rawHref: string; headers: Headers; authInfo: AuthClassification; rawInit: RequestInitSnapshot; hasEffectiveInit: boolean }>;
+  | Readonly<{ kind: "unparsed"; rawHref: string; headers: Headers; authInfo: AuthClassification; rawInit: RequestInitSnapshot; hasEffectiveInit: boolean; isRequest: boolean }>;
+
+function extractHeadersEntries(candidate: Headers): Array<[string, string]> | null {
+  try {
+    return Array.from(headersEntries.call(candidate));
+  } catch {
+    if (Object.prototype.toString.call(candidate) !== "[object Headers]") return null;
+    const proto = Object.getPrototypeOf(candidate) as { entries?: () => Iterable<[string, string]> } | null;
+    if (!proto || typeof proto.entries !== "function") return null;
+    try {
+      return Array.from(proto.entries.call(candidate));
+    } catch {
+      return null;
+    }
+  }
+}
 
 function cloneHeadersFrom(inputHeaders: HeadersInit | undefined, req: Request | null): Headers {
   if (inputHeaders !== undefined) {
-    if (inputHeaders instanceof Headers) {
-      return new Headers(Array.from(headersEntries.call(inputHeaders)));
+    if (typeof inputHeaders === "object" && inputHeaders !== null) {
+      const nativeEntries = extractHeadersEntries(inputHeaders as Headers);
+      if (nativeEntries !== null) return new Headers(nativeEntries);
     }
     return new Headers(inputHeaders);
   }
   if (req) {
-    return new Headers(Array.from(headersEntries.call(readRequestHeaders(req))));
+    const reqHeaders = readRequestHeaders(req);
+    if (reqHeaders) {
+      const nativeEntries = extractHeadersEntries(reqHeaders);
+      if (nativeEntries !== null) return new Headers(nativeEntries);
+    }
   }
   return new Headers();
 }
 
 /**
  * Reads EVERY caller-owned `init` property ONCE FIRST (before inspecting `input`'s native URL and headers!)
- * so an `init` getter cannot mutate `Request.headers` between classification and `realFetch`, and prevents
- * shadowed-accessor bypasses, getter TOCTOU, and single-use header iterator loss.
+ * so an `init` getter cannot mutate `Request.headers` between classification and `realFetch`, handles
+ * cross-realm `URL` and `Request` objects cleanly, and prevents shadowed-accessor bypasses, getter TOCTOU,
+ * and single-use header iterator loss.
  */
 function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined): CapturedRequest {
-  const isRequest = input instanceof Request;
-  const req = isRequest ? input : null;
   const rawHeaders = init?.headers;
   const rawInit = captureRawInit(init, rawHeaders !== undefined);
   const hasEffectiveInit = hasEffectiveInitFields(rawInit);
-  const rawHref = typeof input === "string" ? input : input instanceof URL ? readUrlHref(input) : readRequestUrl(input);
+  let req: Request | null = null;
+  let rawHref: string;
+  if (typeof input === "string") {
+    rawHref = input;
+  } else {
+    const urlHref = tryReadUrlHref(input);
+    if (urlHref !== null) {
+      rawHref = urlHref;
+    } else if (isRequestObject(input)) {
+      req = input;
+      rawHref = readRequestUrl(req);
+    } else {
+      rawHref = String(input);
+    }
+  }
+  const isRequest = req !== null;
   const headers = cloneHeadersFrom(rawHeaders, req);
   const authorization = headers.get("authorization");
   const authInfo = classifyAuthorization(authorization);
@@ -1640,7 +1789,7 @@ function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined)
   try {
     url = new URL(rawHref);
   } catch {
-    return { kind: "unparsed", rawHref, headers, authInfo, rawInit, hasEffectiveInit };
+    return { kind: "unparsed", rawHref, headers, authInfo, rawInit, hasEffectiveInit, isRequest };
   }
   const hostname = canonicalHostname(url);
   const origin = canonicalOrigin(url);
@@ -1692,6 +1841,7 @@ function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined)
       rawBody: rawInit.body,
       rawInit,
       hasEffectiveInit,
+      isRequest,
     },
   };
 }
@@ -1708,9 +1858,9 @@ function snapshotLocalBody(input: RequestInfo | URL, snap: RequestMeta, needsBod
     const reader = lockUndisturbedStream(snap.href, rawBody as ReadableStream<Uint8Array>);
     return { body: undefined, oversized: false, unavailable: reader === null, lockedReader: reader };
   }
-  if ((rawBody === undefined || rawBody === null) && input instanceof Request) {
-    if (readRequestBodyUsed(input)) return { body: undefined, oversized: false, unavailable: true, lockedReader: null };
-    const reqBody = readRequestBody(input);
+  if ((rawBody === undefined || rawBody === null) && snap.isRequest) {
+    if (readRequestBodyUsed(input as Request)) return { body: undefined, oversized: false, unavailable: true, lockedReader: null };
+    const reqBody = readRequestBody(input as Request);
     if (reqBody) {
       const reader = lockUndisturbedStream(snap.href, reqBody);
       return { body: undefined, oversized: false, unavailable: reader === null, lockedReader: reader };
@@ -1830,6 +1980,10 @@ export function playgroundDinkusKitFetch(
   realFetch: typeof fetch,
   options: { env: () => Record<string, unknown>; origin: () => string },
 ): typeof fetch {
+  const localConnectState: LocalConnectState = {
+    fallbackMacKey: null,
+    redeemedConnections: new Map<string, number>(),
+  };
   return async (input, init) => {
     const captured = captureRequest(input, init);
     if (captured.kind === "unparsed") {
@@ -1837,10 +1991,10 @@ export function playgroundDinkusKitFetch(
         return json({ error: "invalid_token" }, 401);
       }
       if (!captured.hasEffectiveInit) {
-        return input instanceof Request ? realFetch(input) : realFetch(captured.rawHref);
+        return captured.isRequest ? realFetch(input) : realFetch(captured.rawHref);
       }
-      const forwardedInit = passThroughInitFrom(captured.rawInit, captured.headers, input instanceof Request);
-      return input instanceof Request ? realFetch(input, forwardedInit) : realFetch(captured.rawHref, forwardedInit);
+      const forwardedInit = passThroughInitFrom(captured.rawInit, captured.headers, captured.isRequest);
+      return captured.isRequest ? realFetch(input, forwardedInit) : realFetch(captured.rawHref, forwardedInit);
     }
     const { snap } = captured;
     const { url, hostname, origin, canonicalHref, method, authInfo } = snap;
@@ -1860,10 +2014,10 @@ export function playgroundDinkusKitFetch(
         return json({ error: "https_required" }, 403);
       }
       if (canonicalHref === CONNECT_URL && method === "POST") {
-        return connect(snap, snapshotLocalBody(input, snap, true), options.env());
+        return connect(snap, snapshotLocalBody(input, snap, true), options.env(), localConnectState);
       }
       if (canonicalHref === `${CONNECT_URL}/token` && method === "POST") {
-        return connectToken(snap, snapshotLocalBody(input, snap, true), options.env());
+        return connectToken(snap, snapshotLocalBody(input, snap, true), options.env(), localConnectState);
       }
       if (canonicalHref === JWKS_URL) return json({ keys: [(await key()).jwk] });
       if (canonicalHref === STORE_PASSES_URL) {
