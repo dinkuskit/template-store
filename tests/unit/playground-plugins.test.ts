@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -44,13 +45,16 @@ describe("Playground Payments, Ship and tour", () => {
       standIn(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 
     it("approves Connect at once and hands Payments a store key and a signed pass", async () => {
+      const verifier = "playground-connect-pkce-verifier";
+      const challenge = createHash("sha256").update(verifier).digest("base64url");
       const started = await (await post("https://dinkuskit.com/api/store-connections", {
         protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments",
-        site_origin: "https://playground.dinkuskit.com", callback_uri: "https://playground.dinkuskit.com/cb", code_challenge: "x",
+        site_origin: "https://playground.dinkuskit.com", callback_uri: "https://playground.dinkuskit.com/cb",
+        code_challenge: challenge, code_challenge_method: "S256",
       })).json() as Record<string, unknown>;
       expect(started.verification_uri).toBe(`https://dinkuskit.com/account/connect?connection_id=${started.connection_id}`);
       const approved = await (await post("https://dinkuskit.com/api/store-connections/token", {
-        client_id: "dinkus-payments-emdash", connection_id: started.connection_id, code_verifier: "v",
+        client_id: "dinkus-payments-emdash", connection_id: started.connection_id, code_verifier: verifier,
       })).json() as Record<string, string>;
       expect(approved.store_key).toBe(await standInStoreKey("dinkus-payments-emdash"));
       expect(approved.store_key).toMatch(/^dk_store_[A-Za-z0-9_-]{43}$/);

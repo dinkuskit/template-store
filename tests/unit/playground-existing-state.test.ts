@@ -21,6 +21,7 @@ import {
   type OrderRecord,
 } from "@dinkuskit/commerce";
 import { applySeed } from "emdash/seed";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { ensurePlaygroundDemoCatalog, PLAYGROUND_COMMERCE_ID } from "../../src/features/playground/demo-commerce-seed.js";
 import { DEMO_PRODUCTS } from "../../scripts/demo-seed-policy.js";
@@ -158,9 +159,15 @@ describe("playground visitor database state", () => {
     // Finish Payments' pretend Connect through the stand-in, inside the visitor's request.
     const network = async () => new Response("network", { status: 599 });
     const standIn = playgroundDinkusKitFetch(network as unknown as typeof fetch, { env: () => ({}), origin: () => "https://playground.dinkuskit.com" });
+    const verifier = "existing-state-pkce-verifier";
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const started = await (await standIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: challenge }),
+    })).json() as { connection_id: string };
     await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: "c", code_verifier: "v" }),
+      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started.connection_id, code_verifier: verifier }),
     }));
 
     // The visitor's own paid order and practice label.

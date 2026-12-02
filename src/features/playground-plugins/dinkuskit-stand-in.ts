@@ -19,14 +19,17 @@ import { PLAYGROUND_INSTALLED_PLUGIN_IDS } from "./registry-plugins.mjs";
 
 export const STAND_IN_KID = "dinkuskit-playground-stand-in";
 export const PLAYGROUND_SITE_ID = "playground";
-const DINKUSKIT_ORIGIN = "https://dinkuskit.com";
+const DINKUSKIT_HOST = "dinkuskit.com";
+const PAYMENTS_HOST = "payments.dinkuskit.com";
+const SHIP_HOST = "ship.dinkuskit.com";
+const DINKUSKIT_ORIGIN = `https://${DINKUSKIT_HOST}`;
 const ISSUER = "https://dinkuskit.com/account";
 const CONNECT_URL = "https://dinkuskit.com/api/store-connections";
 const STORE_PASSES_URL = "https://dinkuskit.com/api/store-passes";
 const COMMERCE_SETTINGS_PATH = "/api/commerce-settings";
 const JWKS_URL = "https://dinkuskit.com/account/.well-known/jwks.json";
-const PAYMENTS_ORIGIN = "https://payments.dinkuskit.com";
-const SHIP_ORIGIN = "https://ship.dinkuskit.com";
+const PAYMENTS_ORIGIN = `https://${PAYMENTS_HOST}`;
+const SHIP_ORIGIN = `https://${SHIP_HOST}`;
 const PASS_SECONDS = 300;
 const CONNECT_MS = 5 * 60_000;
 /** Pretend connections and passes all name one owner. */
@@ -167,10 +170,31 @@ async function sign(claims: Record<string, unknown>): Promise<string> {
   return `${head}.${body}.${base64url(new Uint8Array(signature))}`;
 }
 
-function token(audience: string, scope: string) {
+function token(audience: string, scope: string, extraClaims?: Record<string, unknown>) {
   const now = Math.floor(Date.now() / 1000);
-  return sign({ iss: ISSUER, aud: audience, sub: OWNER, site_id: PLAYGROUND_SITE_ID, scope, iat: now, exp: now + PASS_SECONDS });
+  return sign({
+    ...(extraClaims ?? {}),
+    iss: ISSUER,
+    aud: audience,
+    sub: OWNER,
+    site_id: PLAYGROUND_SITE_ID,
+    scope,
+    iat: now,
+    exp: now + PASS_SECONDS,
+  });
 }
+
+const STAND_IN_KID_BYTES = encoder.encode(STAND_IN_KID);
+/**
+ * Exact 27-byte (36-char) base64url slices of `STAND_IN_KID` at all 3 byte-alignment offsets (mod 3 = 0, 1, 2).
+ * Every base64url-encoded JSON header naming `STAND_IN_KID` contains one of these exact substrings even when
+ * concatenated without whitespace onto a scheme prefix (e.g. `BearereyJ...`).
+ */
+const STAND_IN_KID_B64_SIGNATURES = [
+  base64url(STAND_IN_KID_BYTES.subarray(0, 27)),
+  base64url(STAND_IN_KID_BYTES.subarray(2, 29)),
+  base64url(STAND_IN_KID_BYTES.subarray(1, 28)),
+] as const;
 
 function arrayBufferOf(bytes: Uint8Array): ArrayBuffer {
   const buffer = new ArrayBuffer(bytes.byteLength);
@@ -226,10 +250,10 @@ function decodeStandInHeader(token: string): Record<string, unknown> | null {
 }
 
 /**
- * Synchronously inspects EVERY maximal base64url/key token inside `Authorization`
- * (splitting on all non-`[A-Za-z0-9_-]` delimiters including quotes, commas, semicolons, and `=`)
- * so a combined, quoted, or malformed header carrying either a STAND_IN_KID JWT or a local stand-in
- * store key is always classified locally before an async boundary or realFetch call.
+ * Synchronously inspects `Authorization` for EVERY local stand-in store key and `STAND_IN_KID` JWT header:
+ * - substring matching against all known local store keys and 3-alignment base64url `STAND_IN_KID` signatures
+ *   catches unspaced concatenations (e.g. `Bearerdk_store_...`, `BearereyJ...`), quotes, and arbitrary wrappers;
+ * - token splitting + JSON decoding additionally catches escaped JSON `kid` values.
  */
 function classifyAuthorization(authorization: string | null): AuthClassification {
   if (!authorization) {
@@ -241,13 +265,28 @@ function classifyAuthorization(authorization: string | null): AuthClassification
       singleToken: null,
     };
   }
-  let hasStandInJwt = false;
   let hasStandInKey = false;
-  for (const part of authorization.split(/[^A-Za-z0-9_-]+/u)) {
-    if (!part) continue;
-    if (!hasStandInKey && STAND_IN_STORE_KEYS.has(part)) hasStandInKey = true;
-    if (!hasStandInJwt && decodeStandInHeader(part)) hasStandInJwt = true;
-    if (hasStandInJwt && hasStandInKey) break;
+  for (const key of STAND_IN_STORE_KEYS.keys()) {
+    if (authorization.includes(key)) {
+      hasStandInKey = true;
+      break;
+    }
+  }
+  let hasStandInJwt = authorization.includes(STAND_IN_KID) ||
+    STAND_IN_KID_B64_SIGNATURES.some((signature) => authorization.includes(signature));
+  if (!hasStandInJwt) {
+    for (const part of authorization.split(/[^A-Za-z0-9_-]+/u)) {
+      if (!part) continue;
+      if (decodeStandInHeader(part)) {
+        hasStandInJwt = true;
+        break;
+      }
+      const unspacedBearer = /^Bearer(.+)$/iu.exec(part);
+      if (unspacedBearer && decodeStandInHeader(unspacedBearer[1]!)) {
+        hasStandInJwt = true;
+        break;
+      }
+    }
   }
   const trimmed = authorization.trim();
   const exactMatch = !trimmed.includes(",") ? /^Bearer\s+(\S+)$/iu.exec(trimmed) : null;
@@ -264,18 +303,21 @@ function classifyAuthorization(authorization: string | null): AuthClassification
 
 /**
  * Verifies a local STAND_IN_KID bearer against this playground's P-256 key and the target gate's claims.
- * Only called after `classifyAuthorization` has identified a STAND_IN_KID token.
+ * Returns the verified claim object on success or null on rejection.
  */
-async function verifyStandInBearer(authInfo: AuthClassification, expected: StandInGateRequirement): Promise<"valid" | "rejected"> {
-  if (!authInfo.exactSingleBearer || !authInfo.singleToken || authInfo.hasStandInKey) return "rejected";
+async function verifyStandInBearer(
+  authInfo: AuthClassification,
+  expected: StandInGateRequirement,
+): Promise<Record<string, unknown> | null> {
+  if (!authInfo.exactSingleBearer || !authInfo.singleToken || authInfo.hasStandInKey) return null;
   const head = decodeStandInHeader(authInfo.singleToken);
-  if (!head) return "rejected";
+  if (!head) return null;
   const parts = authInfo.singleToken.split(".");
-  if (parts.length !== 3 || !parts[1] || !parts[2]) return "rejected";
-  if (head.alg !== "ES256" || (head.typ !== undefined && head.typ !== "JWT")) return "rejected";
+  if (parts.length !== 3 || !parts[1] || !parts[2]) return null;
+  if (head.alg !== "ES256" || (head.typ !== undefined && head.typ !== "JWT")) return null;
   const payloadBytes = bytesFromBase64Url(parts[1]);
   const signature = bytesFromBase64Url(parts[2]);
-  if (!payloadBytes || !signature) return "rejected";
+  if (!payloadBytes || !signature) return null;
   let verified: boolean;
   try {
     const { publicKey } = await key();
@@ -286,38 +328,50 @@ async function verifyStandInBearer(authInfo: AuthClassification, expected: Stand
       arrayBufferOf(encoder.encode(`${parts[0]}.${parts[1]}`)),
     );
   } catch {
-    return "rejected";
+    return null;
   }
-  if (!verified) return "rejected";
+  if (!verified) return null;
   try {
     const claims: unknown = JSON.parse(fatalUtf8.decode(payloadBytes));
-    if (!isPlainObject(claims)) return "rejected";
+    if (!isPlainObject(claims)) return null;
     const now = Date.now() / 1000;
-    if (claims.iss !== ISSUER) return "rejected";
-    if (claims.site_id !== PLAYGROUND_SITE_ID) return "rejected";
-    if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp <= now) return "rejected";
+    if (claims.iss !== ISSUER) return null;
+    if (claims.site_id !== PLAYGROUND_SITE_ID) return null;
+    if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp <= now) return null;
     if (claims.nbf !== undefined && (typeof claims.nbf !== "number" || !Number.isFinite(claims.nbf) || claims.nbf > now)) {
-      return "rejected";
+      return null;
     }
-    if (claims.aud !== expected.audience) return "rejected";
-    if (typeof claims.scope !== "string" || !expected.scopes.includes(claims.scope)) return "rejected";
-    return "valid";
+    if (claims.aud !== expected.audience) return null;
+    if (typeof claims.scope !== "string" || !expected.scopes.includes(claims.scope)) return null;
+    return claims;
   } catch {
-    return "rejected";
+    return null;
   }
 }
 
 // ---------------------------------------------------------------------------
 // DinkusKit.com: Connect, the store keys' passes, and the key that signs them.
 
-async function readJson(snap: RequestMeta, localBody: LocalBodySnapshot): Promise<Record<string, unknown>> {
+type ReadTextResult =
+  | Readonly<{ ok: true; text: string }>
+  | Readonly<{ ok: false; aborted: boolean }>;
+
+type ReadJsonResult =
+  | Readonly<{ ok: true; value: Record<string, unknown> }>
+  | Readonly<{ ok: false; aborted: boolean }>;
+
+function isAbortError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "name" in error && (error as { name?: unknown }).name === "AbortError";
+}
+
+async function readJson(snap: RequestMeta, localBody: LocalBodySnapshot): Promise<ReadJsonResult> {
   if (snap.signal?.aborted) {
     releaseLocalReader(localBody, true);
-    return {};
+    return { ok: false, aborted: true };
   }
   if (localBody.oversized || localBody.unavailable || hasOversizedContentLength(snap.headers, MAX_PAYMENTS_REQUEST_BYTES)) {
     releaseLocalReader(localBody, false);
-    return {};
+    return { ok: false, aborted: false };
   }
   try {
     let text: string | null = null;
@@ -335,16 +389,43 @@ async function readJson(snap: RequestMeta, localBody: LocalBodySnapshot): Promis
     } else if (localBody.body instanceof Blob) {
       releaseLocalReader(localBody, false);
       if (localBody.body.size <= MAX_PAYMENTS_REQUEST_BYTES) {
-        text = await readBoundedReaderText(localBody.body.stream().getReader(), MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
+        const read = await readBoundedReaderText(localBody.body.stream().getReader(), MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
+        if (!read.ok) return { ok: false, aborted: read.aborted };
+        text = read.text;
       }
     } else if (localBody.lockedReader) {
-      text = await readBoundedReaderText(localBody.lockedReader, MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
+      const read = await readBoundedReaderText(localBody.lockedReader, MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
+      if (!read.ok) return { ok: false, aborted: read.aborted };
+      text = read.text;
     }
-    if (!text) return {};
+    if (snap.signal?.aborted) return { ok: false, aborted: true };
+    if (!text) return { ok: false, aborted: false };
     const value: unknown = JSON.parse(text);
-    return isPlainObject(value) ? value : {};
-  } catch {
-    return {};
+    return isPlainObject(value) ? { ok: true, value } : { ok: false, aborted: false };
+  } catch (error) {
+    return { ok: false, aborted: Boolean(snap.signal?.aborted) || isAbortError(error) };
+  }
+}
+
+const MAX_PENDING_CONNECTIONS = 128;
+const PKCE_S256_CHALLENGE = /^[A-Za-z0-9_-]{43}$/u;
+
+type PendingConnection = Readonly<{
+  clientId: ClientId;
+  expiresAt: number;
+  codeChallenge: string;
+}>;
+
+const pendingConnections = new Map<string, PendingConnection>();
+
+function prunePendingConnections(now: number): void {
+  for (const [id, entry] of pendingConnections) {
+    if (entry.expiresAt <= now) pendingConnections.delete(id);
+  }
+  while (pendingConnections.size >= MAX_PENDING_CONNECTIONS) {
+    const oldest = pendingConnections.keys().next().value;
+    if (oldest === undefined) break;
+    pendingConnections.delete(oldest);
   }
 }
 
@@ -354,21 +435,37 @@ async function connect(snap: RequestMeta, localBody: LocalBodySnapshot): Promise
       releaseLocalReader(localBody, true);
       return json({ error: "temporarily_unavailable" }, 503);
     }
-    const body = await readJson(snap, localBody);
-    if (snap.signal?.aborted) {
+    const parsed = await readJson(snap, localBody);
+    if (snap.signal?.aborted || (!parsed.ok && parsed.aborted)) {
       releaseLocalReader(localBody, true);
       return json({ error: "temporarily_unavailable" }, 503);
     }
+    if (!parsed.ok) return json({ error: "invalid_request" }, 400);
+    const body = parsed.value;
     if (!isClientId(body.client_id)) return json({ error: "invalid_request" }, 400);
     const client = SERVICES[body.client_id];
     if (body.service !== client.service || body.protocol_version !== 2) return json({ error: "invalid_request" }, 400);
+    if (typeof body.code_challenge !== "string" || !PKCE_S256_CHALLENGE.test(body.code_challenge)) {
+      return json({ error: "invalid_request" }, 400);
+    }
+    if (body.code_challenge_method !== undefined && body.code_challenge_method !== "S256") {
+      return json({ error: "invalid_request" }, 400);
+    }
+    const now = Date.now();
+    const expiresAt = now + CONNECT_MS;
     const connectionId = random(18);
+    prunePendingConnections(now);
+    pendingConnections.set(connectionId, {
+      clientId: body.client_id,
+      expiresAt,
+      codeChallenge: body.code_challenge,
+    });
     return json({
       protocol_version: 2,
       site_id: PLAYGROUND_SITE_ID,
       connection_id: connectionId,
       challenge: random(32),
-      expires_at: Date.now() + CONNECT_MS,
+      expires_at: expiresAt,
       interval: 1,
       verification_uri: `https://dinkuskit.com/account/connect?connection_id=${encodeURIComponent(connectionId)}`,
     });
@@ -384,15 +481,35 @@ async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot): Pr
       releaseLocalReader(localBody, true);
       return json({ error: "temporarily_unavailable" }, 503);
     }
-    const body = await readJson(snap, localBody);
-    if (snap.signal?.aborted) {
+    const parsed = await readJson(snap, localBody);
+    if (snap.signal?.aborted || (!parsed.ok && parsed.aborted)) {
       releaseLocalReader(localBody, true);
       return json({ error: "temporarily_unavailable" }, 503);
     }
-    if (!isClientId(body.client_id) || typeof body.connection_id !== "string" || typeof body.code_verifier !== "string") {
+    if (!parsed.ok) return json({ error: "invalid_request" }, 400);
+    const body = parsed.value;
+    if (
+      !isClientId(body.client_id) ||
+      typeof body.connection_id !== "string" ||
+      typeof body.code_verifier !== "string" ||
+      body.code_verifier.length === 0 ||
+      body.code_verifier.length > 256
+    ) {
       return json({ error: "invalid_request" }, 400);
     }
+    const pending = pendingConnections.get(body.connection_id);
+    if (!pending) return json({ error: "invalid_request" }, 400);
+    if (pending.expiresAt <= Date.now()) {
+      pendingConnections.delete(body.connection_id);
+      return json({ error: "expired_token" }, 400);
+    }
     const clientId = body.client_id;
+    if (pending.clientId !== clientId) return json({ error: "invalid_request" }, 400);
+    if (base64url(sha256Sync(body.code_verifier)) !== pending.codeChallenge) {
+      return json({ error: "invalid_request" }, 400);
+    }
+    // Single-use consumption before the first async boundary prevents concurrent replay.
+    pendingConnections.delete(body.connection_id);
     const client = SERVICES[clientId];
     await recordConnected(client.service);
     if (snap.signal?.aborted) {
@@ -414,39 +531,31 @@ async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot): Pr
   }
 }
 
-/** Seconds a real pass has left, from its own exp claim; 0 when unreadable. */
-function passSecondsLeft(pass: string): number {
-  try {
-    const claims = JSON.parse(atob(pass.split(".")[1]!.replaceAll("-", "+").replaceAll("_", "/"))) as { exp?: unknown };
-    return typeof claims.exp === "number" ? Math.max(0, Math.floor(claims.exp - Date.now() / 1000)) : 0;
-  } catch {
-    return 0;
-  }
-}
-
 async function storePass(clientId: ClientId, snap: RequestMeta, localBody: LocalBodySnapshot, env: Record<string, unknown>): Promise<Response> {
   try {
     if (snap.signal?.aborted) {
       releaseLocalReader(localBody, true);
       return json({ error: "temporarily_unavailable" }, 503);
     }
-    const body = await readJson(snap, localBody);
-    if (snap.signal?.aborted) {
+    const parsed = await readJson(snap, localBody);
+    if (snap.signal?.aborted || (!parsed.ok && parsed.aborted)) {
       releaseLocalReader(localBody, true);
       return json({ error: "temporarily_unavailable" }, 503);
     }
+    if (!parsed.ok) return json({ error: "site_mismatch" }, 403);
+    const body = parsed.value;
     if (body.site_id !== PLAYGROUND_SITE_ID) return json({ error: "site_mismatch" }, 403);
     const allowed = SERVICES[clientId].passes.some(([scope, audience]) => scope === body.scope && audience === body.audience);
     if (!allowed) return json({ error: "service_not_enabled" }, 403);
-    // Commerce's checkout pass goes to the real Payments service, which accepts only real passes: it is the
-    // pass the playground's own checkout key gets from the real DinkusKit.com, as the playground's checkout
-    // always used (site "playground", binding "playground", Stripe test mode). Checkout off: no pass.
+    // Commerce's checkout pass stays a local stand-in JWT here so no caller can extract the real
+    // playground Payments pass directly; guardedPayments exchanges PAYMENTS_STORE_KEY only after
+    // verifying the stand-in checkout pass, active visitor session, route, method, and bounded body.
     if (clientId === "dinkus-commerce-emdash" && body.scope === "payments:checkout") {
       const config = readPaymentsConfig(env);
       if (!playgroundCheckoutConfigured(env) || !config) return json({ error: "service_not_enabled" }, 403);
-      const pass = await getStorePass(config);
-      if (snap.signal?.aborted || !pass) return json({ error: "temporarily_unavailable" }, 503);
-      return json({ access_token: pass, token_type: "Bearer", expires_in: passSecondsLeft(pass) });
+      const accessToken = await token("dinkus-payments", "payments:checkout", { playground_checkout: true });
+      if (snap.signal?.aborted) return json({ error: "temporarily_unavailable" }, 503);
+      return json({ access_token: accessToken, token_type: "Bearer", expires_in: PASS_SECONDS });
     }
     const accessToken = await token(body.audience as string, body.scope as string);
     if (snap.signal?.aborted) return json({ error: "temporarily_unavailable" }, 503);
@@ -538,7 +647,7 @@ async function readBoundedReaderText(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   limit: number,
   signal: AbortSignal | null | undefined,
-): Promise<string | null> {
+): Promise<ReadTextResult> {
   if (signal?.aborted) {
     reader.cancel().catch(() => {});
     try {
@@ -546,7 +655,7 @@ async function readBoundedReaderText(
     } catch {
       // Ignore if reader lock cannot be released while cancellation settles.
     }
-    return null;
+    return { ok: false, aborted: true };
   }
   let buffer = new Uint8Array(Math.min(limit, 4096));
   let size = 0;
@@ -565,26 +674,26 @@ async function readBoundedReaderText(
   }
   try {
     while (true) {
-      if (aborted || signal?.aborted) return null;
+      if (aborted || signal?.aborted) return { ok: false, aborted: true };
       const next = await reader.read();
-      if (aborted || signal?.aborted) return null;
+      if (aborted || signal?.aborted) return { ok: false, aborted: true };
       if (next.done) break;
       if (!(next.value instanceof Uint8Array)) {
         reader.cancel().catch(() => {});
-        return null;
+        return { ok: false, aborted: false };
       }
       if (next.value.byteLength === 0) {
         emptyChunks += 1;
         if (emptyChunks > MAX_EMPTY_STREAM_CHUNKS) {
           reader.cancel().catch(() => {});
-          return null;
+          return { ok: false, aborted: false };
         }
         continue;
       }
       const needed = size + next.value.byteLength;
       if (needed > limit) {
         reader.cancel().catch(() => {});
-        return null;
+        return { ok: false, aborted: false };
       }
       if (needed > buffer.byteLength) {
         const nextCapacity = Math.min(limit, Math.max(needed, buffer.byteLength * 2));
@@ -595,6 +704,8 @@ async function readBoundedReaderText(
       buffer.set(next.value, size);
       size = needed;
     }
+  } catch (error) {
+    return { ok: false, aborted: aborted || Boolean(signal?.aborted) || isAbortError(error) };
   } finally {
     if (signal) signal.removeEventListener("abort", onAbort);
     try {
@@ -604,9 +715,9 @@ async function readBoundedReaderText(
     }
   }
   try {
-    return fatalUtf8.decode(buffer.subarray(0, size));
+    return { ok: true, text: fatalUtf8.decode(buffer.subarray(0, size)) };
   } catch {
-    return null;
+    return { ok: false, aborted: false };
   }
 }
 
@@ -658,10 +769,15 @@ async function guardedPayments(
   env: Record<string, unknown>,
   input: RequestInfo | URL,
   snap: RequestMeta,
+  options: { swapRealPass?: boolean; lockedLocalBody?: LocalBodySnapshot } = {},
 ): Promise<Response> {
   const unavailable = () => json({ error: { code: "UNAVAILABLE", message: "Playground checkout is unavailable." } }, 503);
   if (snap.signal?.aborted) {
-    cancelUndisturbedBodyStream(input, snap);
+    if (options.lockedLocalBody) {
+      releaseLocalReader(options.lockedLocalBody, true);
+    } else {
+      cancelUndisturbedBodyStream(input, snap);
+    }
     return unavailable();
   }
   const config = readPaymentsConfig(env);
@@ -688,55 +804,95 @@ async function guardedPayments(
   if (!checkoutVisitorReady(snap.url.pathname)) return unavailable();
   if (hasOversizedContentLength(snap.headers, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
 
-  // Synchronously validate and read/lock the body before the first async boundary (zero allocation for rejected/FormData bodies).
+  // Validate and read/lock the body within the 128 KiB ceiling before exchanging a real pass or dispatching.
   let bodyText: string;
-  const rawBody = snap.rawBody;
-  if (typeof rawBody === "string") {
-    if (exceedsUtf8Bytes(rawBody, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
-    bodyText = rawBody;
-  } else if (rawBody instanceof ArrayBuffer || ArrayBuffer.isView(rawBody)) {
-    if (rawBody.byteLength > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
-    try {
-      bodyText = fatalUtf8.decode(
-        rawBody instanceof ArrayBuffer
-          ? new Uint8Array(rawBody)
-          : new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength),
-      );
-    } catch {
+  if (options.lockedLocalBody) {
+    const localBody = options.lockedLocalBody;
+    if (localBody.oversized || localBody.unavailable) return unavailable();
+    if (typeof localBody.body === "string") {
+      if (exceedsUtf8Bytes(localBody.body, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
+      bodyText = localBody.body;
+    } else if (localBody.body instanceof Uint8Array) {
+      if (localBody.body.byteLength > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
+      try {
+        bodyText = fatalUtf8.decode(localBody.body);
+      } catch {
+        return unavailable();
+      }
+    } else if (localBody.body instanceof URLSearchParams) {
+      if (urlSearchParamsExceedBytes(localBody.body, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
+      bodyText = localBody.body.toString();
+    } else if (localBody.body instanceof Blob) {
+      if (localBody.body.size > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
+      const read = await readBoundedReaderText(localBody.body.stream().getReader(), MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
+      if (!read.ok) return unavailable();
+      bodyText = read.text;
+    } else if (localBody.lockedReader) {
+      const read = await readBoundedReaderText(localBody.lockedReader, MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
+      if (!read.ok) return unavailable();
+      bodyText = read.text;
+    } else if (snap.rawBody === undefined || snap.rawBody === null) {
+      if (!(input instanceof Request) || input.bodyUsed) return unavailable();
+      bodyText = "";
+    } else {
       return unavailable();
     }
-  } else if (rawBody instanceof URLSearchParams) {
-    if (urlSearchParamsExceedBytes(rawBody, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
-    bodyText = rawBody.toString();
-  } else if (rawBody instanceof Blob) {
-    if (rawBody.size > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
-    const text = await readBoundedReaderText(rawBody.stream().getReader(), MAX_PAYMENTS_REQUEST_BYTES, snap.signal).catch(() => null);
-    if (text === null) return unavailable();
-    bodyText = text;
-  } else if (rawBody instanceof ReadableStream) {
-    const reader = lockUndisturbedStream(snap.href, rawBody as ReadableStream<Uint8Array>);
-    if (!reader) return unavailable();
-    const text = await readBoundedReaderText(reader, MAX_PAYMENTS_REQUEST_BYTES, snap.signal).catch(() => null);
-    if (text === null) return unavailable();
-    bodyText = text;
-  } else if (rawBody === undefined || rawBody === null) {
-    if (!(input instanceof Request) || input.bodyUsed) return unavailable();
-    if (input.body) {
-      const reader = lockUndisturbedStream(snap.href, input.body);
-      if (!reader) return unavailable();
-      const text = await readBoundedReaderText(reader, MAX_PAYMENTS_REQUEST_BYTES, snap.signal).catch(() => null);
-      if (text === null) return unavailable();
-      bodyText = text;
-    } else {
-      bodyText = "";
-    }
   } else {
-    return unavailable();
+    const rawBody = snap.rawBody;
+    if (typeof rawBody === "string") {
+      if (exceedsUtf8Bytes(rawBody, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
+      bodyText = rawBody;
+    } else if (rawBody instanceof ArrayBuffer || ArrayBuffer.isView(rawBody)) {
+      if (rawBody.byteLength > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
+      try {
+        bodyText = fatalUtf8.decode(
+          rawBody instanceof ArrayBuffer
+            ? new Uint8Array(rawBody)
+            : new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength),
+        );
+      } catch {
+        return unavailable();
+      }
+    } else if (rawBody instanceof URLSearchParams) {
+      if (urlSearchParamsExceedBytes(rawBody, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
+      bodyText = rawBody.toString();
+    } else if (rawBody instanceof Blob) {
+      if (rawBody.size > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
+      const read = await readBoundedReaderText(rawBody.stream().getReader(), MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
+      if (!read.ok) return unavailable();
+      bodyText = read.text;
+    } else if (rawBody instanceof ReadableStream) {
+      const reader = lockUndisturbedStream(snap.href, rawBody as ReadableStream<Uint8Array>);
+      if (!reader) return unavailable();
+      const read = await readBoundedReaderText(reader, MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
+      if (!read.ok) return unavailable();
+      bodyText = read.text;
+    } else if (rawBody === undefined || rawBody === null) {
+      if (!(input instanceof Request) || input.bodyUsed) return unavailable();
+      if (input.body) {
+        const reader = lockUndisturbedStream(snap.href, input.body);
+        if (!reader) return unavailable();
+        const read = await readBoundedReaderText(reader, MAX_PAYMENTS_REQUEST_BYTES, snap.signal);
+        if (!read.ok) return unavailable();
+        bodyText = read.text;
+      } else {
+        bodyText = "";
+      }
+    } else {
+      return unavailable();
+    }
   }
 
   const outboundInit = initFromMeta(snap, bodyText);
-  (outboundInit.headers as Headers).delete("content-length");
+  const outboundHeaders = outboundInit.headers as Headers;
+  outboundHeaders.delete("content-length");
   delete (outboundInit as RequestInitWithDuplex).duplex;
+  if (options.swapRealPass) {
+    if (snap.signal?.aborted) return unavailable();
+    const realPass = await getStorePass(config);
+    if (snap.signal?.aborted || !realPass) return unavailable();
+    outboundHeaders.set("authorization", `Bearer ${realPass}`);
+  }
   try {
     return await playgroundPaymentsFetch(env, { fetchImpl: realFetch })(snap.href, outboundInit);
   } catch {
@@ -893,11 +1049,12 @@ async function ship(path: string, method: string, snap: RequestMeta, localBody: 
       // A practice label asks Pitney Bowes nothing, so there are no prices.
       if (method === "POST" && orderMatch[2] === "/prices") return json({ prices: {} });
       if (method === "POST" && orderMatch[2] === "/labels") {
-        const request = await readJson(snap, localBody);
-        if (snap.signal?.aborted) {
+        const parsed = await readJson(snap, localBody);
+        if (snap.signal?.aborted || (!parsed.ok && parsed.aborted)) {
           releaseLocalReader(localBody, true);
           return json({ error: { code: "INTERNAL", message: "aborted" } }, 503);
         }
+        const request = parsed.ok ? parsed.value : {};
         if (request.version !== current.version) throw new ShipError(409, "STALE", "This order changed. Open it again.");
         if (current.label) throw new ShipError(409, "LABEL_EXISTS", "This order already has a label. Cancel it to make another.");
         if (current.addressProblem) throw new ShipError(409, "ADDRESS", current.addressProblem);
@@ -947,8 +1104,24 @@ async function ship(path: string, method: string, snap: RequestMeta, localBody: 
 
 type RequestInitWithDuplex = RequestInit & { duplex?: "half" };
 
+type RequestInitSnapshot = Readonly<{
+  method: string | undefined;
+  signal: AbortSignal | null | undefined;
+  redirect: RequestRedirect | undefined;
+  credentials: RequestCredentials | undefined;
+  mode: RequestMode | undefined;
+  integrity: string | undefined;
+  referrer: string | undefined;
+  referrerPolicy: ReferrerPolicy | undefined;
+  keepalive: boolean | undefined;
+  cache: RequestCache | undefined;
+  duplex: "half" | undefined;
+  body: BodyInit | null | undefined;
+}>;
+
 type RequestMeta = Readonly<{
   url: URL;
+  hostname: string;
   origin: string;
   href: string;
   canonicalHref: string;
@@ -967,6 +1140,7 @@ type RequestMeta = Readonly<{
   cache: RequestCache | undefined;
   duplex: "half" | undefined;
   rawBody: BodyInit | null | undefined;
+  rawInit: RequestInitSnapshot;
 }>;
 
 type LocalBodySnapshot = Readonly<{
@@ -1037,74 +1211,125 @@ function lockUndisturbedStream(
   }
 }
 
+function canonicalHostname(url: URL): string {
+  return url.hostname.toLowerCase().replace(/\.+$/u, "");
+}
+
 function canonicalOrigin(url: URL): string {
   if (!url.hostname.endsWith(".")) return url.origin;
   const host = url.hostname.replace(/\.+$/u, "");
   return `${url.protocol}//${host}${url.port ? `:${url.port}` : ""}`;
 }
 
-function extractAuthorization(input: RequestInfo | URL, init: RequestInit | undefined): string | null {
-  try {
-    return new Headers(init?.headers !== undefined ? init.headers : input instanceof Request ? input.headers : undefined).get("authorization");
-  } catch {
-    return null;
-  }
+function captureRawInit(init: RequestInit | undefined): RequestInitSnapshot {
+  return {
+    method: init?.method,
+    signal: init?.signal,
+    redirect: init?.redirect,
+    credentials: init?.credentials,
+    mode: init?.mode,
+    integrity: init?.integrity,
+    referrer: init?.referrer,
+    referrerPolicy: init?.referrerPolicy,
+    keepalive: init?.keepalive,
+    cache: init?.cache,
+    duplex: (init as RequestInitWithDuplex | undefined)?.duplex,
+    body: init?.body,
+  };
 }
 
-/** Captures immutable request metadata synchronously before routing, with zero body allocation. */
-function snapshotMeta(input: RequestInfo | URL, init: RequestInit | undefined): RequestMeta | null {
+function passThroughInitFrom(rawInit: RequestInitSnapshot, headers: Headers): RequestInitWithDuplex {
+  return {
+    ...(rawInit.method !== undefined ? { method: rawInit.method } : {}),
+    headers,
+    ...(rawInit.signal !== undefined ? { signal: rawInit.signal } : {}),
+    ...(rawInit.redirect !== undefined ? { redirect: rawInit.redirect } : {}),
+    ...(rawInit.credentials !== undefined ? { credentials: rawInit.credentials } : {}),
+    ...(rawInit.mode !== undefined ? { mode: rawInit.mode } : {}),
+    ...(rawInit.integrity !== undefined ? { integrity: rawInit.integrity } : {}),
+    ...(rawInit.referrer !== undefined ? { referrer: rawInit.referrer } : {}),
+    ...(rawInit.referrerPolicy !== undefined ? { referrerPolicy: rawInit.referrerPolicy } : {}),
+    ...(rawInit.keepalive !== undefined ? { keepalive: rawInit.keepalive } : {}),
+    ...(rawInit.cache !== undefined ? { cache: rawInit.cache } : {}),
+    ...(rawInit.duplex !== undefined ? { duplex: rawInit.duplex } : {}),
+    ...(rawInit.body !== undefined ? { body: rawInit.body } : {}),
+  };
+}
+
+function passThroughToRealFetch(realFetch: typeof fetch, input: RequestInfo | URL, snap: RequestMeta): Promise<Response> {
+  const forwardedInit = passThroughInitFrom(snap.rawInit, snap.headers);
+  return input instanceof Request ? realFetch(input, forwardedInit) : realFetch(snap.href, forwardedInit);
+}
+
+type CapturedRequest =
+  | Readonly<{ kind: "parsed"; snap: RequestMeta }>
+  | Readonly<{ kind: "unparsed"; rawHref: string; headers: Headers; authInfo: AuthClassification; rawInit: RequestInitSnapshot }>;
+
+/**
+ * Reads caller-owned `input` URL and `init` properties ONCE synchronously (zero body allocation,
+ * preventing getter TOCTOU and single-use header iterator loss).
+ */
+function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined): CapturedRequest {
+  const isRequest = input instanceof Request;
   const rawHref = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const rawHeaders = init?.headers;
+  const headers = new Headers(rawHeaders !== undefined ? rawHeaders : isRequest ? input.headers : undefined);
+  const rawInit = captureRawInit(init);
+  const authorization = headers.get("authorization");
+  const authInfo = classifyAuthorization(authorization);
   let url: URL;
   try {
     url = new URL(rawHref);
   } catch {
-    return null;
+    return { kind: "unparsed", rawHref, headers, authInfo, rawInit };
   }
-  const isRequest = input instanceof Request;
+  const hostname = canonicalHostname(url);
   const origin = canonicalOrigin(url);
   const canonicalHref = url.hostname.endsWith(".") ? `${origin}${url.pathname}${url.search}${url.hash}` : url.href;
-  const method = (init?.method ?? (isRequest ? input.method : "GET")).toUpperCase();
-  const headers = new Headers(init?.headers !== undefined ? init.headers : isRequest ? input.headers : undefined);
-  const authorization = headers.get("authorization");
-  const signal = init?.signal !== undefined ? init.signal : isRequest ? input.signal : undefined;
-  const redirect = init?.redirect ?? (isRequest ? input.redirect : undefined);
-  const credentials = init?.credentials ?? (isRequest ? input.credentials : undefined);
-  const mode = init?.mode ?? (isRequest && input.mode !== "navigate" ? input.mode : undefined);
-  const integrity = init?.integrity !== undefined ? init.integrity : isRequest ? (input.integrity || undefined) : undefined;
-  const referrer = init?.referrer !== undefined
-    ? init.referrer
+  const method = (rawInit.method ?? (isRequest ? input.method : "GET")).toUpperCase();
+  const signal = rawInit.signal !== undefined ? rawInit.signal : isRequest ? input.signal : undefined;
+  const redirect = rawInit.redirect ?? (isRequest ? input.redirect : undefined);
+  const credentials = rawInit.credentials ?? (isRequest ? input.credentials : undefined);
+  const mode = rawInit.mode ?? (isRequest && input.mode !== "navigate" ? input.mode : undefined);
+  const integrity = rawInit.integrity !== undefined ? rawInit.integrity : isRequest ? (input.integrity || undefined) : undefined;
+  const referrer = rawInit.referrer !== undefined
+    ? rawInit.referrer
     : isRequest && input.referrer !== "about:client" ? input.referrer : undefined;
-  const referrerPolicy = init?.referrerPolicy !== undefined
-    ? init.referrerPolicy
+  const referrerPolicy = rawInit.referrerPolicy !== undefined
+    ? rawInit.referrerPolicy
     : isRequest ? (input.referrerPolicy || undefined) : undefined;
-  const keepalive = init?.keepalive !== undefined
-    ? init.keepalive
+  const keepalive = rawInit.keepalive !== undefined
+    ? rawInit.keepalive
     : isRequest && input.keepalive ? true : undefined;
-  const cache = init?.cache !== undefined
-    ? init.cache
+  const cache = rawInit.cache !== undefined
+    ? rawInit.cache
     : isRequest && "cache" in input && input.cache !== undefined && input.cache !== "default" ? input.cache : undefined;
-  const duplex = (init as RequestInitWithDuplex | undefined)?.duplex;
 
   return {
-    url,
-    origin,
-    href: url.href,
-    canonicalHref,
-    method,
-    headers,
-    authorization,
-    authInfo: classifyAuthorization(authorization),
-    signal,
-    redirect,
-    credentials,
-    mode,
-    integrity,
-    referrer,
-    referrerPolicy,
-    keepalive,
-    cache,
-    duplex,
-    rawBody: init?.body,
+    kind: "parsed",
+    snap: {
+      url,
+      hostname,
+      origin,
+      href: url.href,
+      canonicalHref,
+      method,
+      headers,
+      authorization,
+      authInfo,
+      signal,
+      redirect,
+      credentials,
+      mode,
+      integrity,
+      referrer,
+      referrerPolicy,
+      keepalive,
+      cache,
+      duplex: rawInit.duplex,
+      rawBody: rawInit.body,
+      rawInit,
+    },
   };
 }
 
@@ -1186,6 +1411,16 @@ function isConfiguredPaymentsOrigin(env: Record<string, unknown>, origin: string
   }
 }
 
+function isConfiguredPaymentsHost(env: Record<string, unknown>, hostname: string): boolean {
+  const config = readPaymentsConfig(env);
+  if (!config) return false;
+  try {
+    return canonicalHostname(new URL(config.baseUrl)) === hostname;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Wraps fetch so the plugins' DinkusKit.com, Payments and Ship calls are
  * answered here. Calls this stand-in did not start (the playground's own test
@@ -1210,7 +1445,7 @@ function playgroundSiteOrigin(requestOrigin: string): string {
   const configured = typeof process !== "undefined" ? process.env.EMDASH_SITE_URL : undefined;
   try { return configured ? new URL(configured).origin : requestOrigin; } catch { return requestOrigin; }
 }
-const STAND_IN_HOSTS = new Set(["dinkuskit.com", "payments.dinkuskit.com", "ship.dinkuskit.com"]);
+const STAND_IN_HOSTS = new Set([DINKUSKIT_HOST, PAYMENTS_HOST, SHIP_HOST]);
 
 /**
  * EmDash looks up a plugin's host before each call, to refuse private
@@ -1228,15 +1463,16 @@ export function playgroundDinkusKitFetch(
   options: { env: () => Record<string, unknown>; origin: () => string },
 ): typeof fetch {
   return async (input, init) => {
-    const snap = snapshotMeta(input, init);
-    if (!snap) {
-      const fallbackAuth = classifyAuthorization(extractAuthorization(input, init));
-      if (fallbackAuth.hasStandInJwt || fallbackAuth.hasStandInKey) {
+    const captured = captureRequest(input, init);
+    if (captured.kind === "unparsed") {
+      if (captured.authInfo.hasStandInJwt || captured.authInfo.hasStandInKey) {
         return json({ error: "invalid_token" }, 401);
       }
-      return realFetch(input, init);
+      const forwardedInit = passThroughInitFrom(captured.rawInit, captured.headers);
+      return input instanceof Request ? realFetch(input, forwardedInit) : realFetch(captured.rawHref, forwardedInit);
     }
-    const { url, origin, canonicalHref, method, authInfo } = snap;
+    const { snap } = captured;
+    const { url, hostname, origin, canonicalHref, method, authInfo } = snap;
     if (origin === DOH_ORIGIN && url.pathname === "/dns-query") {
       if (authInfo.hasStandInJwt || authInfo.hasStandInKey) {
         if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
@@ -1244,9 +1480,14 @@ export function playgroundDinkusKitFetch(
       }
       const answered = dnsAnswer(url.searchParams.get("name"), url.searchParams.get("type"));
       if (answered) return answered;
-      return realFetch(input, init);
+      return passThroughToRealFetch(realFetch, input, snap);
     }
-    if (origin === DINKUSKIT_ORIGIN) {
+    if (hostname === DINKUSKIT_HOST) {
+      if (origin !== DINKUSKIT_ORIGIN) {
+        if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
+        if (authInfo.hasStandInJwt || authInfo.hasStandInKey) return json({ error: "invalid_token" }, 401);
+        return json({ error: "https_required" }, 403);
+      }
       if (canonicalHref === CONNECT_URL && method === "POST") {
         return connect(snap, snapshotLocalBody(input, snap, true));
       }
@@ -1270,7 +1511,7 @@ export function playgroundDinkusKitFetch(
           }
           return storePass(authInfo.exactStandInKeyClientId, snap, snapshotLocalBody(input, snap, true), options.env());
         }
-        return realFetch(input, init);
+        return passThroughToRealFetch(realFetch, input, snap);
       }
       if (url.pathname === COMMERCE_SETTINGS_PATH) {
         if (authInfo.hasStandInKey) {
@@ -1278,56 +1519,80 @@ export function playgroundDinkusKitFetch(
           return json({ error: "invalid_token" }, 401);
         }
         if (authInfo.hasStandInJwt) {
-          const auth = await verifyStandInBearer(authInfo, COMMERCE_SETTINGS_GATE);
+          const claims = await verifyStandInBearer(authInfo, COMMERCE_SETTINGS_GATE);
           if (snap.signal?.aborted) {
             cancelUndisturbedBodyStream(input, snap);
             return json({ error: "temporarily_unavailable" }, 503);
           }
-          if (auth === "valid") {
+          if (claims !== null) {
             if (method !== "GET") return json({ error: "method_not_allowed" }, 405);
             return commerceSettings(options.env(), playgroundSiteOrigin(options.origin()));
           }
           return json({ error: "invalid_token" }, 401);
         }
-        return realFetch(input, init);
+        return passThroughToRealFetch(realFetch, input, snap);
       }
       // Never leak a request carrying a stand-in JWT or local store key to real dinkuskit.com on other paths/methods.
       if (authInfo.hasStandInJwt || authInfo.hasStandInKey) {
         if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
         return json({ error: "invalid_token" }, 401);
       }
-      return realFetch(input, init);
+      return passThroughToRealFetch(realFetch, input, snap);
     }
-    if (origin === PAYMENTS_ORIGIN || isConfiguredPaymentsOrigin(options.env(), origin)) {
+    const env = options.env();
+    if (hostname === PAYMENTS_HOST || isConfiguredPaymentsHost(env, hostname)) {
       if (authInfo.hasStandInKey) {
         if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
         return json({ error: "invalid_token" }, 401);
       }
+      if (origin !== PAYMENTS_ORIGIN && !isConfiguredPaymentsOrigin(env, origin)) {
+        if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
+        if (authInfo.hasStandInJwt) return json({ error: "invalid_token" }, 401);
+        return json({ error: { code: "UNAVAILABLE", message: "Playground checkout is unavailable." } }, 503);
+      }
       if (authInfo.hasStandInJwt) {
-        if (origin !== PAYMENTS_ORIGIN) {
-          if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
-          return json({ error: "invalid_token" }, 401);
-        }
-        const localBody = snapshotLocalBody(input, snap, false);
+        const isCheckoutPost =
+          method === "POST" &&
+          (url.pathname === "/v1/checkout/session" || url.pathname === "/v1/checkout/lookup") &&
+          isCheckoutEnabled(env) &&
+          checkoutVisitorReady(url.pathname) &&
+          !hasOversizedContentLength(snap.headers, MAX_PAYMENTS_REQUEST_BYTES);
+        const localBody = snapshotLocalBody(input, snap, isCheckoutPost);
         try {
-          const auth = await verifyStandInBearer(authInfo, PAYMENTS_GATE);
+          const claims = await verifyStandInBearer(authInfo, PAYMENTS_GATE);
           if (snap.signal?.aborted) {
             releaseLocalReader(localBody, true);
             return json({ error: { code: "UNAVAILABLE", message: "Playground checkout is unavailable." } }, 503);
           }
-          if (auth === "valid") {
+          if (!claims) {
             releaseLocalReader(localBody, false);
-            return payments(url.pathname, method, options.env());
+            return json({ error: "invalid_token" }, 401);
+          }
+          if (claims.playground_checkout === true) {
+            if (claims.scope !== "payments:checkout") {
+              releaseLocalReader(localBody, false);
+              return json({ error: "invalid_token" }, 401);
+            }
+            return await guardedPayments(realFetch, env, input, snap, { swapRealPass: true, lockedLocalBody: localBody });
+          }
+          if (origin !== PAYMENTS_ORIGIN) {
+            releaseLocalReader(localBody, false);
+            return json({ error: "invalid_token" }, 401);
           }
           releaseLocalReader(localBody, false);
-          return json({ error: "invalid_token" }, 401);
+          return payments(url.pathname, method, env);
         } finally {
           releaseLocalReader(localBody, Boolean(snap.signal?.aborted));
         }
       }
-      return guardedPayments(realFetch, options.env(), input, snap);
+      return guardedPayments(realFetch, env, input, snap);
     }
-    if (origin === SHIP_ORIGIN) {
+    if (hostname === SHIP_HOST) {
+      if (origin !== SHIP_ORIGIN) {
+        if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
+        if (authInfo.hasStandInJwt || authInfo.hasStandInKey) return json({ error: "invalid_token" }, 401);
+        return json({ error: "https_required" }, 403);
+      }
       if (authInfo.hasStandInKey) {
         if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
         return json({ error: "invalid_token" }, 401);
@@ -1336,24 +1601,24 @@ export function playgroundDinkusKitFetch(
         const isLabelPost = method === "POST" && /^\/v1\/admin\/orders\/[^/]+\/labels$/u.test(url.pathname);
         const localBody = snapshotLocalBody(input, snap, isLabelPost);
         try {
-          const auth = await verifyStandInBearer(authInfo, SHIP_GATE);
+          const claims = await verifyStandInBearer(authInfo, SHIP_GATE);
           if (snap.signal?.aborted) {
             releaseLocalReader(localBody, true);
             return json({ error: { code: "INTERNAL", message: "aborted" } }, 503);
           }
-          if (auth === "valid") return await ship(url.pathname, method, snap, localBody, options.origin());
+          if (claims !== null) return await ship(url.pathname, method, snap, localBody, options.origin());
           releaseLocalReader(localBody, false);
           return json({ error: "invalid_token" }, 401);
         } finally {
           releaseLocalReader(localBody, Boolean(snap.signal?.aborted));
         }
       }
-      return realFetch(input, init);
+      return passThroughToRealFetch(realFetch, input, snap);
     }
     if (authInfo.hasStandInJwt || authInfo.hasStandInKey) {
       if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
       return json({ error: "invalid_token" }, 401);
     }
-    return realFetch(input, init);
+    return passThroughToRealFetch(realFetch, input, snap);
   };
 }

@@ -72,7 +72,7 @@ describe("the pretend DinkusKit sets up the visitor's Commerce (template-one-bui
     }
   });
 
-  it("gives Commerce's checkout pass from the playground's real key, and none when checkout is off", async () => {
+  it("mints a local stand-in checkout pass from Commerce's key and swaps in the real playground pass only inside guarded visitor checkout", async () => {
     const pass = realPass();
     const passes = vi.fn(async (_url: string, init: RequestInit) => {
       expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${env.PAYMENTS_STORE_KEY}`);
@@ -82,15 +82,46 @@ describe("the pretend DinkusKit sets up the visitor's Commerce (template-one-bui
     vi.stubGlobal("fetch", passes);
     const key = await standInStoreKey("dinkus-commerce-emdash");
     const ask = post({ site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" }, key);
-    const answer = await (await standIn(env).fetch("https://dinkuskit.com/api/store-passes", ask)).json() as { access_token: string; expires_in: number };
-    expect(answer.access_token).toBe(pass);
+    const expiresAt = Math.floor(Date.now() / 1000) + 1800;
+    const network = vi.fn(async (_url: string, init: RequestInit) =>
+      Response.json({ outcome: "open", attemptId: JSON.parse(init.body as string).attemptId, session: { sessionId: "cs_test_1", expiresAt } }));
+    const { fetch } = standIn(env, network as never);
+    const answer = await (await fetch("https://dinkuskit.com/api/store-passes", ask)).json() as { access_token: string; expires_in: number };
+    // Never hands the raw real playground Payments JWT back to storePass callers.
+    expect(answer.access_token).not.toBe(pass);
     expect(answer.expires_in).toBeGreaterThan(250);
+    expect(passes).not.toHaveBeenCalled();
+
+    // Outside a visitor checkout request, the stand-in checkout pass is refused without touching PAYMENTS_STORE_KEY.
+    expect((await fetch("https://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: `Bearer ${answer.access_token}` },
+      body: JSON.stringify({ attemptId: "att_no_visitor" }),
+    })).status).toBe(503);
+    expect(passes).not.toHaveBeenCalled();
+
+    // Inside an active visitor checkout session, guardedPayments swaps in the real playground pass.
+    const session = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      fetch("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${answer.access_token}` },
+        body: JSON.stringify({ attemptId: "att_swapped" }),
+      }), bindings);
+    expect(session.status).toBe(200);
     expect(passes).toHaveBeenCalledTimes(1);
+    expect(new Headers((network.mock.calls[0] as unknown as [string, RequestInit])[1].headers).get("authorization")).toBe(`Bearer ${pass}`);
+
     const off = await standIn({ ...env, DINKUS_CHECKOUT_ENABLED: "0" }).fetch("https://dinkuskit.com/api/store-passes", ask);
     expect(off.status).toBe(403);
     resetStorePassCache();
     vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 401 })));
-    expect((await standIn(env).fetch("https://dinkuskit.com/api/store-passes", ask)).status).toBe(503);
+    const failedSwap = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      fetch("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${answer.access_token}` },
+        body: JSON.stringify({ attemptId: "att_swap_fail" }),
+      }), bindings);
+    expect(failedSwap.status).toBe(503);
   });
 
   it("puts Commerce's real-pass Payments calls through the playground's checkout guard", async () => {

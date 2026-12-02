@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { APIContext } from "astro";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CatalogIntegrityProbeRecord } from "@dinkuskit/commerce";
@@ -235,19 +236,32 @@ function paidCheckout(couponMinor: string, currency = "USD"): GuestCheckoutProje
   };
 }
 
+function pkcePair(seed: string): { verifier: string; challenge: string } {
+  const verifier = `pkce_verifier_${seed}`;
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  return { verifier, challenge };
+}
+
 describe("slice B state-machine guards", () => {
   it("verifies ES256 signatures and rejects attacker-signed ES256 tokens, cross-audience passes, wrong scopes, and expired passes", async () => {
     const { network, standIn } = standInHarness(ENABLED_CHECKOUT_ENV);
     const issueConnectPass = async (clientId: string, service: string) => {
+      const { verifier, challenge } = pkcePair(`${clientId}_${service}`);
       const started = await (await standIn("https://dinkuskit.com/api/store-connections", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ protocol_version: 2, client_id: clientId, service }),
+        body: JSON.stringify({
+          protocol_version: 2,
+          client_id: clientId,
+          service,
+          code_challenge: challenge,
+          code_challenge_method: "S256",
+        }),
       })).json() as { connection_id: string };
       return await (await standIn("https://dinkuskit.com/api/store-connections/token", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ client_id: clientId, connection_id: started.connection_id, code_verifier: "verifier" }),
+        body: JSON.stringify({ client_id: clientId, connection_id: started.connection_id, code_verifier: verifier }),
       })).json() as { access_token: string; store_key: string };
     };
 
@@ -439,10 +453,17 @@ describe("slice B state-machine guards", () => {
     expect(network).not.toHaveBeenCalled();
 
     // Local POST handlers accept a Request carrying its own JSON body (no init) and lock its stream synchronously across auth/key await.
+    const reqPkce = pkcePair("ship_from_req");
     const connectReq = new Request("https://dinkuskit.com/api/store-connections", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship" }),
+      body: JSON.stringify({
+        protocol_version: 2,
+        client_id: "dinkus-ship-emdash",
+        service: "ship",
+        code_challenge: reqPkce.challenge,
+        code_challenge_method: "S256",
+      }),
     });
     const connectFromReq = await standIn(connectReq);
     expect(connectFromReq.status).toBe(200);
@@ -450,9 +471,15 @@ describe("slice B state-machine guards", () => {
     const tokenFromReq = await standIn(new Request("https://dinkuskit.com/api/store-connections/token", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id, code_verifier: "v" }),
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id, code_verifier: reqPkce.verifier }),
     }));
     expect(tokenFromReq.status).toBe(200);
+    // Single-use Connect consumption: replaying the same connection_id fails with 400.
+    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id, code_verifier: reqPkce.verifier }),
+    })).status).toBe(400);
     const passReq = new Request("https://dinkuskit.com/api/store-passes", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${shipKey}` },
@@ -461,6 +488,49 @@ describe("slice B state-machine guards", () => {
     const passFromReqPromise = standIn(passReq);
     await expect(passReq.text()).rejects.toThrow();
     expect((await passFromReqPromise).status).toBe(200);
+
+    // Connect rejects unissued connection_id, cross-client exchange, PKCE mismatch, invalid code_challenge, and expired connections.
+    expect((await standIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship", code_challenge: "too-short" }),
+    })).status).toBe(400);
+    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: "unissued_conn", code_verifier: reqPkce.verifier }),
+    })).status).toBe(400);
+    const pkceCheck = pkcePair("pkce_checks");
+    const pkceStarted = await (await standIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        protocol_version: 2,
+        client_id: "dinkus-payments-emdash",
+        service: "payments",
+        code_challenge: pkceCheck.challenge,
+      }),
+    })).json() as { connection_id: string };
+    // Cross-client exchange must fail.
+    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: pkceStarted.connection_id, code_verifier: pkceCheck.verifier }),
+    })).status).toBe(400);
+    // Wrong PKCE verifier must fail.
+    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: pkceStarted.connection_id, code_verifier: "wrong-verifier" }),
+    })).status).toBe(400);
+    // Expired connection must fail even with matching client_id and verifier.
+    const expireSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000);
+    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: pkceStarted.connection_id, code_verifier: pkceCheck.verifier }),
+    })).status).toBe(400);
+    expireSpy.mockRestore();
 
     // Ship Connect issues audience "dinkus-ship" with scope "ship:admin", accepted directly on local Ship routes and rejected at Payments.
     const shipConnect = await issueConnectPass("dinkus-ship-emdash", "ship");
@@ -480,15 +550,20 @@ describe("slice B state-machine guards", () => {
     })).status).toBe(401);
     expect(network).not.toHaveBeenCalled();
 
-    // Local credentials (JWT or store key) NEVER leak to third-party origins, DoH, or relative URLs, even when quoted or delimiter-wrapped.
+    // Local credentials (JWT or store key) NEVER leak to third-party origins, DoH, or relative URLs,
+    // even when quoted, delimiter-wrapped, or concatenated without whitespace (e.g. Bearerdk_store_..., BearereyJ...).
     const localCredentialVariants = [
       `Bearer ${shipPass.access_token}`,
       `Bearer "${shipPass.access_token}"`,
       `Bearer '${shipPass.access_token}'`,
+      `Bearer${shipPass.access_token}`,
+      `Token${shipPass.access_token}`,
       `Custom token="${shipPass.access_token}"`,
       `Bearer ${shipKey}`,
       `Bearer "${shipKey}"`,
       `Bearer '${shipKey}'`,
+      `Bearer${shipKey}`,
+      `Token${shipKey}`,
       `Custom token="${shipKey}"`,
     ];
     for (const authHeader of localCredentialVariants) {
@@ -502,10 +577,15 @@ describe("slice B state-machine guards", () => {
         body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "ship:admin", audience: "dinkus-ship" }),
       })).status).not.toBe(599);
     }
-    // Quoted local store key must be rejected with 401 at /api/store-passes (never accepted as a valid bearer).
+    // Quoted or unspaced local store key must be rejected with 401 at /api/store-passes (never accepted as a valid bearer).
     expect((await standIn("https://dinkuskit.com/api/store-passes", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer "${shipKey}"` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "ship:admin", audience: "dinkus-ship" }),
+    })).status).toBe(401);
+    expect((await standIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer${shipKey}` },
       body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "ship:admin", audience: "dinkus-ship" }),
     })).status).toBe(401);
     expect(network).not.toHaveBeenCalled();
@@ -515,14 +595,39 @@ describe("slice B state-machine guards", () => {
       expect((await standIn("https://dinkuskit.com/api/store-connections", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ protocol_version: 2, client_id: badClientId, service: "payments" }),
+        body: JSON.stringify({ protocol_version: 2, client_id: badClientId, service: "payments", code_challenge: reqPkce.challenge }),
       })).status).toBe(400);
       expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ client_id: badClientId, connection_id: "conn_1", code_verifier: "v" }),
+        body: JSON.stringify({ client_id: badClientId, connection_id: "conn_1", code_verifier: reqPkce.verifier }),
       })).status).toBe(400);
     }
+
+    // Independently aborted body streams (AbortError while snap.signal remains active) return 503 (never 400/403).
+    const abortingStream = () => new ReadableStream<Uint8Array>({
+      pull() {
+        return Promise.reject(new DOMException("stream aborted", "AbortError"));
+      },
+    }, { highWaterMark: 0 });
+    expect((await standIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: abortingStream(),
+      duplex: "half",
+    } as RequestInit)).status).toBe(503);
+    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: abortingStream(),
+      duplex: "half",
+    } as RequestInit)).status).toBe(503);
+    expect((await standIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${shipKey}` },
+      body: abortingStream(),
+      duplex: "half",
+    } as RequestInit)).status).toBe(503);
 
     // Aborting during a streamed read or immediately after readJson in connect/connectToken returns 503 (never 400 and never mints credentials).
     const connectAbort = new AbortController();
@@ -551,28 +656,55 @@ describe("slice B state-machine guards", () => {
     expect((await tokenStreamResPromise).status).toBe(503);
     expect(tokenStream.wasCancelled()).toBe(true);
 
-    // Aborting right after calling connectToken with a string body cancels before recordConnected/token minting (503, no credentials).
+    // Aborting right after calling connectToken with a valid issued connection cancels before consuming it or minting credentials (503).
+    const postParsePkce = pkcePair("post_parse_abort");
+    const postParseStarted = await (await standIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        protocol_version: 2,
+        client_id: "dinkus-payments-emdash",
+        service: "payments",
+        code_challenge: postParsePkce.challenge,
+      }),
+    })).json() as { connection_id: string };
     const postParseAbort = new AbortController();
     const postParsePromise = standIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: "conn_1", code_verifier: "v" }),
+      body: JSON.stringify({
+        client_id: "dinkus-payments-emdash",
+        connection_id: postParseStarted.connection_id,
+        code_verifier: postParsePkce.verifier,
+      }),
       signal: postParseAbort.signal,
     });
     postParseAbort.abort();
     const postParseRes = await postParsePromise;
     expect(postParseRes.status).toBe(503);
     expect(await postParseRes.json()).toEqual({ error: "temporarily_unavailable" });
+    // Because the aborted exchange never consumed connection_id, a subsequent non-aborted exchange still succeeds.
+    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_id: "dinkus-payments-emdash",
+        connection_id: postParseStarted.connection_id,
+        code_verifier: postParsePkce.verifier,
+      }),
+    })).status).toBe(200);
 
-    // A genuinely foreign (non-STAND_IN_KID) request forwards synchronously to realFetch(input, init) with zero body copy,
-    // preserving case-sensitive extension methods and inherited Request navigation mode.
-    const syncSnapshots: { href: string; auth: string | null; method: string | undefined; bodyRef: unknown; mode: string | undefined }[] = [];
+    // A genuinely foreign (non-STAND_IN_KID) request forwards synchronously to realFetch with the exact inspected URL/headers,
+    // zero body copy, preserving case-sensitive extension methods and inherited Request navigation mode,
+    // and resisting getter TOCTOU and single-use header iterators.
+    const syncSnapshots: { href: string; auth: string | null; custom: string | null; method: string | undefined; bodyRef: unknown; mode: string | undefined }[] = [];
     const syncNetwork = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const targetHref = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const hdrs = new Headers(init?.headers !== undefined ? init.headers : input instanceof Request ? input.headers : undefined);
       syncSnapshots.push({
         href: targetHref,
         auth: hdrs.get("authorization"),
+        custom: hdrs.get("x-once"),
         method: init?.method,
         bodyRef: init?.body,
         mode: init?.mode,
@@ -591,7 +723,6 @@ describe("slice B state-machine guards", () => {
       headers: sharedHeaders,
       body: rawUpload,
     });
-    // realFetch was already invoked synchronously before standIn returned, so later caller mutations do not race auth.
     expect(syncNetwork).toHaveBeenCalledTimes(1);
     sharedUrl.href = "https://evil.example/swapped";
     sharedHeaders.set("authorization", "Bearer mutated.after.call");
@@ -599,18 +730,69 @@ describe("slice B state-machine guards", () => {
     expect(syncSnapshots[0]).toEqual({
       href: "https://ship.dinkuskit.com/v1/admin/orders",
       auth: "Bearer foreign.real.token",
+      custom: null,
       method: "PropFind",
       bodyRef: rawUpload,
       mode: undefined,
     });
 
-    // Inherited navigation Request passes through without forcing RequestInit.mode = "navigate" or cloning an aborted upload.
+    // Getter TOCTOU on init.headers: getter is read ONCE so a 2nd read cannot swap in a local credential.
+    let headerReads = 0;
+    const toctouInit: RequestInit = {
+      get headers() {
+        headerReads += 1;
+        return headerReads === 1
+          ? { authorization: "Bearer foreign.first.read" }
+          : { authorization: `Bearer ${shipKey}` };
+      },
+    };
+    expect((await syncStandIn("https://example.com/toctou", toctouInit)).status).toBe(599);
+    expect(headerReads).toBe(1);
+    expect(syncSnapshots[1]?.auth).toBe("Bearer foreign.first.read");
+
+    // Single-use header iterator is consumed ONCE into snap.headers and forwarded intact to realFetch.
+    function* singleUseHeaders(): Generator<[string, string]> {
+      yield ["authorization", "Bearer foreign.iter.token"];
+      yield ["x-once", "preserved"];
+    }
+    expect((await syncStandIn("https://example.com/iter", {
+      headers: singleUseHeaders() as unknown as HeadersInit,
+    })).status).toBe(599);
+    expect(syncSnapshots[2]?.auth).toBe("Bearer foreign.iter.token");
+    expect(syncSnapshots[2]?.custom).toBe("preserved");
+
+    // Inherited navigation Request passes through without forcing RequestInit.mode = "navigate".
     const navReq = new Request("https://example.com/page");
     Object.defineProperty(navReq, "mode", { value: "navigate" });
     const navRes = await syncStandIn(navReq);
     expect(navRes.status).toBe(599);
-    expect(syncNetwork.mock.calls[1]![0]).toBe(navReq);
-    expect(syncNetwork.mock.calls[1]![1]).toBeUndefined();
+    expect(syncNetwork.mock.calls[3]![0]).toBe(navReq);
+    expect(syncNetwork.mock.calls[3]![1]?.mode).toBeUndefined();
+
+    // Plaintext http:// to Payments, DinkusKit.com, or Ship (including trailing dot) never reaches realFetch.
+    const syncCallsBeforeHttp = syncNetwork.mock.calls.length;
+    const httpBody = stalledStream();
+    expect((await syncStandIn("http://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass" },
+      body: httpBody.stream,
+      duplex: "half",
+    } as RequestInit)).status).toBe(503);
+    expect(httpBody.wasPulled()).toBe(false);
+    expect((await syncStandIn("http://payments.dinkuskit.com./v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass" },
+      body: "{}",
+    })).status).toBe(503);
+    expect((await syncStandIn("http://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { authorization: "Bearer dk_store_foreign" },
+      body: "{}",
+    })).status).toBe(403);
+    expect((await syncStandIn("http://ship.dinkuskit.com/v1/admin/orders", {
+      headers: { authorization: "Bearer foreign.token" },
+    })).status).toBe(403);
+    expect(syncNetwork.mock.calls.length).toBe(syncCallsBeforeHttp);
 
     // Verifier exception on a recognized STAND_IN_KID must fail closed locally (401) and never leak to realFetch.
     network.mockClear();
@@ -686,15 +868,22 @@ describe("slice B state-machine guards", () => {
     const bindings = memoryBindings();
 
     // Omitting Authorization in init.headers drops a stand-in Payments token from Request.headers.
+    const statusPkce = pkcePair("payments_status");
     const started = await (await enabledStandIn("https://dinkuskit.com/api/store-connections", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments" }),
+      body: JSON.stringify({
+        protocol_version: 2,
+        client_id: "dinkus-payments-emdash",
+        service: "payments",
+        code_challenge: statusPkce.challenge,
+        code_challenge_method: "S256",
+      }),
     })).json() as { connection_id: string };
     const approved = await (await enabledStandIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started.connection_id, code_verifier: "v" }),
+      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started.connection_id, code_verifier: statusPkce.verifier }),
     })).json() as { access_token: string };
     const authedStatusReq = new Request("https://payments.dinkuskit.com/v1/status", {
       headers: { authorization: `Bearer ${approved.access_token}` },
