@@ -340,11 +340,57 @@ describe("slice B state-machine guards", () => {
     expect(forgedShip.status).toBe(401);
     expect(network).not.toHaveBeenCalled();
 
-    // A genuinely foreign (non-STAND_IN_KID) bearer still forwards to realFetch with snapshotted URL and headers,
-    // immune to caller mutation across the async verification boundary.
+    // Malformed STAND_IN_KID tokens (empty signature, undecodable payload/sig, alg:none) must fail closed locally (401).
+    const localHead = encodePart({ alg: "ES256", typ: "JWT", kid: STAND_IN_KID });
+    const algNoneHead = encodePart({ alg: "none", typ: "JWT", kid: STAND_IN_KID });
+    const validPayload = encodePart({ iss: "https://dinkuskit.com/account", aud: "dinkus-ship", site_id: PLAYGROUND_SITE_ID, scope: "ship:admin", exp: now + 300 });
+    for (const malformed of [
+      `${localHead}.${validPayload}.`,
+      `${localHead}.!!!.${validPayload}`,
+      `${localHead}.${validPayload}.!!!`,
+      `${algNoneHead}.${validPayload}.sig`,
+    ]) {
+      expect((await standIn("https://ship.dinkuskit.com/v1/admin/orders", {
+        headers: { authorization: `Bearer ${malformed}` },
+      })).status).toBe(401);
+      expect((await standIn("https://dinkuskit.com/api/commerce-settings", {
+        headers: { authorization: `Bearer ${malformed}` },
+      })).status).toBe(401);
+    }
+    expect(network).not.toHaveBeenCalled();
+
+    // Local POST handlers accept a Request carrying its own JSON body (no init).
+    const connectReq = new Request("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship" }),
+    });
+    const connectFromReq = await standIn(connectReq);
+    expect(connectFromReq.status).toBe(200);
+    const { connection_id } = await connectFromReq.json() as { connection_id: string };
+    const tokenFromReq = await standIn(new Request("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id, code_verifier: "v" }),
+    }));
+    expect(tokenFromReq.status).toBe(200);
+    const passFromReq = await standIn(new Request("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${shipKey}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "ship:admin", audience: "dinkus-ship" }),
+    }));
+    expect(passFromReq.status).toBe(200);
+
+    // A genuinely foreign (non-STAND_IN_KID) bearer still forwards to realFetch with snapshotted URL, headers, and duplex.
     const sharedUrl = new URL("https://ship.dinkuskit.com/v1/admin/orders");
     const sharedHeaders = new Headers({ authorization: "Bearer foreign.real.token" });
-    const foreignPromise = standIn(sharedUrl, { method: "GET", headers: sharedHeaders });
+    const passThroughStream = new ReadableStream<Uint8Array>({ start(controller) { controller.close(); } });
+    const foreignPromise = standIn(sharedUrl, {
+      method: "POST",
+      headers: sharedHeaders,
+      body: passThroughStream,
+      duplex: "half",
+    } as RequestInit);
     sharedUrl.href = "https://evil.example/swapped";
     sharedHeaders.set("authorization", "Bearer mutated.after.call");
     const foreignShip = await foreignPromise;
@@ -353,6 +399,7 @@ describe("slice B state-machine guards", () => {
     const [forwardedTarget, forwardedInit] = network.mock.calls[0]!;
     expect(forwardedTarget).toBe("https://ship.dinkuskit.com/v1/admin/orders");
     expect(new Headers(forwardedInit?.headers).get("authorization")).toBe("Bearer foreign.real.token");
+    expect((forwardedInit as RequestInit & { duplex?: string })?.duplex).toBe("half");
 
     // Verifier exception on a recognized STAND_IN_KID must fail closed locally (401) and never leak to realFetch.
     network.mockClear();
@@ -610,7 +657,63 @@ describe("slice B state-machine guards", () => {
     expect(bigStringRes.status).toBe(503);
     expect(enabledNetwork.mock.calls.length).toBe(callsBeforeExplicitBody);
 
-    // 4) Already-aborted Request signal refuses before buffering a stalled body.
+    // 3h) Caller-owned Uint8Array body is copied synchronously before auth yields; mutating it afterwards cannot alter attemptId.
+    const mutableBytes = new TextEncoder().encode(JSON.stringify({ attemptId: "att_immutable_1" }));
+    const mutatedAttemptPromise = withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass", "content-length": String(mutableBytes.byteLength) },
+        body: mutableBytes,
+      }), bindings);
+    mutableBytes.set(new TextEncoder().encode(JSON.stringify({ attemptId: "att_tampered__2" })));
+    const mutatedAttemptRes = await mutatedAttemptPromise;
+    expect(mutatedAttemptRes.status).toBe(200);
+    expect((await mutatedAttemptRes.json() as { attemptId: string }).attemptId).toBe("att_immutable_1");
+    expect(new Headers(capturedInits.at(-1)?.headers).get("content-length")).toBeNull();
+
+    // 3i) Inherited Payments Request stream is locked synchronously so a competing reader cannot steal it across auth await,
+    //     and a producer reusing its chunk scratch buffer does not corrupt earlier bytes.
+    const reuseScratch = new Uint8Array(16);
+    const fullPayload = new TextEncoder().encode(JSON.stringify({ attemptId: "att_reused_buf" }));
+    let offset = 0;
+    const reuseStream = new ReadableStream<Uint8Array>(
+      {
+        pull(streamController) {
+          if (offset >= fullPayload.byteLength) {
+            streamController.close();
+            return;
+          }
+          const slice = fullPayload.subarray(offset, Math.min(offset + 8, fullPayload.byteLength));
+          reuseScratch.fill(0x58);
+          reuseScratch.set(slice, 0);
+          offset += slice.byteLength;
+          streamController.enqueue(reuseScratch.subarray(0, slice.byteLength));
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const lockedReq = new Request("https://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass" },
+      body: reuseStream,
+      duplex: "half",
+    } as RequestInit);
+    const lockedPromise = withCheckoutVisitor("203.0.113.7", "visitor-a", () => enabledStandIn(lockedReq), bindings);
+    await expect(lockedReq.text()).rejects.toThrow();
+    const lockedRes = await lockedPromise;
+    expect(lockedRes.status).toBe(200);
+    expect((await lockedRes.json() as { attemptId: string }).attemptId).toBe("att_reused_buf");
+
+    // 3j) Invalid UTF-8 bytes are rejected with 503 (fatal UTF-8) instead of expanding into U+FFFD replacement chars.
+    const badUtf8Res = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass" },
+        body: new Uint8Array([0xff, 0xfe, 0xfd]),
+      }), bindings);
+    expect(badUtf8Res.status).toBe(503);
+
+    // 4) Already-aborted Request signal refuses before pulling a stalled body AND cancels the producer.
     const abortedController = new AbortController();
     abortedController.abort();
     const abortedBody = stalledStream();
@@ -627,6 +730,7 @@ describe("slice B state-machine guards", () => {
     ]);
     expect(abortedRes.status).toBe(503);
     expect(abortedBody.wasPulled()).toBe(false);
+    expect(abortedBody.wasCancelled()).toBe(true);
   });
 
   it("drops media keys and absolute or relative URLs that traverse out of the public directory", async () => {
@@ -807,6 +911,8 @@ describe("slice B state-machine guards", () => {
     expect(formatCheckoutMoneyValue({ currency: "USD", minor: "1800" })).toBe("$18.00");
     expect(formatCheckoutMoneyValue({ currency: "USD", minor: "9007199254740991" })).toBe("$90,071,992,547,409.91");
     expect(formatCheckoutMoneyValue({ currency: "USD", minor: "-9007199254740991" })).toBe("-$90,071,992,547,409.91");
+    expect(formatCheckoutMoneyValue({ currency: "JPY", minor: "100" })).toBe("¥100");
+    expect(formatCheckoutMoneyValue({ currency: "KWD", minor: "1234" })).toContain("1.234");
     expect(formatCheckoutMoneyValue({ currency: "USD", minor: "9007199254740993" })).toBeNull();
     expect(formatCheckoutMoneyValue({ currency: "US$", minor: "100" })).toBeNull();
   });

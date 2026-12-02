@@ -36,12 +36,22 @@ export function formatCheckoutMoneyValue(value: { currency: string; minor: strin
   if (!/^-?\d+$/u.test(value.minor) || !/^[A-Za-z]{3}$/u.test(value.currency)) return null;
   const minor = Number(value.minor);
   if (!Number.isSafeInteger(minor)) return null;
-  const exact = BigInt(value.minor);
-  const negative = exact < 0n;
-  const absolute = negative ? -exact : exact;
-  const decimal = `${negative ? "-" : ""}${absolute / 100n}.${(absolute % 100n).toString().padStart(2, "0")}` as `${number}`;
   try {
-    return new Intl.NumberFormat("en-US", { style: "currency", currency: value.currency }).format(decimal);
+    const formatter = new Intl.NumberFormat("en-US", { style: "currency", currency: value.currency });
+    const fractionDigits = formatter.resolvedOptions().maximumFractionDigits ?? 2;
+    const exact = BigInt(value.minor);
+    const negative = exact < 0n;
+    const absolute = negative ? -exact : exact;
+    let decimal: string;
+    if (fractionDigits === 0) {
+      decimal = `${negative ? "-" : ""}${absolute}`;
+    } else {
+      const divisor = 10n ** BigInt(fractionDigits);
+      const whole = absolute / divisor;
+      const frac = (absolute % divisor).toString().padStart(fractionDigits, "0");
+      decimal = `${negative ? "-" : ""}${whole}.${frac}`;
+    }
+    return formatter.format(decimal as `${number}`);
   } catch {
     return null;
   }
