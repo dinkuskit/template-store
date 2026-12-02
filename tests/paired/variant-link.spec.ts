@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 const commerce = process.env.DINKUS_PAIRED_RUNTIME_ID ?? "r_fjzjvld3ssb4j63o";
 const headers = { "X-EmDash-Request": "1" };
 
-test("a saved Size link does not open a different Size after the merchant removes its price", async ({ page, browser }, testInfo) => {
+test("a saved Size link redirects browsers to the product page and returns 404 for JSON after the merchant removes its price", async ({ page, browser }, testInfo) => {
   test.setTimeout(180_000);
   const { request } = page;
   expect((await request.get("/_emdash/api/setup/dev-bypass")).ok()).toBe(true);
@@ -52,12 +52,12 @@ test("a saved Size link does not open a different Size after the merchant remove
       const html = await shopper.request.get(link, { maxRedirects: 0 });
       const json = await shopper.request.get(link, { headers: { accept: "application/json" } });
       const result = {
-        browser: { status: html.status(), location: html.headers().location ?? null },
+        browser: { status: html.status(), location: html.headers().location ?? null, cacheControl: html.headers()["cache-control"] ?? null },
         json: { status: json.status(), body: await json.json() },
       };
       await testInfo.attach("saved-size-link", { body: JSON.stringify(result), contentType: "application/json" });
       expect(result).toMatchObject({
-        browser: { status: 404, location: null },
+        browser: { status: 302, location: productPath, cacheControl: "no-store" },
         json: { status: 404, body: { ok: false, error: { code: "NOT_FOUND" } } },
       });
       const stillListed = await shopper.request.get(`/variants/${small}`, { maxRedirects: 0 });

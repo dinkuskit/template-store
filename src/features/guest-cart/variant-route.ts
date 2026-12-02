@@ -33,8 +33,10 @@ export const getVariant: APIRoute = async (context) => {
   }
   if (!product?.page) return notFound();
   // Commerce can resolve a member to its family without listing that member (e.g. no Regular price).
+  // JSON callers (show_variant) fail closed with 404 so agents never silently substitute another variant;
+  // browser visits redirect to the live parent product page so shoppers can choose an available option.
   const listedMember = product.variants?.some((member) => member.id === id);
-  if (id !== product.id && !listedMember) return notFound();
+  if (asJson && id !== product.id && !listedMember) return notFound();
   const pages = await getEmDashCollection<"products", Record<string, unknown>>("products", { status: "published" });
   const page = pages.entries.find((entry) => entry.data.id === product.page);
   const path = page ? productPath(page.id) : null;
