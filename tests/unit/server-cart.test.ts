@@ -262,6 +262,18 @@ describe("store forms", () => {
     expect(readAddForm(new FormData())).toBeNull();
   });
 
+  it("defaults an omitted add quantity but does not treat blank or truncated values as an add", () => {
+    const form = new FormData();
+    form.set("id", "item_hat");
+    expect(readAddForm(form)).toEqual({ catalogItemId: "item_hat", quantity: 1 });
+    for (const quantity of ["", "  ", "2.05", "100", "2abc"]) {
+      form.set("quantity", quantity);
+      expect(readAddForm(form), JSON.stringify(quantity)).toBeNull();
+    }
+    form.set("quantity", " 2 ");
+    expect(readAddForm(form)).toEqual({ catalogItemId: "item_hat", quantity: 2 });
+  });
+
   it("reads the checkout form with billing same as delivery by default, and names the first missing field", () => {
     const form = new FormData();
     form.set("email", "a@example.test");
@@ -407,6 +419,19 @@ describe("cart routes", () => {
     const response = await postAdd(apiContext(commerce, fakeCookies(), "/cart/add", `id=item_hat&quantity=1&pad=${big}`,
       { "content-type": "application/x-www-form-urlencoded" }));
     expect(response.headers.get("location")).toBe("/cart?cart_error=INVALID_CART");
+    expect(commerce.calls).toHaveLength(0);
+  });
+
+  it("refuses explicit empty quantities on both add routes without asking Commerce to write", async () => {
+    const commerce = fakeCommerce();
+    const form = new FormData();
+    form.set("id", "item_hat");
+    form.set("quantity", "");
+    const plain = await postAdd(apiContext(commerce, fakeCookies(), "/cart/add", form));
+    expect(plain.status).toBe(303);
+    expect(plain.headers.get("location")).toBe("/cart?cart_error=INVALID_CART");
+    const enhanced = await postAdd(apiContext(commerce, fakeCookies(), "/cart/add.js", form));
+    expect(enhanced.status).toBe(400);
     expect(commerce.calls).toHaveLength(0);
   });
 

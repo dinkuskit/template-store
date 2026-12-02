@@ -565,7 +565,10 @@ export function readContactForm(form: FormData, needsDelivery: boolean):
 
 /** The add-to-cart form: a Commerce item id, or a product id with its chosen options (`options[Size]=Large`). */
 export function readAddForm(form: FormData): ServerCartLineInput | null {
-  const quantity = Number(formText(form, "quantity", 3) || "1");
+  const enteredQuantity = form.get("quantity");
+  // Omission defaults to one for cart clients; an explicitly empty field is not a quantity.
+  if (enteredQuantity !== null && (typeof enteredQuantity !== "string" || !enteredQuantity.trim())) return null;
+  const quantity = enteredQuantity === null ? 1 : Number(enteredQuantity);
   if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > GUEST_CART_MAX_QUANTITY) return null;
   const id = formText(form, "id", 128);
   if (id) return { catalogItemId: id, quantity };
