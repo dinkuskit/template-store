@@ -5,10 +5,15 @@ export type PlaygroundCheckoutBindingRecord = {
   expiresAt: number;
 };
 
+export type PlaygroundCheckoutAttemptLease = {
+  release(): Promise<void>;
+  verify(): Promise<boolean>;
+};
+
 export type PlaygroundCheckoutBindingStore = {
   get(attemptId: string): Promise<PlaygroundCheckoutBindingRecord | null>;
   put(attemptId: string, value: PlaygroundCheckoutBindingRecord): Promise<void>;
-  reserve?(attemptId: string, sessionId: string, nowMs: number): Promise<(() => Promise<void>) | null>;
+  reserve(attemptId: string, sessionId: string, nowMs: number): Promise<PlaygroundCheckoutAttemptLease | null>;
 };
 
 const BINDINGS_LOCAL = "__playgroundCheckoutBindings";
@@ -19,7 +24,10 @@ export function playgroundCheckoutBindingsFromLocals(locals: unknown): Playgroun
   const scoped = locals as Record<string, unknown>;
   if (!scoped.__playgroundDb) return undefined;
   const store = scoped[BINDINGS_LOCAL] as Partial<PlaygroundCheckoutBindingStore> | undefined;
-  return store && typeof store.get === "function" && typeof store.put === "function"
+  return store &&
+      typeof store.get === "function" &&
+      typeof store.put === "function" &&
+      typeof store.reserve === "function"
     ? store as PlaygroundCheckoutBindingStore
     : undefined;
 }

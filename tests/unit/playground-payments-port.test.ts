@@ -24,9 +24,19 @@ let bindings: PlaygroundCheckoutBindingStore;
 beforeEach(() => {
   resetStorePassCache();
   const records = new Map<string, Awaited<ReturnType<PlaygroundCheckoutBindingStore["get"]>>>();
+  const locks = new Map<string, string>();
   bindings = {
     get: async (id) => records.get(id) ?? null,
     put: async (id, value) => { records.set(id, value); },
+    reserve: async (id) => {
+      if (locks.has(id)) return null;
+      const leaseId = crypto.randomUUID();
+      locks.set(id, leaseId);
+      return {
+        release: async () => { if (locks.get(id) === leaseId) locks.delete(id); },
+        verify: async () => locks.get(id) === leaseId,
+      };
+    },
   };
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });

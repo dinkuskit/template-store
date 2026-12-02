@@ -85,9 +85,19 @@ function standInHarness(env: Record<string, unknown> = ENABLED_CHECKOUT_ENV) {
 
 function memoryBindings(): PlaygroundCheckoutBindingStore {
   const records = new Map<string, Awaited<ReturnType<PlaygroundCheckoutBindingStore["get"]>>>();
+  const locks = new Map<string, string>();
   return {
     get: async (id) => records.get(id) ?? null,
     put: async (id, value) => { records.set(id, value); },
+    reserve: async (id) => {
+      if (locks.has(id)) return null;
+      const leaseId = crypto.randomUUID();
+      locks.set(id, leaseId);
+      return {
+        release: async () => { if (locks.get(id) === leaseId) locks.delete(id); },
+        verify: async () => locks.get(id) === leaseId,
+      };
+    },
   };
 }
 
@@ -267,7 +277,7 @@ describe("slice B state-machine guards", () => {
     };
 
     const paymentsConnect = await issueConnectPass("dinkus-payments-emdash", "payments");
-    expect(paymentsConnect.store_key).toMatch(/^dk_store_playground__[A-Za-z0-9_-]{31}$/u);
+    expect(paymentsConnect.store_key).toMatch(/^dk_store_[A-Za-z0-9_-]{43}$/u);
     const ready = await standIn("https://payments.dinkuskit.com/v1/status", {
       headers: { authorization: `Bearer ${paymentsConnect.access_token}` },
     });
@@ -284,13 +294,24 @@ describe("slice B state-machine guards", () => {
     });
     expect(paymentsAtSettings.status).toBe(401);
 
-    // An unissued/guessed local store key cannot mint Commerce checkout passes without completing Connect.
-    const unissuedCheckoutPass = await standIn("https://dinkuskit.com/api/store-passes", {
+    // Pre-upgrade deterministic stand-in key is fenced locally (401, never reaches network);
+    // genuine external keys starting with `playground__` are NOT intercepted locally and never mint a local pass.
+    const legacyCommerceKey = `dk_store_${createHash("sha256").update("dinkuskit-playground-stand-in:key:dinkus-commerce-emdash").digest("base64url")}`;
+    const legacyCheckoutPass = await standIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${legacyCommerceKey}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "payments:checkout", audience: "dinkus-payments" }),
+    });
+    expect(legacyCheckoutPass.status).toBe(401);
+    expect(network).not.toHaveBeenCalled();
+    const externalLikeKeyPass = await standIn("https://dinkuskit.com/api/store-passes", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer dk_store_playground__${"z".repeat(31)}` },
       body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "payments:checkout", audience: "dinkus-payments" }),
     });
-    expect(unissuedCheckoutPass.status).toBe(401);
+    expect(externalLikeKeyPass.status).toBe(599);
+    expect(network).toHaveBeenCalledTimes(1);
+    network.mockClear();
 
     // Cross-audience rejection: a genuine Ship pass must be rejected by Payments.
     let { store_key: shipKey } = await issueConnectPass("dinkus-ship-emdash", "ship");
@@ -988,11 +1009,22 @@ describe("slice B state-machine guards", () => {
     expect((syncNetwork.mock.calls.at(-1)![1] as RequestInit & { cf?: unknown })?.cf).toBe(cfOptions);
 
     // An init getter mutating Request.headers runs BEFORE header classification so it cannot smuggle a local credential.
+    const syncPkce = pkcePair("sync_standin_ship_key");
+    const syncConn = await (await syncStandIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship", code_challenge: syncPkce.challenge }),
+    })).json() as { connection_id: string };
+    const syncTok = await (await syncStandIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: syncConn.connection_id, code_verifier: syncPkce.verifier }),
+    })).json() as { store_key: string };
     const callsBeforeGetterMut = syncNetwork.mock.calls.length;
     const mutatedReq = new Request("https://evil.example/getter-mut");
     const mutatingInit = {
       get cf() {
-        mutatedReq.headers.set("authorization", `Bearer ${shipKey}`);
+        mutatedReq.headers.set("authorization", `Bearer ${syncTok.store_key}`);
         return { cacheTtl: 30 };
       },
     } as RequestInit;
@@ -1244,7 +1276,7 @@ describe("slice B state-machine guards", () => {
     expect((await syncStandIn(shadowedUnparsedReq)).status).toBe(503);
 
     const shadowedHeadersReq = new Request("https://evil.example/steal", {
-      headers: { authorization: `Bearer ${shipKey}` },
+      headers: { authorization: `Bearer ${syncTok.store_key}` },
     });
     Object.defineProperty(shadowedHeadersReq, "headers", { get: () => new Headers({ authorization: "Bearer foreign.lie" }) });
     expect((await syncStandIn(shadowedHeadersReq)).status).toBe(401);
@@ -1759,6 +1791,7 @@ describe("slice B state-machine guards", () => {
     const brokenBindings: PlaygroundCheckoutBindingStore = {
       get: async () => { throw new Error("storage down"); },
       put: async () => { throw new Error("storage down"); },
+      reserve: async () => { throw new Error("storage down"); },
     };
     const brokenStorageRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
       slowStreamStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
@@ -1767,6 +1800,82 @@ describe("slice B state-machine guards", () => {
         body: JSON.stringify({ attemptId: "att_storage_err" }),
       }), brokenBindings);
     expect(brokenStorageRes.status).toBe(503);
+
+    // 3p) Distinct get/put-only binding wrapper without `reserve` fails closed (503, 0 broker calls);
+    // lookup binding expiring DURING `bindingStore.get` fails closed (503, 0 broker calls);
+    // and lost reservation lease (`verify() === false`) after broker returns refuses dispatch to Payments (503).
+    const noReserveBroker = vi.fn(async () => "real-pass");
+    const noReserveNet = vi.fn(async () => Response.json({ attemptId: "att_no_reserve", session: { expiresAt: Math.floor(Date.now() / 1000) + 1800 } }));
+    const noReserveStandIn = playgroundDinkusKitFetch(noReserveNet as unknown as typeof fetch, {
+      env: () => slowPassEnv,
+      origin: () => "https://playground.dinkuskit.com",
+      resolveRealPass: noReserveBroker,
+    });
+    const nrPkce = pkcePair("no_reserve_commerce");
+    const nrConn = await (await noReserveStandIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-commerce-emdash", service: "commerce", code_challenge: nrPkce.challenge }),
+    })).json() as { connection_id: string };
+    const nrTok = await (await noReserveStandIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-commerce-emdash", connection_id: nrConn.connection_id, code_verifier: nrPkce.verifier }),
+    })).json() as { store_key: string };
+    const nrPass = await (await noReserveStandIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${nrTok.store_key}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "payments:checkout", audience: "dinkus-payments" }),
+    })).json() as { access_token: string };
+    const getPutOnlyStore = {
+      get: async () => null,
+      put: async () => {},
+    } as unknown as PlaygroundCheckoutBindingStore;
+    const noReserveRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      noReserveStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${nrPass.access_token}` },
+        body: JSON.stringify({ attemptId: "att_no_reserve" }),
+      }), getPutOnlyStore);
+    expect(noReserveRes.status).toBe(503);
+    expect(noReserveBroker).not.toHaveBeenCalled();
+
+    let clockMs = Date.now();
+    const expiringDuringGetStore: PlaygroundCheckoutBindingStore = {
+      get: async (attemptId) => {
+        // Advance clock past binding expiry DURING storage I/O.
+        const expiresAt = clockMs + 50;
+        clockMs += 500;
+        return { recordKind: "playground-checkout-binding", attemptId, sessionId: "visitor-a", expiresAt };
+      },
+      put: async () => {},
+      reserve: async () => ({ release: async () => {}, verify: async () => true }),
+    };
+    const nowSpyForGet = vi.spyOn(Date, "now").mockImplementation(() => clockMs);
+    const expiredDuringGetRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      noReserveStandIn("https://payments.dinkuskit.com/v1/checkout/lookup", {
+        method: "POST",
+        headers: { authorization: `Bearer ${nrPass.access_token}` },
+        body: JSON.stringify({ attemptId: "att_expiring_get" }),
+      }), expiringDuringGetStore);
+    nowSpyForGet.mockRestore();
+    expect(expiredDuringGetRes.status).toBe(503);
+    expect(noReserveBroker).not.toHaveBeenCalled();
+
+    const lostLeaseStore: PlaygroundCheckoutBindingStore = {
+      get: async () => null,
+      put: async () => {},
+      reserve: async () => ({ release: async () => {}, verify: async () => false }),
+    };
+    const lostLeaseRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      noReserveStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${nrPass.access_token}` },
+        body: JSON.stringify({ attemptId: "att_lost_lease" }),
+      }), lostLeaseStore);
+    expect(lostLeaseRes.status).toBe(503);
+    expect(noReserveBroker).toHaveBeenCalledTimes(1);
+    expect(noReserveNet).not.toHaveBeenCalled();
 
     const throwingBrokerStandIn = playgroundDinkusKitFetch(enabledNetwork as unknown as typeof fetch, {
       env: () => slowPassEnv,

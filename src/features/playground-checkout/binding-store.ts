@@ -4,19 +4,23 @@ import { PluginStorageRepository } from "emdash";
 import {
   playgroundCheckoutBindingsFromLocals,
   publishPlaygroundCheckoutBindings,
+  type PlaygroundCheckoutAttemptLease,
   type PlaygroundCheckoutBindingRecord,
   type PlaygroundCheckoutBindingStore,
 } from "./binding-auth.js";
-export type { PlaygroundCheckoutBindingRecord, PlaygroundCheckoutBindingStore } from "./binding-auth.js";
+export type {
+  PlaygroundCheckoutAttemptLease,
+  PlaygroundCheckoutBindingRecord,
+  PlaygroundCheckoutBindingStore,
+} from "./binding-auth.js";
 
 /** The playground keeps its own checkout bindings under Commerce's package id; store-generation.ts skips them. */
 export const PLAYGROUND_BINDINGS_COLLECTION = "playground_checkout_bindings";
 const PLAYGROUND_RESERVATIONS_COLLECTION = "playground_checkout_reservations";
-const RESERVATION_TTL_MS = 60_000;
 
 type AttemptReservationRecord = {
   sessionId: string;
-  expiresAt: number;
+  leaseId: string;
 };
 
 export function playgroundCheckoutBindingStore(
@@ -42,20 +46,26 @@ export function playgroundCheckoutBindingStore(
     async put(attemptId, value) {
       await repository.put(attemptId, value);
     },
-    async reserve(attemptId, sessionId, nowMs) {
-      const next: AttemptReservationRecord = { sessionId, expiresAt: nowMs + RESERVATION_TTL_MS };
+    async reserve(attemptId, sessionId): Promise<PlaygroundCheckoutAttemptLease | null> {
+      const leaseId = crypto.randomUUID();
+      const next: AttemptReservationRecord = { sessionId, leaseId };
+      // Exclusive unreleased reservation: never reclaimed by a competing handle while this
+      // attempt is in flight (released strictly by the owning caller in finally).
       const inserted = await reservations.compareAndSet(attemptId, null, next);
-      if (inserted.applied) {
-        return async () => {
+      if (!inserted.applied) return null;
+      return {
+        async release() {
           await reservations.compareAndDelete(attemptId, inserted.revision).catch(() => {});
-        };
-      }
-      const existing = await reservations.getVersioned(attemptId);
-      if (!existing || existing.value.expiresAt > nowMs) return null;
-      const reclaimed = await reservations.compareAndSet(attemptId, existing.revision, next);
-      if (!reclaimed.applied) return null;
-      return async () => {
-        await reservations.compareAndDelete(attemptId, reclaimed.revision).catch(() => {});
+        },
+        async verify() {
+          const current = await reservations.getVersioned(attemptId);
+          return Boolean(
+            current &&
+            current.revision === inserted.revision &&
+            current.value.sessionId === sessionId &&
+            current.value.leaseId === leaseId,
+          );
+        },
       };
     },
   };

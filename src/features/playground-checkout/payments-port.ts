@@ -11,11 +11,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   playgroundNow,
+  type PlaygroundCheckoutAttemptLease,
   type PlaygroundCheckoutBindingStore,
 } from "./binding-auth.js";
 export { playgroundAttemptBelongsToVisitor } from "./binding-auth.js";
 export { playgroundCheckoutBindingStore } from "./binding-store.js";
-export type { PlaygroundCheckoutBindingStore } from "./binding-auth.js";
+export type { PlaygroundCheckoutAttemptLease, PlaygroundCheckoutBindingStore } from "./binding-auth.js";
 import {
   isCheckoutEnabled,
   readStripeAccount,
@@ -40,11 +41,13 @@ export function withCheckoutVisitor<T>(
   return visitor.run({ clientIp, sessionId, bindings }, run);
 }
 
-/** True when a checkout visitor session and binding store (plus client IP for session creation) are active. */
+/** True when a checkout visitor session and binding store (plus client IP and reservation support for session creation) are active. */
 export function checkoutVisitorReady(pathname: string): boolean {
   const currentVisitor = visitor.getStore();
   if (!currentVisitor?.sessionId || !currentVisitor.bindings) return false;
-  if (pathname === "/v1/checkout/session" && !currentVisitor.clientIp) return false;
+  if (pathname === "/v1/checkout/session") {
+    if (!currentVisitor.clientIp || typeof currentVisitor.bindings.reserve !== "function") return false;
+  }
   return true;
 }
 
@@ -63,13 +66,13 @@ function inFlightSetFor(store: PlaygroundCheckoutBindingStore): Set<string> {
  * Validates checkout body `attemptId`, visitor attempt binding, and atomically reserves new session
  * creation attempts BEFORE exchanging a real Payments pass — so malformed, expired, unbound, cross-visitor,
  * or concurrently racing session creation calls never trigger `getStorePass`.
- * Returns a release callback when admitted, or `null` when refused.
+ * Returns an attempt lease when admitted, or `null` when refused.
  */
 export async function reserveCheckoutAttempt(
   env: EnvLike,
   pathname: string,
   body: string,
-): Promise<(() => Promise<void>) | null> {
+): Promise<PlaygroundCheckoutAttemptLease | null> {
   if (pathname !== "/v1/checkout/session" && pathname !== "/v1/checkout/lookup") return null;
   const currentVisitor = visitor.getStore();
   if (!currentVisitor?.sessionId || !currentVisitor.bindings) return null;
@@ -78,31 +81,33 @@ export async function reserveCheckoutAttempt(
   if (!attemptId) return null;
   const bindingStore = currentVisitor.bindings;
   const isSessionCreate = pathname === "/v1/checkout/session";
+  if (isSessionCreate && typeof bindingStore.reserve !== "function") return null;
   const active = isSessionCreate ? inFlightSetFor(bindingStore) : null;
   if (active) {
     if (active.has(attemptId)) return null;
     active.add(attemptId);
   }
-  let releaseDurable: (() => Promise<void>) | null = null;
+  let durableLease: PlaygroundCheckoutAttemptLease | null = null;
   const releaseAll = async (): Promise<void> => {
     if (active) active.delete(attemptId);
-    if (releaseDurable) {
-      const fn = releaseDurable;
-      releaseDurable = null;
-      await fn().catch(() => {});
+    if (durableLease) {
+      const lease = durableLease;
+      durableLease = null;
+      await lease.release().catch(() => {});
     }
   };
   try {
-    const now = playgroundNow(env);
-    if (isSessionCreate && bindingStore.reserve) {
-      releaseDurable = await bindingStore.reserve(attemptId, currentVisitor.sessionId, now);
-      if (!releaseDurable) {
+    if (isSessionCreate) {
+      durableLease = await bindingStore.reserve(attemptId, currentVisitor.sessionId, playgroundNow(env));
+      if (!durableLease) {
         await releaseAll();
         return null;
       }
     }
     const binding = await bindingStore.get(attemptId);
-    if (binding && binding.expiresAt <= now) {
+    // Sample clock AFTER storage I/O so a binding that expires during `get` never invokes the broker.
+    const nowAfterGet = playgroundNow(env);
+    if (binding && binding.expiresAt <= nowAfterGet) {
       await releaseAll();
       return null;
     }
@@ -114,7 +119,13 @@ export async function reserveCheckoutAttempt(
       await releaseAll();
       return null;
     }
-    return releaseAll;
+    return {
+      release: releaseAll,
+      async verify() {
+        if (!durableLease) return true;
+        return await durableLease.verify();
+      },
+    };
   } catch (error) {
     await releaseAll();
     throw error;
