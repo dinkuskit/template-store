@@ -29,7 +29,12 @@ export { CART_COUNT_COOKIE_NAME as CART_COUNT_COOKIE } from "./cart-cookie-name.
 import { CART_COUNT_COOKIE_NAME as CART_COUNT_COOKIE } from "./cart-cookie-name.js";
 /** Commerce keeps an untouched cart 30 days (commerce-cart-expiry-20261113); the cookie lasts as long. */
 export const CART_COOKIE_SECONDS = 30 * 86_400;
-const MAX_RESPONSE_BYTES = 64 * 1024;
+const MAX_PREPARE_RESPONSE_BYTES = 64 * 1024;
+// Pinned Commerce returns at most three choices per variant, with two 160-character labels and
+// two 160-character ASCII IDs per choice. Even at six JSON bytes per label code unit, the two
+// copies (checkout and paid order), names, prices and keys fit within 24 KiB per storefront line.
+// Cart reads and writes can also return that checkout (including retry/replay), unlike prepare.
+const MAX_CHECKOUT_RESPONSE_BYTES = MAX_PREPARE_RESPONSE_BYTES + GUEST_CART_MAX_LINES * 24 * 1024;
 const CAPABILITY = /^[A-Za-z0-9._~-]{1,256}\.[A-Za-z0-9._~-]{1,256}$/u;
 
 export type ServerCartLine = Readonly<{ catalogItemId: string; quantity: number }>;
@@ -206,7 +211,8 @@ async function callCommerce(
   try {
     raw = await visitorScope(ctx, dispatch);
     const text = JSON.stringify(raw);
-    if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > MAX_RESPONSE_BYTES) {
+    const maxBytes = route === "prepare" ? MAX_PREPARE_RESPONSE_BYTES : MAX_CHECKOUT_RESPONSE_BYTES;
+    if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > maxBytes) {
       return { ok: false, code: "UNAVAILABLE" };
     }
     raw = JSON.parse(text);
@@ -577,7 +583,10 @@ export function readContactForm(form: FormData, needsDelivery: boolean, requireP
 
 /** The add-to-cart form: a Commerce item id, or a product id with its chosen options (`options[Size]=Large`). */
 export function readAddForm(form: FormData): ServerCartLineInput | null {
-  const quantity = Number(formText(form, "quantity", 3) || "1");
+  const enteredQuantity = form.get("quantity");
+  // Omission defaults to one for cart clients; an explicitly empty field is not a quantity.
+  if (enteredQuantity !== null && (typeof enteredQuantity !== "string" || !enteredQuantity.trim())) return null;
+  const quantity = enteredQuantity === null ? 1 : Number(enteredQuantity);
   if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > GUEST_CART_MAX_QUANTITY) return null;
   const id = formText(form, "id", 128);
   if (id) return { catalogItemId: id, quantity };

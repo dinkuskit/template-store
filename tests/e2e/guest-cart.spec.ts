@@ -175,6 +175,38 @@ test("the cart works with script off: add, change, remove, and an honest checkou
   await context.close();
 });
 
+test("an empty product quantity does not add an item", async ({ browser }, testInfo) => {
+  test.setTimeout(180_000);
+  const { productPath } = await storeWithProduct(browser, testInfo, "blank-add", false);
+  const outcomes: { javaScriptEnabled: boolean; valueMissing: boolean; cartAfterBlank: number }[] = [];
+  for (const javaScriptEnabled of [false, true]) {
+    const context = await browser.newContext({ viewport: testInfo.project.use.viewport, javaScriptEnabled });
+    try {
+      const shopper = await context.newPage();
+      await shopper.goto(productPath);
+      if (javaScriptEnabled) await shopper.waitForFunction(() => (window as unknown as Record<symbol, boolean>)[Symbol.for("dinkuskit.server-cart.bound")]);
+      const quantity = shopper.getByRole("spinbutton", { name: "Quantity", exact: true });
+      const cartCount = async () => (await (await shopper.request.get("/cart.js")).json()).cart?.itemCount ?? 0;
+      await quantity.fill("");
+      const valueMissing = await quantity.evaluate((input: HTMLInputElement) => input.validity.valueMissing);
+      const post = valueMissing ? null : shopper.waitForResponse(response => response.request().method() === "POST" && /^\/cart\/add(?:\.js)?$/u.test(new URL(response.url()).pathname));
+      await quantity.press("Enter");
+      if (post) await post;
+      outcomes.push({ javaScriptEnabled, valueMissing, cartAfterBlank: await cartCount() });
+      if (valueMissing) {
+        await expect(quantity).toBeFocused();
+        await quantity.fill("2");
+        await quantity.press("Enter");
+        await expect.poll(cartCount).toBe(2);
+      }
+    } finally { await context.close(); }
+  }
+  expect(outcomes).toEqual([
+    { javaScriptEnabled: false, valueMissing: true, cartAfterBlank: 0 },
+    { javaScriptEnabled: true, valueMissing: true, cartAfterBlank: 0 },
+  ]);
+});
+
 // Shopify's Dawn and Horizon themes make Check out a submit button of the one cart form, so a quantity the shopper
 // typed but did not press Update for is saved before checkout opens (template-cart-checkout-saves-quantities-20261123).
 test("one cart form saves every typed quantity: Update saves them all, and Check out saves them before checkout", async ({ browser }, testInfo) => {

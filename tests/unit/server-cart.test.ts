@@ -155,6 +155,17 @@ describe("server cart", () => {
     expect(commerce.calls.map((call) => call.route)).toEqual(["prepare", "cart"]);
   });
 
+  it("keeps the smaller UTF-8 response limit when preparing a cart key", async () => {
+    const commerce = fakeCommerce();
+    const dispatch = commerce.dispatch;
+    commerce.dispatch = async (...args) => ({ ...await dispatch(...args), fixturePadding: "山".repeat(22_000) });
+    const ctx = context(commerce);
+    expect(await addToServerCart(ctx, { catalogItemId: "item_hat", quantity: 1 }))
+      .toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(commerce.calls.map(call => call.route)).toEqual(["prepare"]);
+    expect(ctx.jar.set).toHaveLength(0);
+  });
+
   it("adds to, changes and removes from the same cart, quoting what it read", async () => {
     const commerce = fakeCommerce();
     const jar = fakeCookies();
@@ -254,6 +265,18 @@ describe("store forms", () => {
     sized.set("quantity", "0");
     expect(readAddForm(sized)).toBeNull();
     expect(readAddForm(new FormData())).toBeNull();
+  });
+
+  it("defaults an omitted add quantity but does not treat blank or truncated values as an add", () => {
+    const form = new FormData();
+    form.set("id", "item_hat");
+    expect(readAddForm(form)).toEqual({ catalogItemId: "item_hat", quantity: 1 });
+    for (const quantity of ["", "  ", "2.05", "100", "2abc"]) {
+      form.set("quantity", quantity);
+      expect(readAddForm(form), JSON.stringify(quantity)).toBeNull();
+    }
+    form.set("quantity", " 2 ");
+    expect(readAddForm(form)).toEqual({ catalogItemId: "item_hat", quantity: 2 });
   });
 
   it("reads the checkout form with billing same as delivery by default, and names the first missing field", () => {
@@ -481,6 +504,19 @@ describe("cart routes", () => {
     expect(commerce.calls).toHaveLength(0);
   });
 
+  it("refuses explicit empty quantities on both add routes without asking Commerce to write", async () => {
+    const commerce = fakeCommerce();
+    const form = new FormData();
+    form.set("id", "item_hat");
+    form.set("quantity", "");
+    const plain = await postAdd(apiContext(commerce, fakeCookies(), "/cart/add", form));
+    expect(plain.status).toBe(303);
+    expect(plain.headers.get("location")).toBe("/cart?cart_error=INVALID_CART");
+    const enhanced = await postAdd(apiContext(commerce, fakeCookies(), "/cart/add.js", form));
+    expect(enhanced.status).toBe(400);
+    expect(commerce.calls).toHaveLength(0);
+  });
+
   it("sends a refused plain form to the cart page, which says why", async () => {
     const commerce = fakeCommerce();
     const form = new FormData();
@@ -595,6 +631,35 @@ describe("thank-you page", () => {
     expect(paid).toMatchObject({ kind: "paid", order: { orderNumber: "1001", totals: [{ label: "Total", amount: "$30.00" }] } });
     expect(jar.jar.get(CART_COUNT_COOKIE)).toBe("0");
     expect(jar.jar.get(CART_COOKIE)).toBe("cap1.secret");
+  });
+
+  it.each([
+    { label: "at 1 MiB", bytes: 1024 * 1024, malformed: false, kind: "paid" },
+    { label: "a byte over 1 MiB", bytes: 1024 * 1024 + 1, malformed: false, kind: "unavailable" },
+    { label: "at 1 MiB but invalid", bytes: 1024 * 1024, malformed: true, kind: "unavailable" },
+  ])("checks a UTF-8 Commerce receipt $label", async ({ bytes, malformed, kind }) => {
+    const commerce = fakeCommerce();
+    const jar = fakeCookies();
+    const ctx = context(commerce, jar);
+    await addToServerCart(ctx, { catalogItemId: "item_hat", quantity: 2 });
+    const order = { number: 1001, fixturePadding: "", ...(malformed ? { orderId: "" } : {}) };
+    commerce.carts.get("cap1")!.attempt = { attemptId: "att_1", state: "paid", redirectUrl: null, order };
+    const wire = () => commerce.dispatch(COMMERCE_REGISTRY_RUNTIME_ID, "POST", "checkout/guest/cart", new Request(ctx.url, {
+      method: "POST",
+      headers: { "sec-fetch-site": "same-origin", [GUEST_CHECKOUT_CAPABILITY_HEADER]: "cap1.secret" },
+      body: "{}",
+    }));
+    const spare = bytes - Buffer.byteLength(JSON.stringify(await wire()), "utf8");
+    order.fixturePadding = "山".repeat(Math.floor(spare / 3)) + "x".repeat(spare % 3);
+    const text = JSON.stringify(await wire());
+    expect(Buffer.byteLength(text, "utf8")).toBe(bytes);
+    expect(text.length).toBeLessThan(1024 * 1024);
+
+    const result = await loadCheckoutReturn(ctx);
+    expect(result.kind).toBe(kind);
+    if (kind === "paid") expect(result).toMatchObject({ order: { orderNumber: "1001", totals: [{ label: "Total", amount: "$30.00" }] } });
+    expect(jar.jar.get(CART_COOKIE)).toBe("cap1.secret");
+    expect(jar.jar.get(CART_COUNT_COOKIE)).toBe(kind === "paid" ? "0" : "2");
   });
 
   it("keeps the paid receipt when Commerce has no lookup number", async () => {
