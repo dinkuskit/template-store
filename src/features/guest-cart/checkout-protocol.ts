@@ -37,7 +37,15 @@ export type GuestCheckoutContact = Readonly<{
   /** A full copy, even when it equals delivery (Commerce commerce-billing-address-001). */
   billing?: GuestCheckoutDelivery;
 }>;
-export type GuestCheckoutContactRequirements = Readonly<{ requirePhoneNumber: boolean }>;
+export type GuestCheckoutPhoneMode = "hidden" | "optional" | "required";
+export type GuestCheckoutContactRequirements = Readonly<{
+  phoneMode: GuestCheckoutPhoneMode;
+  requirePhoneNumber: boolean;
+}>;
+export const DEFAULT_CONTACT_REQUIREMENTS: GuestCheckoutContactRequirements = Object.freeze({
+  phoneMode: "hidden",
+  requirePhoneNumber: false,
+});
 
 /** Completed means the owner marked the order shipped, never that it was delivered. */
 export type GuestCheckoutFulfillment = Readonly<{
@@ -219,9 +227,24 @@ function parsePhone(value: unknown): string | undefined {
   return phone.length > 0 && phone.length <= 64 ? phone : undefined;
 }
 
-function parseContactRequirements(value: unknown): GuestCheckoutContactRequirements | undefined {
-  if (!isObject(value) || Object.keys(value).join(",") !== "requirePhoneNumber" || typeof value.requirePhoneNumber !== "boolean") return undefined;
-  return { requirePhoneNumber: value.requirePhoneNumber };
+const PHONE_MODES = new Set<GuestCheckoutPhoneMode>(["hidden", "optional", "required"]);
+
+function isPhoneMode(value: unknown): value is GuestCheckoutPhoneMode {
+  return typeof value === "string" && PHONE_MODES.has(value as GuestCheckoutPhoneMode);
+}
+
+export function parseContactRequirements(value: unknown): GuestCheckoutContactRequirements | undefined {
+  if (!isObject(value)) return undefined;
+  const keys = Object.keys(value);
+  if (keys.length === 0 || keys.some((key) => key !== "phone" && key !== "requirePhoneNumber")) return undefined;
+  if (value.phone !== undefined && !isPhoneMode(value.phone)) return undefined;
+  if (value.requirePhoneNumber !== undefined && typeof value.requirePhoneNumber !== "boolean") return undefined;
+  const phoneMode: GuestCheckoutPhoneMode = isPhoneMode(value.phone)
+    ? value.phone
+    : value.requirePhoneNumber
+      ? "required"
+      : "hidden";
+  return { phoneMode, requirePhoneNumber: phoneMode === "required" };
 }
 
 function parseContact(value: unknown, fallbackDelivery?: GuestCheckoutDelivery): GuestCheckoutContact | undefined {

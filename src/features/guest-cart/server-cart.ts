@@ -2,14 +2,16 @@ import type { AstroCookies } from "astro";
 
 import {
   COMMERCE_REGISTRY_RUNTIME_ID,
+  DEFAULT_CONTACT_REQUIREMENTS,
   GUEST_CHECKOUT_CAPABILITY_HEADER,
   parseGuestCheckoutWireResult,
   type GuestCheckoutContact,
   type GuestCheckoutContactRequirements,
   type GuestCheckoutDelivery,
+  type GuestCheckoutPhoneMode,
   type GuestCheckoutProjection,
 } from "./checkout-protocol.js";
-import { canDispatchInstalledGuestCheckout } from "./checkout-admission.js";
+import { canDispatchInstalledGuestCheckout, readInstalledCheckoutReadiness } from "./checkout-admission.js";
 import { withStoreRuntime, type AddonAnswer } from "../coupons/index.js";
 import { GUEST_CART_MAX_LINES, GUEST_CART_MAX_QUANTITY } from "./intent.js";
 import { checkoutLimited, playgroundCheckoutConfigured, visitorIp } from "../playground-checkout/index.js";
@@ -282,20 +284,135 @@ function syncCount(ctx: ServerCartContext, count: number): void {
   if (ctx.cookies.get(CART_COUNT_COOKIE)?.value !== String(count)) writeCartCookies(ctx, null, count);
 }
 
+export const CONTACT_REQ_TTL_MS = 60_000;
+const MAX_CONTACT_REQ_CACHE_ENTRIES = 128;
+
+type ContactRequirementsCacheEntry = Readonly<{
+  value: GuestCheckoutContactRequirements;
+  expiresAt: number;
+}>;
+
+const contactRequirementsCache = new Map<string, ContactRequirementsCacheEntry>();
+
+export function resetContactRequirementsCacheForTest(): void {
+  contactRequirementsCache.clear();
+}
+
+function contactRequirementsCacheKey(ctx: ServerCartContext): string | null {
+  const origin = trustedStoreOrigin(ctx);
+  if (isPlayground(ctx.locals)) {
+    const session = ctx.cookies.get("emdash_playground")?.value ?? "";
+    return session ? `playground:${origin}:${session}` : null;
+  }
+  return `store:${origin}`;
+}
+
+function readContactRequirementsCache(ctx: ServerCartContext, now = Date.now()): GuestCheckoutContactRequirements | null {
+  const key = contactRequirementsCacheKey(ctx);
+  if (!key) return null;
+  const entry = contactRequirementsCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= now) {
+    contactRequirementsCache.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function writeContactRequirementsCache(
+  ctx: ServerCartContext,
+  value: GuestCheckoutContactRequirements,
+  now = Date.now(),
+): void {
+  const key = contactRequirementsCacheKey(ctx);
+  if (!key) return;
+  if (contactRequirementsCache.size >= MAX_CONTACT_REQ_CACHE_ENTRIES) {
+    for (const [entryKey, entry] of contactRequirementsCache) {
+      if (entry.expiresAt <= now) contactRequirementsCache.delete(entryKey);
+    }
+    if (contactRequirementsCache.size >= MAX_CONTACT_REQ_CACHE_ENTRIES) {
+      const oldest = contactRequirementsCache.keys().next().value;
+      if (oldest !== undefined) contactRequirementsCache.delete(oldest);
+    }
+  }
+  contactRequirementsCache.set(key, { value, expiresAt: now + CONTACT_REQ_TTL_MS });
+}
+
 async function newCartKey(ctx: ServerCartContext): Promise<string | null> {
   const answer = await callCommerce(ctx, "prepare", {}, null);
+  if (answer.ok && answer.contactRequirements) {
+    writeContactRequirementsCache(ctx, answer.contactRequirements);
+  }
   return answer.ok && answer.capability && CAPABILITY.test(answer.capability) ? answer.capability : null;
 }
 
+export type ReadContactRequirementsOptions = Readonly<{
+  /** Contact requirements already returned by checkout/guest/readiness for this request. */
+  fromReadiness?: GuestCheckoutContactRequirements | null;
+  /** True when this request already queried checkout/guest/readiness without receiving contactRequirements. */
+  readinessChecked?: boolean;
+}>;
+
 /**
- * Commerce's choice, read from its prepare route: whether checkout needs a phone number
- * (`contactRequirements.requirePhoneNumber`). The answer is store-wide, so a throwaway prepare is asked
- * even when the shopper already holds a cart; its capability is discarded. Unknown or refused reads as
- * no phone required, so checkout is never blocked by a missing answer.
+ * Commerce's checkout phone policy (`hidden`, `optional`, or `required`).
+ * Prefers `checkout/guest/readiness` when Commerce includes `contactRequirements` there (zero extra
+ * requests and zero orphan capabilities). Otherwise uses a 60-second in-memory cache populated by
+ * `newCartKey` or a single `prepare` fallback, defaulting to hidden when unknown or refused.
  */
-export async function readContactRequirements(ctx: ServerCartContext): Promise<GuestCheckoutContactRequirements> {
+export async function readContactRequirements(
+  ctx: ServerCartContext,
+  options: ReadContactRequirementsOptions = {},
+): Promise<GuestCheckoutContactRequirements> {
+  if (options.fromReadiness) {
+    writeContactRequirementsCache(ctx, options.fromReadiness);
+    return options.fromReadiness;
+  }
+  const cached = readContactRequirementsCache(ctx);
+  if (cached) return cached;
+  if (!options.readinessChecked) {
+    const readiness = await readInstalledCheckoutReadiness({
+      runtime: ctx.locals.emdash as never,
+      request: ctx.request,
+    });
+    if (readiness?.contactRequirements) {
+      writeContactRequirementsCache(ctx, readiness.contactRequirements);
+      return readiness.contactRequirements;
+    }
+  }
   const answer = await callCommerce(ctx, "prepare", {}, null);
-  return answer.ok && answer.contactRequirements ? answer.contactRequirements : { requirePhoneNumber: false };
+  if (!answer.ok) return DEFAULT_CONTACT_REQUIREMENTS;
+  const requirements = answer.contactRequirements ?? DEFAULT_CONTACT_REQUIREMENTS;
+  writeContactRequirementsCache(ctx, requirements);
+  return requirements;
+}
+
+export type CheckoutPhoneFieldState = Readonly<{
+  mode: GuestCheckoutPhoneMode;
+  visible: boolean;
+  required: boolean;
+}>;
+
+/** Resolve phone input visibility and required state from Commerce's mode, errors, and preserved input. */
+export function resolveCheckoutPhoneField(input: Readonly<{
+  phoneMode?: GuestCheckoutPhoneMode;
+  requirePhoneNumber?: boolean;
+  errorField?: string | null;
+  phoneValue?: string;
+}>): CheckoutPhoneFieldState {
+  const mode: GuestCheckoutPhoneMode = input.phoneMode ?? (input.requirePhoneNumber ? "required" : "hidden");
+  const hasError = input.errorField === "phone";
+  const hasValue = Boolean(input.phoneValue);
+  const visible = mode !== "hidden" || hasError || hasValue;
+  const required = mode === "required" || (mode === "hidden" && hasError);
+  return { mode, visible, required };
+}
+
+/** Map a Commerce start-checkout refusal to a phone field error when it names phone, else a page-level error. */
+export function checkoutStartError(started: ServerCartResult): ContactFieldError | Readonly<{ field: null; message: string }> {
+  if (!started.ok && started.error.code === "INVALID_CART" && /phone/iu.test(started.error.message)) {
+    return { field: "phone", message: started.error.message };
+  }
+  return { field: null, message: started.ok ? "Checkout could not start. Try again." : started.error.message };
 }
 
 function lineForCommerce(line: ServerCartLineInput) {
@@ -539,11 +656,17 @@ function missingField(fields: Record<AddressField, string>): AddressField | null
 /**
  * The checkout form, as posted: email, a delivery address when the cart holds something physical, and a billing
  * address that defaults to "same as delivery" (billing-address-v1). Commerce checks it all again. When Commerce
- * requires a phone number (`requirePhoneNumber`), the form carries one and it is checked here.
+ * requires a phone number (`"required"` or `true`), the form requires a non-empty phone; `"optional"` allows
+ * blank and forwards a typed phone.
  */
-export function readContactForm(form: FormData, needsDelivery: boolean, requirePhoneNumber = false):
+export function readContactForm(
+  form: FormData,
+  needsDelivery: boolean,
+  phoneRequirement: boolean | GuestCheckoutPhoneMode = false,
+):
   | Readonly<{ contact: GuestCheckoutContact; error: null; values: ContactFormValues; news: boolean }>
   | Readonly<{ contact: null; error: ContactFieldError; values: ContactFormValues }> {
+  const requirePhoneNumber = phoneRequirement === true || phoneRequirement === "required";
   const email = formText(form, "email", 254);
   const phone = formText(form, "phone", 64);
   const delivery = formAddress(form, "delivery");

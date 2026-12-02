@@ -78,6 +78,43 @@ describe("parseCheckoutReadiness contract validation", () => {
     });
   });
 
+  it("accepts optional contactRequirements on supported and unavailable readiness responses", () => {
+    expect(
+      parseCheckoutReadiness({
+        schema: CHECKOUT_READINESS_SCHEMA,
+        status: "supported",
+        mode: "test",
+        contactRequirements: { phone: "optional", requirePhoneNumber: false },
+      }),
+    ).toEqual({
+      schema: CHECKOUT_READINESS_SCHEMA,
+      status: "supported",
+      mode: "test",
+      contactRequirements: { phoneMode: "optional", requirePhoneNumber: false },
+    });
+
+    expect(
+      parseCheckoutReadiness({
+        schema: CHECKOUT_READINESS_SCHEMA,
+        status: "unavailable",
+        contactRequirements: { requirePhoneNumber: true },
+      }),
+    ).toEqual({
+      schema: CHECKOUT_READINESS_SCHEMA,
+      status: "unavailable",
+      contactRequirements: { phoneMode: "required", requirePhoneNumber: true },
+    });
+
+    expect(
+      parseCheckoutReadiness({
+        schema: CHECKOUT_READINESS_SCHEMA,
+        status: "supported",
+        mode: "test",
+        contactRequirements: { phone: "invalid" },
+      }),
+    ).toBeNull();
+  });
+
   it("rejects unknown extra fields on supported response", () => {
     expect(
       parseCheckoutReadiness({
@@ -265,6 +302,27 @@ describe("acquireGuestCheckoutAdmission end-to-end admission gate", () => {
       checkoutConfiguration: "supported",
     });
     expect(admission?.routes).toEqual(SUPPORTED_GUEST_CHECKOUT_ROUTES);
+  });
+
+  it("carries contactRequirements from readiness onto the returned admission", async () => {
+    const request = new Request(`${SITE}/checkout`);
+    const runtime = createValidRuntime({
+      handlePublicPluginApiRoute: vi.fn(async () => ({
+        success: true,
+        data: {
+          schema: CHECKOUT_READINESS_SCHEMA,
+          status: "supported",
+          mode: "test",
+          contactRequirements: { phone: "optional" },
+        },
+      })),
+    });
+
+    const admission = await acquireGuestCheckoutAdmission({ runtime, request });
+    expect(admission?.contactRequirements).toEqual({
+      phoneMode: "optional",
+      requirePhoneNumber: false,
+    });
   });
 
   it("stays closed when readiness returns unavailable", async () => {

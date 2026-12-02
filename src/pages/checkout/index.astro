@@ -10,8 +10,9 @@ import { playgroundCheckoutConfigured, playgroundEnvOf } from "../../features/pl
 import { isDemoCatalogProfile } from "../../features/playground/demo-products.js";
 import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../../features/playground/flat-rate-shipping.js";
 import { storeBannerText } from "../../features/store-shell/checkout-copy.js";
+import { DEFAULT_CONTACT_REQUIREMENTS } from "../../features/guest-cart/index.js";
 import { loadServerCartPage, openPaymentUrl } from "../../features/guest-cart/server-view.js";
-import { readBoundedForm, readContactForm, readContactRequirements, sameStoreRequest, startServerCheckout, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
+import { checkoutStartError, readBoundedForm, readContactForm, readContactRequirements, sameStoreRequest, startServerCheckout, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
 import { COUPONS_OFF, checkCoupons, couponBoxOn, type CouponBox } from "../../features/coupons/checkout.js";
 import { readCouponForm } from "../../features/coupons/index.js";
 import "../../features/store-shell/global.css";
@@ -36,8 +37,13 @@ const shippingMinor = shipping?.amount?.minor ?? null;
 const cartContext = { locals: Astro.locals, request: Astro.request, url: Astro.url, cookies: Astro.cookies };
 const admitted = Boolean(effectiveAdmission);
 let page = await loadServerCartPage(cartContext, admitted);
-// Commerce alone decides whether a phone number is required; only asked when the form is shown.
-const contactRequirements = !page.view.empty && !page.paymentHeld ? await readContactRequirements(cartContext) : { requirePhoneNumber: false };
+// Commerce alone decides the checkout phone mode (hidden, optional, or required); only asked when the form is shown.
+const contactRequirements = !page.view.empty && !page.paymentHeld
+  ? await readContactRequirements(cartContext, {
+      fromReadiness: checkoutAdmission?.contactRequirements,
+      readinessChecked: Boolean(checkoutAdmission),
+    })
+  : DEFAULT_CONTACT_REQUIREMENTS;
 let values: ContactFormValues | null = null;
 let error: ContactFieldError | { field: null; message: string } | null = null;
 // The coupon box takes codes only when the Coupons plugin is installed (template-checkout-coupon-box-20261124).
@@ -50,7 +56,7 @@ if (Astro.request.method === "POST") {
   // Contact, delivery and billing fit well under 16 KB; a longer body is never parsed.
   const form = sameStoreRequest(cartContext) ? await readBoundedForm(Astro.request, 16 * 1024) : null;
   const typed = form && coupons.on ? readCouponForm(form) : null;
-  const read = form ? readContactForm(form, page.view.needsDelivery, contactRequirements.requirePhoneNumber) : null;
+  const read = form ? readContactForm(form, page.view.needsDelivery, contactRequirements.phoneMode) : null;
   if (form && typed?.applying) {
     // Remove carries a draft forward without sending it to Coupons. Apply checks the typed code.
     couponDraft = typed.draft;
@@ -80,9 +86,7 @@ if (Astro.request.method === "POST") {
       const payment = started.ok ? openPaymentUrl(started) : null;
       if (payment) return Astro.redirect(payment, 303);
       values = read.values;
-      error = !started.ok && started.error.code === "INVALID_CART" && /phone/iu.test(started.error.message)
-        ? { field: "phone", message: started.error.message }
-        : { field: null, message: started.ok ? "Checkout could not start. Try again." : started.error.message };
+      error = checkoutStartError(started);
       page = await loadServerCartPage(cartContext, admitted);
     }
   }
@@ -112,6 +116,7 @@ if (Astro.request.method === "POST") {
         checkoutAdmission={playgroundAdmission ?? (isPlayground ? undefined : checkoutAdmission ?? undefined)}
         shippingMode={shippingMode}
         shippingMinor={shippingMinor}
+        phoneMode={contactRequirements.phoneMode}
         requirePhoneNumber={contactRequirements.requirePhoneNumber}
         page={page}
         values={values}

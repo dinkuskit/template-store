@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   COMMERCE_REGISTRY_RUNTIME_ID,
@@ -21,6 +21,7 @@ import {
   readContactRequirements,
   readServerCart,
   readUpdatesForm,
+  resetContactRequirementsCacheForTest,
   sameStoreRequest,
   setServerCartQuantity,
   startServerCheckout,
@@ -140,6 +141,10 @@ function context(commerce: ReturnType<typeof fakeCommerce>, jar = fakeCookies(),
     jar,
   };
 }
+
+afterEach(() => {
+  resetContactRequirementsCacheForTest();
+});
 
 describe("server cart", () => {
   it("makes a cart on the first add and keeps its key only in an HttpOnly cookie", async () => {
@@ -322,9 +327,20 @@ describe("store forms", () => {
 
 describe("phone number at checkout", () => {
   it("reads Commerce's phone requirement from prepare and defaults to not required when absent", async () => {
-    expect(await readContactRequirements(context(fakeCommerce({ requirePhoneNumber: true })))).toEqual({ requirePhoneNumber: true });
-    expect(await readContactRequirements(context(fakeCommerce({ requirePhoneNumber: false })))).toEqual({ requirePhoneNumber: false });
-    expect(await readContactRequirements(context(fakeCommerce()))).toEqual({ requirePhoneNumber: false });
+    expect(await readContactRequirements(context(fakeCommerce({ requirePhoneNumber: true })))).toEqual({
+      phoneMode: "required",
+      requirePhoneNumber: true,
+    });
+    resetContactRequirementsCacheForTest();
+    expect(await readContactRequirements(context(fakeCommerce({ requirePhoneNumber: false })))).toEqual({
+      phoneMode: "hidden",
+      requirePhoneNumber: false,
+    });
+    resetContactRequirementsCacheForTest();
+    expect(await readContactRequirements(context(fakeCommerce()))).toEqual({
+      phoneMode: "hidden",
+      requirePhoneNumber: false,
+    });
   });
 
   it("parses contactRequirements and a phone contact from the wire result", () => {
@@ -345,7 +361,7 @@ describe("phone number at checkout", () => {
         },
       },
     });
-    expect(parsed?.ok && parsed.contactRequirements).toEqual({ requirePhoneNumber: true });
+    expect(parsed?.ok && parsed.contactRequirements).toEqual({ phoneMode: "required", requirePhoneNumber: true });
     expect(parsed?.ok && parsed.checkout.contact).toEqual({ email: "a@example.test", phone: "555-0100" });
     expect(parseGuestCheckoutWireResult({
       success: true,
