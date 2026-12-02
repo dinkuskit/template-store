@@ -14,7 +14,7 @@ import { getRequestContext } from "emdash/request-context";
 import { sql } from "kysely";
 import { CHECKOUT_PRICING_SCHEMA } from "@dinkuskit/commerce/features/checkout";
 import { getStorePass, isCheckoutEnabled, playgroundCheckoutConfigured, readPaymentsConfig, readStripeAccount } from "../playground-checkout/index.js";
-import { checkoutVisitorReady, PAYMENTS_PLAYGROUND_BINDING_REF, playgroundPaymentsFetch } from "../playground-checkout/payments-port.js";
+import { checkoutAttemptReady, checkoutVisitorReady, PAYMENTS_PLAYGROUND_BINDING_REF, playgroundPaymentsFetch } from "../playground-checkout/payments-port.js";
 import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../playground/flat-rate-shipping.js";
 import { PLAYGROUND_INSTALLED_PLUGIN_IDS } from "./registry-plugins.mjs";
 
@@ -136,64 +136,143 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
-function standInStoreKeySync(clientId: ClientId): string {
-  return `dk_store_${base64url(sha256Sync(`dinkuskit-playground-stand-in:key:${clientId}`))}`;
+const STAND_IN_STORE_KEY_PREFIX = "dk_store_pg_";
+const STAND_IN_STORE_KEY_PATTERN = /^dk_store_pg_[A-Za-z0-9_-]{40}$/u;
+
+function mintStandInStoreKey(): string {
+  return `${STAND_IN_STORE_KEY_PREFIX}${random(30)}`;
 }
 
-const STAND_IN_STORE_KEYS = new Map<string, ClientId>(
-  (Object.keys(SERVICES) as ClientId[]).map((clientId) => [standInStoreKeySync(clientId), clientId]),
-);
+function storeKeyDbOption(clientId: ClientId): string {
+  return `plugin:${STAND_IN}:store-key:${clientId}`;
+}
 
-/** The store key Connect hands a plugin: a fixed pretend key per plugin, never a real DinkusKit.com key. */
-export async function standInStoreKey(clientId: ClientId): Promise<string> {
-  return standInStoreKeySync(clientId);
+function signingKeyDbOption(): string {
+  return `plugin:${STAND_IN}:signing-key`;
 }
 
 // ---------------------------------------------------------------------------
-// Signing. Each runtime isolate lazily generates an ephemeral CSPRNG P-256 keypair
-// with a non-extractable private key (never derived from a source literal), so no
-// external caller can forge stand-in JWT claims (including playground checkout passes).
+// Signing. Each visitor DB atomically persists one CSPRNG P-256 keypair + unique
+// `kid` in `options` so every Worker isolate serving that visitor shares the same
+// signing key without cross-isolate `kid` collisions or source-literal secrets.
+// No-DB wrappers keep an isolated ephemeral CSPRNG keypair + unique `kid` per wrapper.
 
-let signingKey: Promise<{ privateKey: CryptoKey; publicKey: CryptoKey; jwk: JsonWebKey }> | undefined;
+type SigningKeyMaterial = Readonly<{
+  privateKey: CryptoKey;
+  publicKey: CryptoKey;
+  jwk: JsonWebKey;
+  kid: string;
+}>;
 
-function key() {
-  if (!signingKey) {
-    signingKey = (async () => {
+const dbSigningKeys = new WeakMap<object, Promise<SigningKeyMaterial>>();
+
+function isStoredSigningKey(value: unknown): value is { jwk: JsonWebKey; kid: string } {
+  return (
+    isPlainObject(value) &&
+    typeof value.kid === "string" &&
+    value.kid.startsWith(`${STAND_IN_KID}:`) &&
+    isPlainObject(value.jwk) &&
+    value.jwk.kty === "EC" &&
+    value.jwk.crv === "P-256" &&
+    typeof value.jwk.x === "string" &&
+    typeof value.jwk.y === "string" &&
+    typeof value.jwk.d === "string"
+  );
+}
+
+async function importStoredSigningKey(stored: { jwk: JsonWebKey; kid: string }): Promise<SigningKeyMaterial> {
+  const { kty, crv, x, y, d } = stored.jwk;
+  const privateKey = await crypto.subtle.importKey(
+    "jwk",
+    { kty, crv, x, y, d },
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"],
+  );
+  const publicKey = await crypto.subtle.importKey(
+    "jwk",
+    { kty, crv, x, y },
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["verify"],
+  );
+  return {
+    privateKey,
+    publicKey,
+    kid: stored.kid,
+    jwk: { kty, crv, x, y, kid: stored.kid, alg: "ES256", use: "sig" } as JsonWebKey,
+  };
+}
+
+function resolveSigningKey(localState: LocalStandInState): Promise<SigningKeyMaterial> {
+  const db = getRequestContext()?.db as Db | undefined;
+  if (db) {
+    let pending = dbSigningKeys.get(db);
+    if (!pending) {
+      pending = (async () => {
+        const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
+        const optionKey = signingKeyDbOption();
+        const existing = await options.get(optionKey);
+        if (isStoredSigningKey(existing)) return await importStoredSigningKey(existing);
+        const pair = await crypto.subtle.generateKey(
+          { name: "ECDSA", namedCurve: "P-256" },
+          true,
+          ["sign", "verify"],
+        );
+        const privateJwk = await crypto.subtle.exportKey("jwk", pair.privateKey) as JsonWebKey;
+        const kid = `${STAND_IN_KID}:${random(12)}`;
+        const stored = { jwk: privateJwk, kid };
+        const inserted = await options.setIfAbsent(optionKey, stored);
+        if (inserted) return await importStoredSigningKey(stored);
+        const winner = await options.get(optionKey);
+        if (!isStoredSigningKey(winner)) throw new Error("Signing key unavailable");
+        return await importStoredSigningKey(winner);
+      })().catch((error: unknown) => {
+        dbSigningKeys.delete(db);
+        throw error;
+      });
+      dbSigningKeys.set(db, pending);
+    }
+    return pending;
+  }
+  if (!localState.signingKey) {
+    localState.signingKey = (async () => {
       const pair = await crypto.subtle.generateKey(
         { name: "ECDSA", namedCurve: "P-256" },
         false,
         ["sign", "verify"],
       );
       const { kty, crv, x, y } = await crypto.subtle.exportKey("jwk", pair.publicKey) as JsonWebKey;
+      const kid = `${STAND_IN_KID}:${random(12)}`;
       return {
         privateKey: pair.privateKey,
         publicKey: pair.publicKey,
-        jwk: { kty, crv, x, y, kid: STAND_IN_KID, alg: "ES256", use: "sig" } as JsonWebKey,
+        kid,
+        jwk: { kty, crv, x, y, kid, alg: "ES256", use: "sig" } as JsonWebKey,
       };
     })().catch((error: unknown) => {
-      // Never cache a rejected WebCrypto initialization promise on the isolate.
-      signingKey = undefined;
+      localState.signingKey = undefined;
       throw error;
     });
   }
-  return signingKey;
+  return localState.signingKey;
 }
 
-async function sign(claims: Record<string, unknown>): Promise<string> {
-  const { privateKey } = await key();
-  const head = base64url(encoder.encode(JSON.stringify({ alg: "ES256", typ: "JWT", kid: STAND_IN_KID })));
+async function sign(material: SigningKeyMaterial, claims: Record<string, unknown>): Promise<string> {
+  const head = base64url(encoder.encode(JSON.stringify({ alg: "ES256", typ: "JWT", kid: material.kid })));
   const body = base64url(encoder.encode(JSON.stringify(claims)));
-  const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, privateKey, encoder.encode(`${head}.${body}`));
+  const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, material.privateKey, encoder.encode(`${head}.${body}`));
   return `${head}.${body}.${base64url(new Uint8Array(signature))}`;
 }
 
 function token(
+  material: SigningKeyMaterial,
   audience: string,
   scope: string,
   extraClaims?: Record<string, unknown>,
   nowSec = Math.floor(Date.now() / 1000),
 ) {
-  return sign({
+  return sign(material, {
     ...(extraClaims ?? {}),
     iss: ISSUER,
     aud: audience,
@@ -210,6 +289,7 @@ function remainingTokenSeconds(exp: number): number {
 }
 
 async function signFreshAccessToken(
+  material: SigningKeyMaterial,
   audience: string,
   scope: string,
   extraClaims?: Record<string, unknown>,
@@ -217,7 +297,7 @@ async function signFreshAccessToken(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const signedAtSec = Math.floor(Date.now() / 1000);
     const exp = signedAtSec + PASS_SECONDS;
-    const accessToken = await token(audience, scope, extraClaims, signedAtSec);
+    const accessToken = await token(material, audience, scope, extraClaims, signedAtSec);
     const expiresIn = remainingTokenSeconds(exp);
     if (expiresIn > 0) return { accessToken, exp, expiresIn };
   }
@@ -273,28 +353,33 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 type AuthClassification = Readonly<{
   hasStandInJwt: boolean;
   hasStandInKey: boolean;
-  exactStandInKeyClientId: ClientId | null;
+  exactStandInKey: string | null;
   exactSingleBearer: boolean;
   singleToken: string | null;
 }>;
 
-function decodeStandInHeader(token: string): Record<string, unknown> | null {
-  const firstSegment = token.split(".", 1)[0];
+function isStandInKid(kid: unknown): kid is string {
+  return typeof kid === "string" && (kid === STAND_IN_KID || kid.startsWith(`${STAND_IN_KID}:`));
+}
+
+function decodeStandInHeader(tokenValue: string): Record<string, unknown> | null {
+  const firstSegment = tokenValue.split(".", 1)[0];
   if (!firstSegment) return null;
   const headBytes = bytesFromBase64Url(firstSegment);
   if (!headBytes) return null;
   try {
     const head: unknown = JSON.parse(fatalUtf8.decode(headBytes));
-    return isPlainObject(head) && head.kid === STAND_IN_KID ? head : null;
+    return isPlainObject(head) && isStandInKid(head.kid) ? head : null;
   } catch {
     return null;
   }
 }
 
 /**
- * Synchronously inspects `Authorization` for EVERY local stand-in store key and `STAND_IN_KID` JWT header:
- * - substring matching against all known local store keys and 3-alignment base64url `STAND_IN_KID` signatures
- *   catches unspaced concatenations (e.g. `Bearerdk_store_...`, `BearereyJ...`), quotes, and arbitrary wrappers;
+ * Synchronously inspects `Authorization` for EVERY local stand-in store key (`dk_store_pg_...`) and
+ * `STAND_IN_KID` JWT header:
+ * - substring matching against the local store-key prefix and 3-alignment base64url `STAND_IN_KID` signatures
+ *   catches unspaced concatenations (e.g. `Bearerdk_store_pg_...`, `BearereyJ...`), quotes, and arbitrary wrappers;
  * - token splitting + JSON decoding additionally catches escaped JSON `kid` values.
  */
 function classifyAuthorization(authorization: string | null): AuthClassification {
@@ -302,18 +387,12 @@ function classifyAuthorization(authorization: string | null): AuthClassification
     return {
       hasStandInJwt: false,
       hasStandInKey: false,
-      exactStandInKeyClientId: null,
+      exactStandInKey: null,
       exactSingleBearer: false,
       singleToken: null,
     };
   }
-  let hasStandInKey = false;
-  for (const key of STAND_IN_STORE_KEYS.keys()) {
-    if (authorization.includes(key)) {
-      hasStandInKey = true;
-      break;
-    }
-  }
+  const hasStandInKey = authorization.includes(STAND_IN_STORE_KEY_PREFIX);
   let hasStandInJwt = authorization.includes(STAND_IN_KID) ||
     STAND_IN_KID_B64_SIGNATURES.some((signature) => authorization.includes(signature));
   if (!hasStandInJwt) {
@@ -333,23 +412,24 @@ function classifyAuthorization(authorization: string | null): AuthClassification
   const trimmed = authorization.trim();
   const exactMatch = !trimmed.includes(",") ? /^Bearer\s+(\S+)$/iu.exec(trimmed) : null;
   const singleToken = exactMatch ? exactMatch[1]! : null;
-  const exactStandInKeyClientId = singleToken !== null ? (STAND_IN_STORE_KEYS.get(singleToken) ?? null) : null;
+  const exactStandInKey = singleToken !== null && STAND_IN_STORE_KEY_PATTERN.test(singleToken) ? singleToken : null;
   return {
     hasStandInJwt,
     hasStandInKey,
-    exactStandInKeyClientId,
+    exactStandInKey,
     exactSingleBearer: exactMatch !== null,
     singleToken,
   };
 }
 
 /**
- * Verifies a local STAND_IN_KID bearer against this playground's P-256 key and the target gate's claims.
- * Returns the verified claim object on success or null on rejection.
+ * Verifies a local STAND_IN_KID bearer against this store's CSPRNG P-256 key (`kid` must match exactly)
+ * and the target gate's claims. Returns the verified claim object on success or null on rejection.
  */
 async function verifyStandInBearer(
   authInfo: AuthClassification,
   expected: StandInGateRequirement,
+  localState: LocalStandInState,
 ): Promise<Record<string, unknown> | null> {
   if (!authInfo.exactSingleBearer || !authInfo.singleToken || authInfo.hasStandInKey) return null;
   const head = decodeStandInHeader(authInfo.singleToken);
@@ -362,10 +442,11 @@ async function verifyStandInBearer(
   if (!payloadBytes || !signature) return null;
   let verified: boolean;
   try {
-    const { publicKey } = await key();
+    const material = await resolveSigningKey(localState);
+    if (head.kid !== material.kid) return null;
     verified = await crypto.subtle.verify(
       { name: "ECDSA", hash: "SHA-256" },
-      publicKey,
+      material.publicKey,
       arrayBufferOf(signature),
       arrayBufferOf(encoder.encode(`${parts[0]}.${parts[1]}`)),
     );
@@ -389,6 +470,33 @@ async function verifyStandInBearer(
   } catch {
     return null;
   }
+}
+
+async function resolveConnectedClientIdForStoreKey(
+  presentedKey: string,
+  localState: LocalStandInState,
+): Promise<ClientId | null> {
+  const presentedBytes = encoder.encode(presentedKey);
+  const clientIds = Object.keys(SERVICES) as ClientId[];
+  const db = getRequestContext()?.db as Db | undefined;
+  if (db) {
+    const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
+    const optionKeys = clientIds.map((clientId) => storeKeyDbOption(clientId));
+    const stored = await options.getMany(optionKeys);
+    for (let index = 0; index < clientIds.length; index += 1) {
+      const candidate = stored.get(optionKeys[index]!);
+      if (typeof candidate === "string" && constantTimeEqual(encoder.encode(candidate), presentedBytes)) {
+        return clientIds[index]!;
+      }
+    }
+    return null;
+  }
+  for (const [clientId, issuedKey] of localState.issuedStoreKeys) {
+    if (constantTimeEqual(encoder.encode(issuedKey), presentedBytes)) {
+      return clientId;
+    }
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -461,8 +569,10 @@ type PendingConnection = Readonly<{
   expiresAt: number;
 }>;
 
-type LocalConnectState = {
+type LocalStandInState = {
   pendingConnections: Map<string, PendingConnection>;
+  issuedStoreKeys: Map<ClientId, string>;
+  signingKey: Promise<SigningKeyMaterial> | undefined;
 };
 
 function isPendingConnection(value: unknown): value is PendingConnection {
@@ -550,7 +660,7 @@ async function insertPendingConnectionCapped(
 async function connect(
   snap: RequestMeta,
   localBody: LocalBodySnapshot,
-  localState: LocalConnectState,
+  localState: LocalStandInState,
 ): Promise<Response> {
   try {
     if (snap.signal?.aborted) {
@@ -642,11 +752,64 @@ async function connect(
   }
 }
 
+class RollbackRedemptionError extends Error {
+  readonly reason: "expired" | "invalid" | "retry";
+  constructor(reason: "expired" | "invalid" | "retry") {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+async function commitConnectRedemption(
+  db: Db,
+  params: Readonly<{
+    pendingKey: string;
+    expectedRevision: string;
+    service: string;
+    storeKeyOption: string;
+    storeKey: string;
+    expiresAt: number;
+    signedExp: number;
+    signal: AbortSignal | null | undefined;
+  }>,
+): Promise<"ok" | "conflict" | "expired"> {
+  const runOps = async (execDb: Db): Promise<"ok" | "conflict" | "expired"> => {
+    const opts = new OptionsRepository(execDb as ConstructorParameters<typeof OptionsRepository>[0]);
+    const deleted = await opts.compareAndDelete(params.pendingKey, params.expectedRevision);
+    if (!deleted.applied) return "conflict";
+    if (params.signal?.aborted) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
+    const midNow = Date.now();
+    if (midNow >= params.expiresAt) return "expired";
+    if (params.expiresAt > midNow + CONNECT_MS) throw new RollbackRedemptionError("invalid");
+    if (remainingTokenSeconds(params.signedExp) <= 0) throw new RollbackRedemptionError("retry");
+    await opts.set(params.storeKeyOption, params.storeKey);
+    await opts.setIfAbsent(standInConnectedOption(params.service), new Date().toISOString());
+    if (params.signal?.aborted) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
+    const endNow = Date.now();
+    if (endNow >= params.expiresAt) throw new RollbackRedemptionError("expired");
+    if (params.expiresAt > endNow + CONNECT_MS) throw new RollbackRedemptionError("invalid");
+    if (remainingTokenSeconds(params.signedExp) <= 0) throw new RollbackRedemptionError("retry");
+    return "ok";
+  };
+  try {
+    return await db.transaction().execute((trx) => runOps(trx as unknown as Db));
+  } catch (error) {
+    if (error instanceof Error && /transactions are not supported/iu.test(error.message)) {
+      return await runOps(db);
+    }
+    throw error;
+  }
+}
+
 /** The business owner's Approve is pretend: the first check after Connect finds it approved. */
 async function connectToken(
   snap: RequestMeta,
   localBody: LocalBodySnapshot,
-  localState: LocalConnectState,
+  localState: LocalStandInState,
 ): Promise<Response> {
   try {
     if (snap.signal?.aborted) {
@@ -710,10 +873,11 @@ async function connectToken(
       if (record.expiresAt > now + CONNECT_MS) {
         return json({ error: "invalid_request" }, 400);
       }
-      // Sign BEFORE consuming the pending record so a signing error or pre-commit abort leaves
-      // the pending record intact and retryable, and never ticks tour progress prematurely.
+      // Sign BEFORE committing redemption so signing failure or pre-commit abort leaves the pending
+      // record intact and retryable, and never writes store_key or tour progress.
       try {
-        signed = await signFreshAccessToken(client.connectAudience, `${client.service}:admin`);
+        const keyMaterial = await resolveSigningKey(localState);
+        signed = await signFreshAccessToken(keyMaterial, client.connectAudience, `${client.service}:admin`);
       } catch {
         return json({ error: "temporarily_unavailable" }, 503);
       }
@@ -728,44 +892,42 @@ async function connectToken(
       if (record.expiresAt > beforeConsume + CONNECT_MS) {
         return json({ error: "invalid_request" }, 400);
       }
-      // Require generous remaining TTL BEFORE consuming the row so no post-delete re-sign is needed.
       if (remainingTokenSeconds(signed.exp) < 60) {
         return json({ error: "temporarily_unavailable" }, 503);
       }
-      // Atomic single-use deletion: strictly one caller across concurrent isolates can consume
-      // this revision; once deleted by redemption or expiry sweep, compareAndDelete always fails.
-      let consumed: boolean;
+      const storeKey = mintStandInStoreKey();
+      let outcome: "ok" | "conflict" | "expired";
       try {
-        consumed = (await options.compareAndDelete(pendingKey, found.revision)).applied;
-      } catch {
+        outcome = await commitConnectRedemption(db, {
+          pendingKey,
+          expectedRevision: found.revision,
+          service: client.service,
+          storeKeyOption: storeKeyDbOption(clientId),
+          storeKey,
+          expiresAt: record.expiresAt,
+          signedExp: signed.exp,
+          signal: snap.signal,
+        });
+      } catch (error) {
+        if (isAbortError(error)) throw error;
+        if (error instanceof RollbackRedemptionError) {
+          if (error.reason === "expired") {
+            await options.compareAndDelete(pendingKey, found.revision).catch(() => {});
+            return json({ error: "expired_token" }, 400);
+          }
+          if (error.reason === "invalid") return json({ error: "invalid_request" }, 400);
+          return json({ error: "temporarily_unavailable" }, 503);
+        }
         return json({ error: "temporarily_unavailable" }, 503);
       }
-      if (!consumed) {
-        return json({ error: "invalid_request" }, 400);
-      }
+      if (outcome === "conflict") return json({ error: "invalid_request" }, 400);
+      if (outcome === "expired") return json({ error: "expired_token" }, 400);
       if (snap.signal?.aborted) {
-        return json({ error: "temporarily_unavailable" }, 503);
+        throw new DOMException("The operation was aborted.", "AbortError");
       }
-      // Re-check expiry after consuming so a request paused past expiry (with no intervening sweep)
-      // never returns credentials; the expired row is already deleted.
       const postNow = Date.now();
       if (postNow >= record.expiresAt) {
         return json({ error: "expired_token" }, 400);
-      }
-      if (record.expiresAt > postNow + CONNECT_MS) {
-        return json({ error: "invalid_request" }, 400);
-      }
-      if (remainingTokenSeconds(signed.exp) <= 0) {
-        return json({ error: "temporarily_unavailable" }, 503);
-      }
-      // Best-effort strictly additive tour progress tick (never deleted on rollback).
-      try {
-        await recordConnected(client.service);
-      } catch {
-        // Ignore non-security tour tick failure after single-use consumption has committed.
-      }
-      if (snap.signal?.aborted) {
-        return json({ error: "temporarily_unavailable" }, 503);
       }
       const expiresIn = remainingTokenSeconds(signed.exp);
       if (expiresIn <= 0) {
@@ -776,7 +938,7 @@ async function connectToken(
         token_type: "Bearer",
         expires_in: expiresIn,
         site_id: PLAYGROUND_SITE_ID,
-        store_key: standInStoreKeySync(clientId),
+        store_key: storeKey,
       });
     } else {
       const record = localState.pendingConnections.get(connectionId);
@@ -801,7 +963,8 @@ async function connectToken(
       }
       // Sign BEFORE deleting the pending ID so a signing error or abort leaves the ID retryable.
       try {
-        signed = await signFreshAccessToken(client.connectAudience, `${client.service}:admin`);
+        const keyMaterial = await resolveSigningKey(localState);
+        signed = await signFreshAccessToken(keyMaterial, client.connectAudience, `${client.service}:admin`);
       } catch {
         return json({ error: "temporarily_unavailable" }, 503);
       }
@@ -825,12 +988,14 @@ async function connectToken(
         return json({ error: "invalid_request" }, 400);
       }
       pruneLocalPendingConnections(localState.pendingConnections, beforeConsume, false);
+      const storeKey = mintStandInStoreKey();
+      localState.issuedStoreKeys.set(clientId, storeKey);
       return json({
         access_token: signed.accessToken,
         token_type: "Bearer",
         expires_in: expiresIn,
         site_id: PLAYGROUND_SITE_ID,
-        store_key: standInStoreKeySync(clientId),
+        store_key: storeKey,
       });
     }
   } finally {
@@ -838,7 +1003,13 @@ async function connectToken(
   }
 }
 
-async function storePass(clientId: ClientId, snap: RequestMeta, localBody: LocalBodySnapshot, env: Record<string, unknown>): Promise<Response> {
+async function storePass(
+  clientId: ClientId,
+  snap: RequestMeta,
+  localBody: LocalBodySnapshot,
+  env: Record<string, unknown>,
+  localState: LocalStandInState,
+): Promise<Response> {
   try {
     if (snap.signal?.aborted) {
       releaseLocalReader(localBody, true);
@@ -856,13 +1027,14 @@ async function storePass(clientId: ClientId, snap: RequestMeta, localBody: Local
     if (!allowed) return json({ error: "service_not_enabled" }, 403);
     // Commerce's checkout pass stays a local stand-in JWT here so no caller can extract the real
     // playground Payments pass directly; guardedPayments exchanges PAYMENTS_STORE_KEY only after
-    // verifying the stand-in checkout pass, active visitor session, route, method, and bounded body.
+    // verifying the stand-in checkout pass, active visitor session, route, method, attemptId, and bounded body.
     if (clientId === "dinkus-commerce-emdash" && body.scope === "payments:checkout") {
       const config = readPaymentsConfig(env);
       if (!playgroundCheckoutConfigured(env) || !config) return json({ error: "service_not_enabled" }, 403);
       let signed: { accessToken: string; exp: number; expiresIn: number } | null;
       try {
-        signed = await signFreshAccessToken("dinkus-payments", "payments:checkout", { playground_checkout: true });
+        const keyMaterial = await resolveSigningKey(localState);
+        signed = await signFreshAccessToken(keyMaterial, "dinkus-payments", "payments:checkout", { playground_checkout: true });
       } catch {
         return json({ error: "temporarily_unavailable" }, 503);
       }
@@ -873,7 +1045,8 @@ async function storePass(clientId: ClientId, snap: RequestMeta, localBody: Local
     }
     let signed: { accessToken: string; exp: number; expiresIn: number } | null;
     try {
-      signed = await signFreshAccessToken(body.audience as string, body.scope as string);
+      const keyMaterial = await resolveSigningKey(localState);
+      signed = await signFreshAccessToken(keyMaterial, body.audience as string, body.scope as string);
     } catch {
       return json({ error: "temporarily_unavailable" }, 503);
     }
@@ -1102,7 +1275,12 @@ async function guardedPayments(
   env: Record<string, unknown>,
   input: RequestInfo | URL,
   snap: RequestMeta,
-  options: { swapRealPass?: boolean; standInExp?: number; lockedLocalBody?: LocalBodySnapshot } = {},
+  options: {
+    swapRealPass?: boolean;
+    standInExp?: number;
+    lockedLocalBody?: LocalBodySnapshot;
+    resolveRealPass?: typeof getStorePass;
+  } = {},
 ): Promise<Response> {
   const unavailable = () => json({ error: { code: "UNAVAILABLE", message: "Playground checkout is unavailable." } }, 503);
   if (snap.signal?.aborted) {
@@ -1225,7 +1403,15 @@ async function guardedPayments(
     if (options.standInExp !== undefined && Date.now() / 1000 >= options.standInExp) {
       return json({ error: "invalid_token" }, 401);
     }
-    const realPass = await getStorePass(config);
+    // Validate attemptId and visitor attempt binding BEFORE triggering the real-pass broker.
+    if (!(await checkoutAttemptReady(env, snap.url.pathname, bodyText))) {
+      return unavailable();
+    }
+    if (snap.signal?.aborted) return unavailable();
+    if (options.standInExp !== undefined && Date.now() / 1000 >= options.standInExp) {
+      return json({ error: "invalid_token" }, 401);
+    }
+    const realPass = await (options.resolveRealPass ?? getStorePass)(config);
     if (snap.signal?.aborted || !realPass) return unavailable();
     if (options.standInExp !== undefined && Date.now() / 1000 >= options.standInExp) {
       return json({ error: "invalid_token" }, 401);
@@ -1267,13 +1453,6 @@ const STAND_IN = STAND_IN_STORAGE.pluginId;
 
 /** The store option that says when a plugin's pretend Connect finished, so the tour can tick it off. */
 export const standInConnectedOption = (service: string) => `plugin:${STAND_IN}:connected:${service}`;
-
-async function recordConnected(service: string): Promise<void> {
-  const db = getRequestContext()?.db as Db | undefined;
-  if (!db) return;
-  const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
-  await options.setIfAbsent(standInConnectedOption(service), new Date().toISOString());
-}
 const LABEL_WEIGHT_OZ = 8;
 export const BOXES = [
   { boxId: "small", name: "Small box", lengthIn: 9, widthIn: 6, heightIn: 3, weightOz: 4 },
@@ -2176,10 +2355,12 @@ function dnsAnswer(name: string | null, type: string | null): Response | null {
 
 export function playgroundDinkusKitFetch(
   realFetch: typeof fetch,
-  options: { env: () => Record<string, unknown>; origin: () => string },
+  options: { env: () => Record<string, unknown>; origin: () => string; resolveRealPass?: typeof getStorePass },
 ): typeof fetch {
-  const localConnectState: LocalConnectState = {
+  const localState: LocalStandInState = {
     pendingConnections: new Map<string, PendingConnection>(),
+    issuedStoreKeys: new Map<ClientId, string>(),
+    signingKey: undefined,
   };
   return async (input, init) => {
     const captured = captureRequest(input, init, resolveBaseOrigin(options.origin()));
@@ -2209,12 +2390,18 @@ export function playgroundDinkusKitFetch(
         return json({ error: "https_required" }, 403);
       }
       if (url.pathname === CONNECT_PATH && method === "POST") {
-        return connect(snap, snapshotLocalBody(input, snap, true), localConnectState);
+        return connect(snap, snapshotLocalBody(input, snap, true), localState);
       }
       if (url.pathname === CONNECT_TOKEN_PATH && method === "POST") {
-        return connectToken(snap, snapshotLocalBody(input, snap, true), localConnectState);
+        return connectToken(snap, snapshotLocalBody(input, snap, true), localState);
       }
-      if (url.pathname === JWKS_PATH) return json({ keys: [(await key()).jwk] });
+      if (url.pathname === JWKS_PATH) {
+        try {
+          return json({ keys: [(await resolveSigningKey(localState)).jwk] });
+        } catch {
+          return json({ error: "temporarily_unavailable" }, 503);
+        }
+      }
       if (url.pathname === STORE_PASSES_PATH) {
         if (authInfo.hasStandInJwt) {
           if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
@@ -2225,11 +2412,31 @@ export function playgroundDinkusKitFetch(
             if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
             return json({ error: "method_not_allowed" }, 405);
           }
-          if (authInfo.exactStandInKeyClientId === null) {
+          if (authInfo.exactStandInKey === null) {
             if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
             return json({ error: "invalid_token" }, 401);
           }
-          return storePass(authInfo.exactStandInKeyClientId, snap, snapshotLocalBody(input, snap, true), options.env());
+          const localBody = snapshotLocalBody(input, snap, true);
+          try {
+            let clientId: ClientId | null;
+            try {
+              clientId = await resolveConnectedClientIdForStoreKey(authInfo.exactStandInKey, localState);
+            } catch {
+              releaseLocalReader(localBody, false);
+              return json({ error: "temporarily_unavailable" }, 503);
+            }
+            if (snap.signal?.aborted) {
+              releaseLocalReader(localBody, true);
+              return json({ error: "temporarily_unavailable" }, 503);
+            }
+            if (clientId === null) {
+              releaseLocalReader(localBody, false);
+              return json({ error: "invalid_token" }, 401);
+            }
+            return await storePass(clientId, snap, localBody, options.env(), localState);
+          } finally {
+            releaseLocalReader(localBody, Boolean(snap.signal?.aborted));
+          }
         }
         return passThroughToRealFetch(realFetch, input, snap);
       }
@@ -2239,7 +2446,7 @@ export function playgroundDinkusKitFetch(
           return json({ error: "invalid_token" }, 401);
         }
         if (authInfo.hasStandInJwt) {
-          const claims = await verifyStandInBearer(authInfo, COMMERCE_SETTINGS_GATE);
+          const claims = await verifyStandInBearer(authInfo, COMMERCE_SETTINGS_GATE, localState);
           if (snap.signal?.aborted) {
             cancelUndisturbedBodyStream(input, snap);
             return json({ error: "temporarily_unavailable" }, 503);
@@ -2279,7 +2486,7 @@ export function playgroundDinkusKitFetch(
           !hasOversizedContentLength(snap.headers, MAX_PAYMENTS_REQUEST_BYTES);
         const localBody = snapshotLocalBody(input, snap, isCheckoutPost);
         try {
-          const claims = await verifyStandInBearer(authInfo, PAYMENTS_GATE);
+          const claims = await verifyStandInBearer(authInfo, PAYMENTS_GATE, localState);
           if (snap.signal?.aborted) {
             releaseLocalReader(localBody, true);
             return json({ error: { code: "UNAVAILABLE", message: "Playground checkout is unavailable." } }, 503);
@@ -2297,6 +2504,7 @@ export function playgroundDinkusKitFetch(
               swapRealPass: true,
               standInExp: claims.exp as number,
               lockedLocalBody: localBody,
+              resolveRealPass: options.resolveRealPass,
             });
           }
           if (origin !== PAYMENTS_ORIGIN) {
@@ -2325,7 +2533,7 @@ export function playgroundDinkusKitFetch(
         const isLabelPost = method === "POST" && /^\/v1\/admin\/orders\/[^/]+\/labels$/u.test(url.pathname);
         const localBody = snapshotLocalBody(input, snap, isLabelPost);
         try {
-          const claims = await verifyStandInBearer(authInfo, SHIP_GATE);
+          const claims = await verifyStandInBearer(authInfo, SHIP_GATE, localState);
           if (snap.signal?.aborted) {
             releaseLocalReader(localBody, true);
             return json({ error: { code: "INTERNAL", message: "aborted" } }, 503);

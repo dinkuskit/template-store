@@ -48,6 +48,24 @@ export function checkoutVisitorReady(pathname: string): boolean {
   return true;
 }
 
+/**
+ * Validates checkout body `attemptId` and visitor attempt binding BEFORE exchanging a real Payments pass,
+ * so malformed, expired, unbound, or cross-visitor checkout bodies never trigger `getStorePass`.
+ */
+export async function checkoutAttemptReady(env: EnvLike, pathname: string, body: string): Promise<boolean> {
+  if (pathname !== "/v1/checkout/session" && pathname !== "/v1/checkout/lookup") return false;
+  const currentVisitor = visitor.getStore();
+  if (!currentVisitor?.sessionId || !currentVisitor.bindings) return false;
+  if (pathname === "/v1/checkout/session" && !currentVisitor.clientIp) return false;
+  const attemptId = readAttemptId(body);
+  if (!attemptId) return false;
+  const binding = await currentVisitor.bindings.get(attemptId);
+  if (binding && binding.expiresAt <= playgroundNow(env)) return false;
+  if (binding && binding.sessionId !== currentVisitor.sessionId) return false;
+  if (pathname === "/v1/checkout/lookup" && !binding) return false;
+  return true;
+}
+
 const stripeAccount = readStripeAccount;
 
 /**

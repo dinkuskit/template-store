@@ -221,11 +221,14 @@ describe("playground visitor database state", () => {
 
     // A DB outage specifically on the atomic delete step (after getVersioned succeeds) returns 503
     // and leaves the pending connection unconsumed so a retry succeeds.
-    const failDeleteDb = new Proxy(db as object, {
+    const failDeleteDb: object = new Proxy(db as object, {
       get(target, prop, receiver) {
         if (prop === "deleteFrom") return () => { throw new Error("d1 delete down"); };
-        const value = Reflect.get(target, prop, receiver);
-        return typeof value === "function" ? value.bind(target) : value;
+        if (prop === "transaction") {
+          return () => ({ execute: (fn: (trx: object) => Promise<unknown>) => fn(failDeleteDb) });
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
       },
     });
     const deleteDownToken = await runWithContext({ editMode: false, db: failDeleteDb } as never, () => secondWrapper("https://dinkuskit.com/api/store-connections/token", {
@@ -250,10 +253,46 @@ describe("playground visitor database state", () => {
       body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started2.connection_id, code_verifier: verifier2 }),
     }));
     expect(secondExchanged.status).toBe(200);
-    const exchangedBody = await secondExchanged.json() as { access_token: string; expires_in: number };
+    const exchangedBody = await secondExchanged.json() as { access_token: string; expires_in: number; store_key: string };
     const jwtPayload = JSON.parse(Buffer.from(exchangedBody.access_token.split(".")[1]!, "base64url").toString("utf8")) as { iat: number; exp: number };
     expect(exchangedBody.expires_in).toBeGreaterThan(0);
     expect(exchangedBody.expires_in).toBeLessThanOrEqual(Math.floor(jwtPayload.exp - beforeExchangeMs / 1000));
+    expect(exchangedBody.store_key).toMatch(/^dk_store_pg_[A-Za-z0-9_-]{40}$/u);
+
+    // Cross-isolate key & store_key persistence: a brand-new third wrapper sharing `db` verifies the token
+    // issued by `secondWrapper`, publishes the exact same JWKS kid, and accepts its store_key on /api/store-passes,
+    // while a separate visitor DB has a distinct key/kid and rejects both the token and store_key with 401.
+    const thirdWrapper = playgroundDinkusKitFetch(network as unknown as typeof fetch, { env: () => sharedEnv, origin: () => "https://playground.dinkuskit.com" });
+    const jwks1 = await runWithContext({ editMode: false, db } as never, async () =>
+      (await secondWrapper("https://dinkuskit.com/account/.well-known/jwks.json")).json() as Promise<{ keys: { kid: string }[] }>);
+    const jwks3 = await runWithContext({ editMode: false, db } as never, async () =>
+      (await thirdWrapper("https://dinkuskit.com/account/.well-known/jwks.json")).json() as Promise<{ keys: { kid: string }[] }>);
+    expect(jwks3.keys[0]!.kid).toBe(jwks1.keys[0]!.kid);
+    const crossIsolateStatus = await runWithContext({ editMode: false, db } as never, () => thirdWrapper("https://payments.dinkuskit.com/v1/status", {
+      headers: { authorization: `Bearer ${exchangedBody.access_token}` },
+    }));
+    expect(crossIsolateStatus.status).toBe(200);
+    const crossIsolatePass = await runWithContext({ editMode: false, db } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${exchangedBody.store_key}` },
+      body: JSON.stringify({ site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" }),
+    }));
+    expect(crossIsolatePass.status).toBe(200);
+
+    const isolatedVisitorDb = await visitorDb();
+    try {
+      const foreignJwks = await runWithContext({ editMode: false, db: isolatedVisitorDb } as never, async () =>
+        (await thirdWrapper("https://dinkuskit.com/account/.well-known/jwks.json")).json() as Promise<{ keys: { kid: string }[] }>);
+      expect(foreignJwks.keys[0]!.kid).not.toBe(jwks1.keys[0]!.kid);
+      expect((await runWithContext({ editMode: false, db: isolatedVisitorDb } as never, () => thirdWrapper("https://payments.dinkuskit.com/v1/status", {
+        headers: { authorization: `Bearer ${exchangedBody.access_token}` },
+      }))).status).toBe(401);
+      expect((await runWithContext({ editMode: false, db: isolatedVisitorDb } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
+        method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${exchangedBody.store_key}` },
+        body: JSON.stringify({ site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" }),
+      }))).status).toBe(401);
+    } finally {
+      await isolatedVisitorDb.destroy();
+    }
     // Replay on the first wrapper fails with 400 because compareAndDelete removed the pending record.
     const crossReplay = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST", headers: { "content-type": "application/json" },

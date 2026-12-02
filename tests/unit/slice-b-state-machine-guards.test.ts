@@ -25,7 +25,6 @@ import {
   PLAYGROUND_SITE_ID,
   STAND_IN_KID,
   playgroundDinkusKitFetch,
-  standInStoreKey,
 } from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
 
 afterEach(() => {
@@ -268,7 +267,7 @@ describe("slice B state-machine guards", () => {
     };
 
     const paymentsConnect = await issueConnectPass("dinkus-payments-emdash", "payments");
-    expect(paymentsConnect.store_key).toBe(await standInStoreKey("dinkus-payments-emdash"));
+    expect(paymentsConnect.store_key).toMatch(/^dk_store_pg_[A-Za-z0-9_-]{40}$/u);
     const ready = await standIn("https://payments.dinkuskit.com/v1/status", {
       headers: { authorization: `Bearer ${paymentsConnect.access_token}` },
     });
@@ -285,8 +284,16 @@ describe("slice B state-machine guards", () => {
     });
     expect(paymentsAtSettings.status).toBe(401);
 
+    // An unissued/guessed local store key cannot mint Commerce checkout passes without completing Connect.
+    const unissuedCheckoutPass = await standIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer dk_store_pg_${"z".repeat(40)}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "payments:checkout", audience: "dinkus-payments" }),
+    });
+    expect(unissuedCheckoutPass.status).toBe(401);
+
     // Cross-audience rejection: a genuine Ship pass must be rejected by Payments.
-    const shipKey = await standInStoreKey("dinkus-ship-emdash");
+    let { store_key: shipKey } = await issueConnectPass("dinkus-ship-emdash", "ship");
     const shipPass = await (await standIn("https://dinkuskit.com/api/store-passes", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${shipKey}` },
@@ -305,7 +312,7 @@ describe("slice B state-machine guards", () => {
     expect(wrongScopeSettings.status).toBe(401);
 
     // Valid commerce:settings pass is accepted on commerce-settings and rejected on Payments/Ship.
-    const commerceKey = await standInStoreKey("dinkus-commerce-emdash");
+    const commerceKey = commerceConnect.store_key;
     const settingsPass = await (await standIn("https://dinkuskit.com/api/store-passes", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${commerceKey}` },
@@ -525,12 +532,15 @@ describe("slice B state-machine guards", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: tamperedConnId, code_verifier: crossPkce.verifier }),
     })).status).toBe(400);
-    // The issuing wrapper still redeems its own connection_id after >128 other Connects (no eviction), then rejects replay.
-    expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+    // The issuing wrapper still redeems its own connection_id after >128 other Connects (no eviction), rotates store_key, and rejects replay.
+    const crossExchanged = await standIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: crossStarted.connection_id, code_verifier: crossPkce.verifier }),
-    })).status).toBe(200);
+    });
+    expect(crossExchanged.status).toBe(200);
+    const { store_key: rotatedShipKey } = await crossExchanged.json() as { store_key: string };
+    shipKey = rotatedShipKey;
     expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -538,7 +548,7 @@ describe("slice B state-machine guards", () => {
     })).status).toBe(400);
     const passReq = new Request("https://dinkuskit.com/api/store-passes", {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${shipKey}` },
+      headers: { "content-type": "application/json", authorization: `Bearer ${rotatedShipKey}` },
       body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "ship:admin", audience: "dinkus-ship" }),
     });
     const passFromReqPromise = standIn(passReq);
@@ -641,6 +651,7 @@ describe("slice B state-machine guards", () => {
 
     // Ship Connect issues audience "dinkus-ship" with scope "ship:admin", accepted directly on local Ship routes and rejected at Payments.
     const shipConnect = await issueConnectPass("dinkus-ship-emdash", "ship");
+    shipKey = shipConnect.store_key;
     const shipConnectClaims = JSON.parse(
       Buffer.from(shipConnect.access_token.split(".")[1]!.replaceAll("-", "+").replaceAll("_", "/"), "base64").toString("utf8"),
     ) as { aud?: string; scope?: string };
@@ -1591,13 +1602,25 @@ describe("slice B state-machine guards", () => {
     expect(disturbedRes.status).toBe(503);
 
     // 3l) If a local checkout stand-in JWT expires while a slow body stream is being read,
-    //     guardedPayments rejects with 401 BEFORE calling getStorePass (0 real-pass fetches) or Payments.
+    //     guardedPayments rejects with 401 BEFORE calling the real-pass broker (0 calls even if cached) or Payments.
+    const resolveRealPassSpy = vi.fn(async () => "real.cached.pass");
     const slowPassEnv = { ...ENABLED_CHECKOUT_ENV, PAYMENTS_STORE_KEY: `dk_store_${"s".repeat(43)}` };
     const slowStreamStandIn = playgroundDinkusKitFetch(enabledNetwork as unknown as typeof fetch, {
       env: () => slowPassEnv,
       origin: () => "https://playground.dinkuskit.com",
+      resolveRealPass: resolveRealPassSpy,
     });
-    const commerceKey = await standInStoreKey("dinkus-commerce-emdash");
+    const slowPkce = pkcePair("slow_stream_commerce");
+    const slowConn = await (await slowStreamStandIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-commerce-emdash", service: "commerce", code_challenge: slowPkce.challenge }),
+    })).json() as { connection_id: string };
+    const { store_key: commerceKey } = await (await slowStreamStandIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-commerce-emdash", connection_id: slowConn.connection_id, code_verifier: slowPkce.verifier }),
+    })).json() as { store_key: string };
     const checkoutPassRes = await slowStreamStandIn("https://dinkuskit.com/api/store-passes", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${commerceKey}` },
@@ -1609,7 +1632,6 @@ describe("slice B state-machine guards", () => {
     let slowClockNow = slowBaseNow;
     let slowPullCalls = 0;
     const slowClockSpy = vi.spyOn(Date, "now").mockImplementation(() => slowClockNow);
-    const getStorePassFetchSpy = vi.spyOn(globalThis, "fetch");
     // highWaterMark: 0 prevents stream prefetch so pull() runs ONLY after initial JWT verification passes.
     const expiringStream = new ReadableStream<Uint8Array>(
       {
@@ -1635,8 +1657,18 @@ describe("slice B state-machine guards", () => {
     slowClockSpy.mockRestore();
     expect(slowPullCalls).toBe(1);
     expect(slowExpiredRes.status).toBe(401);
-    expect(getStorePassFetchSpy).not.toHaveBeenCalled();
-    getStorePassFetchSpy.mockRestore();
+    expect(resolveRealPassSpy).not.toHaveBeenCalled();
+    expect(enabledNetwork.mock.calls.length).toBe(networkCallsBeforeSlowExp);
+
+    // 3m) A malformed checkout body (missing attemptId or invalid JSON) is rejected with 503 BEFORE invoking the real-pass broker.
+    const malformedBodyRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      slowStreamStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${checkoutPass.access_token}`, "content-type": "application/json" },
+        body: JSON.stringify({ notAttemptId: true }),
+      }), bindings);
+    expect(malformedBodyRes.status).toBe(503);
+    expect(resolveRealPassSpy).not.toHaveBeenCalled();
     expect(enabledNetwork.mock.calls.length).toBe(networkCallsBeforeSlowExp);
 
     // 4) Already-aborted Request signal refuses before pulling a stalled body AND cancels the producer (including valid stand-in auth).

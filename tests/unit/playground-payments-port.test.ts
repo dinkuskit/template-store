@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { admitRegistryCheckoutConfig } from "@dinkuskit/commerce/features/checkout";
@@ -8,7 +9,7 @@ import {
   withCheckoutVisitor,
 } from "../../src/features/playground-checkout/payments-port.js";
 import type { PlaygroundCheckoutBindingStore } from "../../src/features/playground-checkout/payments-port.js";
-import { playgroundDinkusKitFetch, standInStoreKey } from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
+import { playgroundDinkusKitFetch } from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
 import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../../src/features/playground/flat-rate-shipping.js";
 
 const env = {
@@ -43,8 +44,25 @@ const post = (body: unknown, key?: string): RequestInit => ({
 describe("the pretend DinkusKit sets up the visitor's Commerce (template-one-build-registry-20261031)", () => {
   const standIn = (environment: Record<string, unknown>, network = vi.fn(async () => new Response("network", { status: 599 }))) =>
     ({ network, fetch: playgroundDinkusKitFetch(network as never, { env: () => environment, origin: () => STORE }) });
+  const connectCommerceKey = async (fetchImpl: typeof globalThis.fetch): Promise<string> => {
+    const verifier = "commerce-port-pkce-verifier-0123456789abcdef";
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const started = await (await fetchImpl("https://dinkuskit.com/api/store-connections", post({
+      protocol_version: 2,
+      client_id: "dinkus-commerce-emdash",
+      service: "commerce",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+    }))).json() as { connection_id: string };
+    const approved = await (await fetchImpl("https://dinkuskit.com/api/store-connections/token", post({
+      client_id: "dinkus-commerce-emdash",
+      connection_id: started.connection_id,
+      code_verifier: verifier,
+    }))).json() as { store_key: string };
+    return approved.store_key;
+  };
   const settingsPass = async (fetch: typeof globalThis.fetch) => {
-    const key = await standInStoreKey("dinkus-commerce-emdash");
+    const key = await connectCommerceKey(fetch);
     const pass = await (await fetch("https://dinkuskit.com/api/store-passes",
       post({ site_id: "playground", scope: "commerce:settings", audience: "dinkuskit" }, key))).json() as { access_token: string };
     return pass.access_token;
@@ -80,8 +98,6 @@ describe("the pretend DinkusKit sets up the visitor's Commerce (template-one-bui
       return Response.json({ access_token: pass, token_type: "Bearer", expires_in: 300 });
     });
     vi.stubGlobal("fetch", passes);
-    const key = await standInStoreKey("dinkus-commerce-emdash");
-    const ask = post({ site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" }, key);
     const expiresAt = Math.floor(Date.now() / 1000) + 1800;
     const network = vi.fn(async (_url: string, init: RequestInit) =>
       Response.json({
@@ -90,6 +106,8 @@ describe("the pretend DinkusKit sets up the visitor's Commerce (template-one-bui
         session: { sessionId: "cs_test_1", expiresAt },
       }));
     const { fetch } = standIn(env, network as never);
+    const key = await connectCommerceKey(fetch);
+    const ask = post({ site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" }, key);
     const answer = await (await fetch("https://dinkuskit.com/api/store-passes", ask)).json() as { access_token: string; expires_in: number };
     // Never hands the raw real playground Payments JWT back to storePass callers.
     expect(answer.access_token).not.toBe(pass);
@@ -115,7 +133,10 @@ describe("the pretend DinkusKit sets up the visitor's Commerce (template-one-bui
     expect(passes).toHaveBeenCalledTimes(1);
     expect(new Headers((network.mock.calls[0] as unknown as [string, RequestInit])[1].headers).get("authorization")).toBe(`Bearer ${pass}`);
 
-    const off = await standIn({ ...env, DINKUS_CHECKOUT_ENABLED: "0" }).fetch("https://dinkuskit.com/api/store-passes", ask);
+    const offStandIn = standIn({ ...env, DINKUS_CHECKOUT_ENABLED: "0" });
+    const offKey = await connectCommerceKey(offStandIn.fetch);
+    const off = await offStandIn.fetch("https://dinkuskit.com/api/store-passes",
+      post({ site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" }, offKey));
     expect(off.status).toBe(403);
     resetStorePassCache();
     vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 401 })));
