@@ -49,14 +49,16 @@ export function playgroundCheckoutBindingStore(
         await reservations.compareAndDelete(attemptId, revision).catch(() => {});
       }
     },
-    async verify(nowMs: number) {
+    async verify(nowFn: () => number = Date.now) {
       const current = await reservations.getVersioned(attemptId);
+      // Sample clock AFTER storage I/O so a lease that expires during readback never verifies true.
+      const nowAfterRead = nowFn();
       return Boolean(
         current &&
         current.revision === revision &&
         current.value.sessionId === sessionId &&
         current.value.leaseId === leaseId &&
-        current.value.expiresAt > nowMs,
+        current.value.expiresAt > nowAfterRead,
       );
     },
   });
@@ -101,9 +103,10 @@ export function playgroundCheckoutBindingsFor(locals: unknown): PlaygroundChecko
   const existing = playgroundCheckoutBindingsFromLocals(locals);
   if (existing) return existing;
   if (!locals || typeof locals !== "object") return undefined;
-  const scoped = locals as { __playgroundDb?: unknown };
-  if (!scoped.__playgroundDb) return undefined;
-  const store = playgroundCheckoutBindingStore(scoped.__playgroundDb as ConstructorParameters<typeof PluginStorageRepository>[0]);
+  const scoped = locals as { __playgroundDb?: unknown; __playgroundCheckoutDb?: unknown };
+  const targetDb = scoped.__playgroundCheckoutDb ?? scoped.__playgroundDb;
+  if (!targetDb) return undefined;
+  const store = playgroundCheckoutBindingStore(targetDb as ConstructorParameters<typeof PluginStorageRepository>[0]);
   publishPlaygroundCheckoutBindings(locals, store);
   return store;
 }

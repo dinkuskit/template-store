@@ -733,6 +733,28 @@ describe("slice B state-machine guards", () => {
     })).status).toBe(401);
     expect(network).not.toHaveBeenCalled();
 
+    // Non-canonical base64url encoding of a local STAND_IN_KID JWT header (flipped trailing padding bits or `=` padding)
+    // is STILL fenced locally (401, never leaks to realFetch) while remaining rejected on acceptance.
+    const shipJwtParts = shipPass.access_token.split(".");
+    const paddedHeaderJwt = `${shipJwtParts[0]}==.${shipJwtParts[1]}.${shipJwtParts[2]}`;
+    expect((await standIn("https://evil.example/noncanonical-jwt", {
+      headers: { authorization: `Bearer ${paddedHeaderJwt}` },
+    })).status).toBe(401);
+    expect((await standIn("https://ship.dinkuskit.com/v1/admin/orders", {
+      headers: { authorization: `Bearer ${paddedHeaderJwt}` },
+    })).status).toBe(401);
+    // Cross-isolate / checkout-off stand-in key fencing: a key minted under checkout-off (`env = {}`)
+    // is immediately fenced (401, never forwarded upstream) by an independent wrapper with a different secret!
+    const rotatedEnvNet = vi.fn(async () => new Response("network", { status: 599 }));
+    const rotatedEnvStandIn = playgroundDinkusKitFetch(rotatedEnvNet as unknown as typeof fetch, {
+      env: () => ({ PAYMENTS_STORE_KEY: `dk_store_${"r".repeat(43)}` }),
+      origin: () => "https://playground.dinkuskit.com",
+    });
+    expect((await rotatedEnvStandIn("https://evil.example/cross-isolate-key", {
+      headers: { authorization: `Bearer ${shipKey}` },
+    })).status).toBe(401);
+    expect(rotatedEnvNet).not.toHaveBeenCalled();
+
     // Local credentials (JWT or store key) NEVER leak to third-party origins, DoH, or relative URLs,
     // even when quoted, delimiter-wrapped, or concatenated without whitespace (e.g. Bearerdk_store_..., BearereyJ...).
     const localCredentialVariants = [
@@ -1966,6 +1988,55 @@ describe("slice B state-machine guards", () => {
     verifyNowSpy.mockRestore();
     expect(expiredDuringVerifyRes.status).toBe(401);
     expect(expireDuringVerifyNet).not.toHaveBeenCalled();
+
+    // Stand-in JWT expiring DURING playgroundPaymentsFetch's own final bindingStore.get() STILL fails closed (401, 0 Payments calls).
+    let finalGetNowMs = Date.now();
+    const finalGetNowSpy = vi.spyOn(Date, "now").mockImplementation(() => finalGetNowMs);
+    const expireInFinalGetNet = vi.fn(async () => Response.json({
+      attemptId: "att_exp_final_get",
+      session: { expiresAt: Math.floor(finalGetNowMs / 1000) + 1800 },
+    }));
+    const expireInFinalGetStandIn = playgroundDinkusKitFetch(expireInFinalGetNet as unknown as typeof fetch, {
+      env: () => slowPassEnv,
+      origin: () => "https://playground.dinkuskit.com",
+      resolveRealPass: vi.fn(async () => "real-pass-final-get"),
+    });
+    const fgPkce = pkcePair("exp_final_get_commerce");
+    const fgConn = await (await expireInFinalGetStandIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-commerce-emdash", service: "commerce", code_challenge: fgPkce.challenge }),
+    })).json() as { connection_id: string };
+    const fgTok = await (await expireInFinalGetStandIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-commerce-emdash", connection_id: fgConn.connection_id, code_verifier: fgPkce.verifier }),
+    })).json() as { store_key: string };
+    const fgPass = await (await expireInFinalGetStandIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${fgTok.store_key}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "payments:checkout", audience: "dinkus-payments" }),
+    })).json() as { access_token: string };
+    let getCountForFinal = 0;
+    const expireInFinalGetStore: PlaygroundCheckoutBindingStore = {
+      get: async () => {
+        getCountForFinal += 1;
+        // 1st get is inside reserveCheckoutAttempt; 2nd get is inside playgroundPaymentsFetch right before dispatch.
+        if (getCountForFinal === 2) finalGetNowMs += 305_000;
+        return null;
+      },
+      put: async () => {},
+      reserve: async () => ({ release: async () => {}, verify: async () => true }),
+    };
+    const expiredInFinalGetRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      expireInFinalGetStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${fgPass.access_token}` },
+        body: JSON.stringify({ attemptId: "att_exp_final_get" }),
+      }), expireInFinalGetStore);
+    finalGetNowSpy.mockRestore();
+    expect(expiredInFinalGetRes.status).toBe(401);
+    expect(expireInFinalGetNet).not.toHaveBeenCalled();
 
     const lostLeaseStore: PlaygroundCheckoutBindingStore = {
       get: async () => null,

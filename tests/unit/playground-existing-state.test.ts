@@ -31,7 +31,7 @@ import { playgroundDinkusKitFetch } from "../../src/features/playground-plugins/
 import { runWithContext } from "emdash/request-context";
 import { playgroundCheckoutBindingStore } from "../../src/features/playground-checkout/binding-store.js";
 import { playgroundAttemptBelongsToVisitor } from "../../src/features/playground-checkout/binding-auth.js";
-import { withCheckoutVisitor } from "../../src/features/playground-checkout/payments-port.js";
+import { playgroundPaymentsFetch, withCheckoutVisitor } from "../../src/features/playground-checkout/payments-port.js";
 
 let db: Kysely<never>;
 async function visitorDb(): Promise<Kysely<never>> {
@@ -311,8 +311,8 @@ describe("playground visitor database state", () => {
         if (prop === "insertInto") {
           return (table: string) => {
             nonTxInsertCalls += 1;
-            // Insert #1 is store_key (succeeds); Insert #2 is tour marker (fails).
-            if (nonTxInsertCalls === 2) throw new Error("tour marker write failed");
+            // Insert #1 is candidate store_key, #2 is flatten to plain string, #3 is tour marker (fails).
+            if (nonTxInsertCalls === 3) throw new Error("tour marker write failed");
             const origInsert = (target as { insertInto: (t: string) => unknown }).insertInto;
             return origInsert.call(target, table);
           };
@@ -377,7 +377,8 @@ describe("playground visitor database state", () => {
     expect(forwardedMutReq.headers.get("authorization")).toBe(`Bearer ${externalKeyForMut}`);
     network.mockClear();
 
-    // Cold-DB POST /api/store-passes locks the request stream BEFORE awaiting cold-DB key lookup.
+    // Cold-DB POST /api/store-passes locks the request stream BEFORE awaiting cold-DB key lookup,
+    // and for a mutable byte buffer forwards the immutable captured copy (not the caller's mutated bytes).
     const coldPassReq = new Request("https://dinkuskit.com/api/store-passes", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${externalKeyForMut}` },
@@ -386,6 +387,16 @@ describe("playground visitor database state", () => {
     const coldPassPromise = runWithContext({ editMode: false, db: coldDbHandle } as never, () => thirdWrapper(coldPassReq));
     await expect(coldPassReq.text()).rejects.toThrow();
     expect((await coldPassPromise).status).toBe(599);
+    const mutableExtBytes = new TextEncoder().encode(JSON.stringify({ site_id: "before", scope: "payments:checkout", audience: "dinkus-payments" }));
+    const mutExtPromise = runWithContext({ editMode: false, db: coldDbHandle } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${externalKeyForMut}` },
+      body: mutableExtBytes,
+    }));
+    mutableExtBytes.set(new TextEncoder().encode(JSON.stringify({ site_id: "tamper", scope: "payments:checkout", audience: "dinkus-payments" })));
+    expect((await mutExtPromise).status).toBe(599);
+    const forwardedExtInit = network.mock.calls.at(-1)![1] as RequestInit;
+    expect(new TextDecoder().decode(forwardedExtInit.body as Uint8Array)).toContain("\"site_id\":\"before\"");
     network.mockClear();
 
     // Retained pre-R18 single-key DB row (`dk_store_pg_...`) is fenced locally (401, never leaks to network).
@@ -432,7 +443,8 @@ describe("playground visitor database state", () => {
     }));
     expect(d1KeyRetryRes.status).toBe(200);
 
-    // D1 ambiguous delete ack (delete committed on D1 before throwing): returns 200 and preserves committed store_key!
+    // D1 ambiguous commit CAS ack (compareAndSet committed `status = 'redeemed'` on D1 before throwing):
+    // returns 200 and preserves committed store_key!
     const d1AmbigVerifier = "d1-ambiguous-delete-ack-verifier-0123456789ab";
     const d1AmbigChallenge = createHash("sha256").update(d1AmbigVerifier).digest("base64url");
     const d1AmbigStart = await runWithContext({ editMode: false, db } as never, async () =>
@@ -440,23 +452,23 @@ describe("playground visitor database state", () => {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship", code_challenge: d1AmbigChallenge }),
       })).json() as Promise<{ connection_id: string }>);
-    let ambigDeleteOnce = false;
-    const nonTxAmbigDeleteDb: object = new Proxy(db as object, {
+    let ambigUpdateOnce = false;
+    const nonTxAmbigCommitDb: object = new Proxy(db as object, {
       get(target, prop, receiver) {
         if (prop === "transaction") {
           return () => ({ execute: async () => { throw new Error("transactions are not supported"); } });
         }
-        if (prop === "deleteFrom" && !ambigDeleteOnce) {
-          ambigDeleteOnce = true;
+        if (prop === "updateTable" && !ambigUpdateOnce) {
+          ambigUpdateOnce = true;
           return (table: string) => {
-            const origDel = (target as { deleteFrom: (t: string) => Record<string, unknown> }).deleteFrom;
-            const builder = origDel.call(target, table);
+            const origUpd = (target as { updateTable: (t: string) => Record<string, unknown> }).updateTable;
+            const builder = origUpd.call(target, table);
             return new Proxy(builder, {
               get(bTarget, bProp, bRecv) {
                 if (bProp === "executeTakeFirst") {
                   return async () => {
                     await (bTarget as { executeTakeFirst: () => Promise<unknown> }).executeTakeFirst();
-                    throw new Error("ambiguous D1 delete ack lost");
+                    throw new Error("ambiguous D1 commit CAS ack lost");
                   };
                 }
                 const bv: unknown = Reflect.get(bTarget, bProp, bRecv);
@@ -472,7 +484,7 @@ describe("playground visitor database state", () => {
         return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
       },
     });
-    const d1AmbigRes = await runWithContext({ editMode: false, db: nonTxAmbigDeleteDb } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+    const d1AmbigRes = await runWithContext({ editMode: false, db: nonTxAmbigCommitDb } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: d1AmbigStart.connection_id, code_verifier: d1AmbigVerifier }),
     }));
@@ -771,11 +783,19 @@ describe("playground visitor database state", () => {
       await independentVisitorBDb.destroy();
     }
 
+    // Direct caller of `playgroundPaymentsFetch` is ALSO blocked while visitor A holds the attempt reservation.
+    const directPortFetch = playgroundPaymentsFetch(dbCheckoutEnv, { fetchImpl: dbCheckoutNet as unknown as typeof fetch });
+    await expect(withCheckoutVisitor("203.0.113.10", "visitor-direct", () =>
+      directPortFetch("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        body: JSON.stringify({ attemptId: "att_db_cross_handle" }),
+      }), handleB)).rejects.toThrow(/Checkout attempt unavailable/);
+
     releaseDbBroker();
     expect((await reqA).status).toBe(200);
 
     // Same visitor can reclaim a stale reservation (>60s) if a prior worker died without releasing it,
-    // while a competing visitor still cannot reclaim it.
+    // while a competing visitor still cannot reclaim it; verify() samples clock AFTER storage read.
     const staleStore = playgroundCheckoutBindingStore(db as never);
     const staleNow = Date.now();
     const strandedLease = await staleStore.reserve("att_stranded_worker", "visitor-a", staleNow);
@@ -783,9 +803,29 @@ describe("playground visitor database state", () => {
     expect(await staleStore.reserve("att_stranded_worker", "visitor-b", staleNow + 120_000)).toBeNull();
     const reclaimedLease = await staleStore.reserve("att_stranded_worker", "visitor-a", staleNow + 120_000);
     expect(reclaimedLease).not.toBeNull();
-    expect(await strandedLease!.verify(staleNow + 120_000)).toBe(false);
-    expect(await reclaimedLease!.verify(staleNow + 120_001)).toBe(true);
+    expect(await strandedLease!.verify(() => staleNow + 120_000)).toBe(false);
+    expect(await reclaimedLease!.verify(() => staleNow + 120_001)).toBe(true);
     await reclaimedLease!.release();
+
+    // If Payments creates a session and bindingStore.put fails on both attempts, durable reservation stays
+    // locked so a competing visitor cannot claim the created attempt.
+    const baseFailPutStore = playgroundCheckoutBindingStore(db as never);
+    const failPutStore = {
+      get: baseFailPutStore.get,
+      reserve: baseFailPutStore.reserve,
+      put: async () => { throw new Error("binding put down"); },
+    };
+    const failPutNet = vi.fn(async () => Response.json({
+      attemptId: "att_put_failed",
+      session: { expiresAt: Math.floor(Date.now() / 1000) + 1800 },
+    }));
+    const failPutPort = playgroundPaymentsFetch(dbCheckoutEnv, { fetchImpl: failPutNet as unknown as typeof fetch });
+    await expect(withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      failPutPort("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        body: JSON.stringify({ attemptId: "att_put_failed" }),
+      }), failPutStore)).rejects.toThrow(/binding put down/);
+    expect(await baseFailPutStore.reserve("att_put_failed", "visitor-b", Date.now())).toBeNull();
     // Replay on the first wrapper fails with 400 because compareAndDelete removed the pending record.
     const crossReplay = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST", headers: { "content-type": "application/json" },

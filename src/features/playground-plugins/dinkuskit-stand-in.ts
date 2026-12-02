@@ -20,7 +20,7 @@ import {
   PAYMENTS_PLAYGROUND_BINDING_REF,
   playgroundPaymentsFetch,
   reserveCheckoutAttempt,
-  type PlaygroundCheckoutAttemptLease,
+  type ReservedCheckoutAttempt,
 } from "../playground-checkout/payments-port.js";
 import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../playground/flat-rate-shipping.js";
 import { PLAYGROUND_INSTALLED_PLUGIN_IDS } from "./registry-plugins.mjs";
@@ -136,20 +136,6 @@ function sha256Sync(value: string): Uint8Array {
   return sha256BytesSync(encoder.encode(value));
 }
 
-function hmacSha256Sync(key: Uint8Array, msg: Uint8Array): Uint8Array {
-  const blockKey = new Uint8Array(64);
-  blockKey.set(key.byteLength > 64 ? sha256BytesSync(key) : key);
-  const oPad = new Uint8Array(64 + 32);
-  const iPad = new Uint8Array(64 + msg.byteLength);
-  for (let i = 0; i < 64; i += 1) {
-    oPad[i] = blockKey[i]! ^ 0x5c;
-    iPad[i] = blockKey[i]! ^ 0x36;
-  }
-  iPad.set(msg, 64);
-  oPad.set(sha256BytesSync(iPad), 64);
-  return sha256BytesSync(oPad);
-}
-
 function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.byteLength !== b.byteLength) return false;
   let diff = 0;
@@ -158,9 +144,8 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 const STORE_KEY_FORMAT = /^dk_store_[A-Za-z0-9_-]{43}$/u;
-const STORE_KEY_MAC_CONTEXT = encoder.encode("dinkuskit-playground-stand-in:store-key:v1:");
+const STORE_KEY_TAG_CONTEXT = encoder.encode("dinkuskit-playground-stand-in:key-tag:v2:");
 const MAX_ACTIVE_STORE_KEYS_PER_CLIENT = 4;
-const MAX_KNOWN_FENCE_MAC_SECRETS = 16;
 
 // Pre-upgrade deterministic stand-in keys: exact 256-bit hashes fenced locally (401) so they never leak
 // upstream to real DinkusKit.com and never mint privileged passes without completing Connect.
@@ -168,71 +153,34 @@ const LEGACY_STAND_IN_STORE_KEYS: readonly string[] = (Object.keys(SERVICES) as 
   (clientId) => `dk_store_${base64url(sha256Sync(`dinkuskit-playground-stand-in:key:${clientId}`))}`,
 );
 
-let checkoutOffFenceSecret: Uint8Array | null = null;
-const knownFenceMacSecrets = new Map<string, Uint8Array>();
-
-/**
- * Deployment-scoped fencing MAC secret shared across all visitor DBs on the same playground
- * deployment (derived from `PAYMENTS_STORE_KEY` when configured, or a lazy process-wide CSPRNG
- * secret when checkout is off). Enables O(1) synchronous cross-visitor-DB fencing of both active
- * and rotated-out stand-in keys with zero static prefix overlap against genuine external keys.
- */
-function playgroundFenceMacSecret(env: Record<string, unknown>): Uint8Array {
-  const configured = typeof env.PAYMENTS_STORE_KEY === "string" && env.PAYMENTS_STORE_KEY
-    ? env.PAYMENTS_STORE_KEY
-    : "";
-  if (configured) {
-    const cacheKey = base64url(sha256Sync(`dinkuskit-playground-stand-in:fence-id:${configured}`));
-    let secret = knownFenceMacSecrets.get(cacheKey);
-    if (!secret) {
-      secret = sha256Sync(`dinkuskit-playground-stand-in:fence-mac:v1:${configured}`);
-      if (knownFenceMacSecrets.size >= MAX_KNOWN_FENCE_MAC_SECRETS) {
-        const oldest = knownFenceMacSecrets.keys().next().value;
-        if (oldest !== undefined) knownFenceMacSecrets.delete(oldest);
-      }
-      knownFenceMacSecrets.set(cacheKey, secret);
-    }
-    return secret;
-  }
-  if (!checkoutOffFenceSecret) {
-    checkoutOffFenceSecret = crypto.getRandomValues(new Uint8Array(32));
-  }
-  return checkoutOffFenceSecret;
-}
-
-function matchesPlaygroundFenceMac(candidate: string, env: Record<string, unknown>): boolean {
-  const currentSecret = playgroundFenceMacSecret(env);
-  if (isMacTaggedStandInKey(candidate, currentSecret)) return true;
-  if (checkoutOffFenceSecret && checkoutOffFenceSecret !== currentSecret && isMacTaggedStandInKey(candidate, checkoutOffFenceSecret)) {
-    return true;
-  }
-  for (const secret of knownFenceMacSecrets.values()) {
-    if (secret !== currentSecret && isMacTaggedStandInKey(candidate, secret)) return true;
-  }
-  return false;
+function computeStandInKeyTag(nonce: Uint8Array): Uint8Array {
+  const input = new Uint8Array(STORE_KEY_TAG_CONTEXT.byteLength + nonce.byteLength);
+  input.set(STORE_KEY_TAG_CONTEXT, 0);
+  input.set(nonce, STORE_KEY_TAG_CONTEXT.byteLength);
+  return sha256BytesSync(input).subarray(0, 16);
 }
 
 /**
- * Mints a 256-bit `dk_store_<43>` key consisting of a 128-bit CSPRNG nonce + 128-bit
- * deployment-scoped HMAC-SHA256 tag. Uses zero static prefix (no collision with genuine external
- * keys) while allowing O(1) synchronous fencing of active, rotated-out, and cross-visitor stand-in keys.
+ * Mints a 256-bit `dk_store_<43>` key (128-bit CSPRNG nonce + 128-bit domain-separated SHA-256 tag).
+ * Matches the plugin `^dk_store_[A-Za-z0-9_-]{43}$` format with zero static prefix (2^-128 collision
+ * rate against genuine external keys) while allowing O(1) synchronous fencing across ALL Worker isolates,
+ * ALL visitor DBs, checkout-off environments, and secret rotations without relying on shared env secrets.
+ * The tag only fences routing (401); authorization strictly requires matching this visitor's active DB keys.
  */
-function mintStandInStoreKey(env: Record<string, unknown>): string {
-  const macSecret = playgroundFenceMacSecret(env);
+function mintStandInStoreKey(): string {
   const nonce = crypto.getRandomValues(new Uint8Array(16));
-  const macInput = new Uint8Array(STORE_KEY_MAC_CONTEXT.byteLength + nonce.byteLength);
-  macInput.set(STORE_KEY_MAC_CONTEXT, 0);
-  macInput.set(nonce, STORE_KEY_MAC_CONTEXT.byteLength);
-  const tag = hmacSha256Sync(macSecret, macInput).subarray(0, 16);
+  const tag = computeStandInKeyTag(nonce);
   const raw = new Uint8Array(32);
   raw.set(nonce, 0);
   raw.set(tag, 16);
   return `dk_store_${base64url(raw)}`;
 }
 
+/** Permissive base64url decoder for credential fencing (accepts non-canonical trailing bits and `=` padding). */
 function decodeBase64UrlPermissive(value: string): Uint8Array | null {
-  if (!/^[A-Za-z0-9_-]+$/u.test(value) || value.length % 4 === 1) return null;
-  const padded = value.replaceAll("-", "+").replaceAll("_", "/").padEnd(value.length + ((4 - (value.length % 4)) % 4), "=");
+  const unpadded = value.replace(/={1,2}$/u, "");
+  if (!unpadded || !/^[A-Za-z0-9_-]+$/u.test(unpadded) || unpadded.length % 4 === 1) return null;
+  const padded = unpadded.replaceAll("-", "+").replaceAll("_", "/").padEnd(unpadded.length + ((4 - (unpadded.length % 4)) % 4), "=");
   try {
     const binary = atob(padded);
     const bytes = new Uint8Array(binary.length);
@@ -243,17 +191,13 @@ function decodeBase64UrlPermissive(value: string): Uint8Array | null {
   }
 }
 
-function isMacTaggedStandInKey(candidate: string, macSecret: Uint8Array): boolean {
+function isSelfTaggedStandInKey(candidate: string): boolean {
   if (!STORE_KEY_FORMAT.test(candidate)) return false;
   const raw = decodeBase64UrlPermissive(candidate.slice("dk_store_".length));
   if (!raw || raw.byteLength !== 32) return false;
   const nonce = raw.subarray(0, 16);
   const presentedTag = raw.subarray(16, 32);
-  const macInput = new Uint8Array(STORE_KEY_MAC_CONTEXT.byteLength + nonce.byteLength);
-  macInput.set(STORE_KEY_MAC_CONTEXT, 0);
-  macInput.set(nonce, STORE_KEY_MAC_CONTEXT.byteLength);
-  const expectedTag = hmacSha256Sync(macSecret, macInput).subarray(0, 16);
-  return constantTimeEqual(presentedTag, expectedTag);
+  return constantTimeEqual(presentedTag, computeStandInKeyTag(nonce));
 }
 
 function escapeSqlLikePrefix(prefix: string): string {
@@ -331,11 +275,9 @@ type SigningKeyMaterial = Readonly<{
   publicKey: CryptoKey;
   jwk: JsonWebKey;
   kid: string;
-  storeKeyMacSecret: Uint8Array;
 }>;
 
 const dbSigningKeys = new WeakMap<object, Promise<SigningKeyMaterial>>();
-const dbStoreKeyMacSecrets = new WeakMap<object, Uint8Array>();
 
 function isStoredSigningKey(value: unknown): value is { jwk: JsonWebKey; kid: string } {
   return (
@@ -372,32 +314,7 @@ async function importStoredSigningKey(stored: { jwk: JsonWebKey; kid: string }):
     publicKey,
     kid: stored.kid,
     jwk: { kty, crv, x, y, kid: stored.kid, alg: "ES256", use: "sig" } as JsonWebKey,
-    storeKeyMacSecret: sha256Sync(`dinkuskit-playground-stand-in:store-key-mac:${d as string}`),
   };
-}
-
-/** Reads an already-persisted signing key without minting a new one if absent. */
-async function peekSigningKey(localState: LocalStandInState): Promise<SigningKeyMaterial | null> {
-  const db = getRequestContext()?.db as Db | undefined;
-  if (db) {
-    const cached = dbSigningKeys.get(db);
-    if (cached) {
-      const material = await cached;
-      dbStoreKeyMacSecrets.set(db, material.storeKeyMacSecret);
-      return material;
-    }
-    const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
-    const existing = await options.get(signingKeyDbOption());
-    if (!isStoredSigningKey(existing)) return null;
-    const imported = await importStoredSigningKey(existing);
-    dbStoreKeyMacSecrets.set(db, imported.storeKeyMacSecret);
-    if (!dbSigningKeys.has(db)) dbSigningKeys.set(db, Promise.resolve(imported));
-    return imported;
-  }
-  if (!localState.signingKey) return null;
-  const material = await localState.signingKey;
-  localState.storeKeyMacSecret = material.storeKeyMacSecret;
-  return material;
 }
 
 function resolveSigningKey(localState: LocalStandInState): Promise<SigningKeyMaterial> {
@@ -409,11 +326,7 @@ function resolveSigningKey(localState: LocalStandInState): Promise<SigningKeyMat
         const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
         const optionKey = signingKeyDbOption();
         const existing = await options.get(optionKey);
-        if (isStoredSigningKey(existing)) {
-          const imported = await importStoredSigningKey(existing);
-          dbStoreKeyMacSecrets.set(db, imported.storeKeyMacSecret);
-          return imported;
-        }
+        if (isStoredSigningKey(existing)) return await importStoredSigningKey(existing);
         const pair = await crypto.subtle.generateKey(
           { name: "ECDSA", namedCurve: "P-256" },
           true,
@@ -423,19 +336,12 @@ function resolveSigningKey(localState: LocalStandInState): Promise<SigningKeyMat
         const kid = `${STAND_IN_KID}:${random(12)}`;
         const stored = { jwk: privateJwk, kid };
         const inserted = await options.setIfAbsent(optionKey, stored);
-        if (inserted) {
-          const imported = await importStoredSigningKey(stored);
-          dbStoreKeyMacSecrets.set(db, imported.storeKeyMacSecret);
-          return imported;
-        }
+        if (inserted) return await importStoredSigningKey(stored);
         const winner = await options.get(optionKey);
         if (!isStoredSigningKey(winner)) throw new Error("Signing key unavailable");
-        const imported = await importStoredSigningKey(winner);
-        dbStoreKeyMacSecrets.set(db, imported.storeKeyMacSecret);
-        return imported;
+        return await importStoredSigningKey(winner);
       })().catch((error: unknown) => {
         dbSigningKeys.delete(db);
-        dbStoreKeyMacSecrets.delete(db);
         throw error;
       });
       dbSigningKeys.set(db, pending);
@@ -443,8 +349,6 @@ function resolveSigningKey(localState: LocalStandInState): Promise<SigningKeyMat
     return pending;
   }
   if (!localState.signingKey) {
-    const storeKeyMacSecret = crypto.getRandomValues(new Uint8Array(32));
-    localState.storeKeyMacSecret = storeKeyMacSecret;
     localState.signingKey = (async () => {
       const pair = await crypto.subtle.generateKey(
         { name: "ECDSA", namedCurve: "P-256" },
@@ -458,11 +362,9 @@ function resolveSigningKey(localState: LocalStandInState): Promise<SigningKeyMat
         publicKey: pair.publicKey,
         kid,
         jwk: { kty, crv, x, y, kid, alg: "ES256", use: "sig" } as JsonWebKey,
-        storeKeyMacSecret,
       };
     })().catch((error: unknown) => {
       localState.signingKey = undefined;
-      localState.storeKeyMacSecret = undefined;
       throw error;
     });
   }
@@ -579,10 +481,27 @@ function decodeStandInHeader(tokenValue: string): Record<string, unknown> | null
   }
 }
 
+/** Permissive JWT header decoder for routing/fencing: catches non-canonical base64url encodings of local JWTs. */
+function decodeStandInHeaderPermissive(tokenValue: string): Record<string, unknown> | null {
+  const firstSegment = tokenValue.split(".", 1)[0];
+  if (!firstSegment) return null;
+  const headBytes = decodeBase64UrlPermissive(firstSegment);
+  if (!headBytes) return null;
+  try {
+    const head: unknown = JSON.parse(fatalUtf8.decode(headBytes));
+    return isPlainObject(head) && isStandInKid(head.kid) ? head : null;
+  } catch {
+    return null;
+  }
+}
+
+const UNSPACED_JSON_HEADER_SCHEME = /^[A-Za-z][A-Za-z0-9_-]{0,31}?(?=eyJ|ew)/u;
+
 /**
- * Synchronously inspects `Authorization` for base64url-encoded `STAND_IN_KID` JWT headers, pre-upgrade
- * exact legacy stand-in keys, and presence of `dk_store_` tokens. Never classifies raw unencoded
- * `STAND_IN_KID` text inside an opaque key as a JWT.
+ * Synchronously inspects `Authorization` in linear O(N) time for base64url-encoded `STAND_IN_KID`
+ * JWT headers (including non-canonical encodings and unspaced scheme prefixes), pre-upgrade exact
+ * legacy stand-in keys, and `dk_store_` tokens. Never classifies raw unencoded `STAND_IN_KID` text
+ * inside an opaque key as a JWT.
  */
 function classifyAuthorization(authorization: string | null): AuthClassification {
   if (!authorization) {
@@ -598,31 +517,24 @@ function classifyAuthorization(authorization: string | null): AuthClassification
   const hasLegacyStandInKey = hasStoreKeyPrefix &&
     LEGACY_STAND_IN_STORE_KEYS.some((legacyKey) => authorization.includes(legacyKey));
   let hasStandInJwt = false;
-  for (const part of authorization.split(/[^A-Za-z0-9_-]+/u)) {
+  for (const part of authorization.split(/[^A-Za-z0-9_=-]+/u)) {
     if (!part) continue;
-    if (decodeStandInHeader(part)) {
+    if (decodeStandInHeaderPermissive(part)) {
       hasStandInJwt = true;
       break;
     }
     const unspacedBearer = /^Bearer(.+)$/iu.exec(part);
-    if (unspacedBearer && decodeStandInHeader(unspacedBearer[1]!)) {
+    if (unspacedBearer && decodeStandInHeaderPermissive(unspacedBearer[1]!)) {
       hasStandInJwt = true;
       break;
     }
-    // Catch unspaced arbitrary scheme prefixes concatenated directly onto a base64url JSON header
-    // (e.g. `TokeneyJhbGci...`) while strictly requiring a valid decoded JSON header carrying STAND_IN_KID.
-    for (const marker of ["eyJ", "ew"] as const) {
-      let idx = part.indexOf(marker, 1);
-      while (idx !== -1) {
-        if (decodeStandInHeader(part.slice(idx))) {
-          hasStandInJwt = true;
-          break;
-        }
-        idx = part.indexOf(marker, idx + 1);
-      }
-      if (hasStandInJwt) break;
+    // Single O(1) bounded prefix probe per disjoint token catches unspaced schemes (e.g. `TokeneyJ...`)
+    // without quadratic re-decoding of long headers.
+    const schemePrefix = UNSPACED_JSON_HEADER_SCHEME.exec(part);
+    if (schemePrefix && decodeStandInHeaderPermissive(part.slice(schemePrefix[0].length))) {
+      hasStandInJwt = true;
+      break;
     }
-    if (hasStandInJwt) break;
   }
   const trimmed = authorization.trim();
   const exactMatch = !trimmed.includes(",") ? /^Bearer\s+(\S+)$/iu.exec(trimmed) : null;
@@ -655,10 +567,21 @@ function extractStoreKeyCandidates(authorization: string): string[] {
 
 async function loadActiveDbStoreKeys(db: Db, clientId: ClientId): Promise<string[]> {
   const likePattern = escapeSqlLikePrefix(storeKeyDbPrefix(clientId));
+  // Active keys are either plain committed strings (`json_type = 'text'`) or D1 candidate objects
+  // whose referenced pending row atomically transitioned to `status = 'redeemed'` with matching `winningKeyHash`.
   const result = await sql<{ value: unknown }>`
-    SELECT value FROM options
-    WHERE name LIKE ${likePattern} ESCAPE ${"\\"}
-    ORDER BY name DESC
+    SELECT o.value FROM options o
+    WHERE o.name LIKE ${likePattern} ESCAPE ${"\\"}
+      AND (
+        json_type(o.value) = 'text'
+        OR EXISTS (
+          SELECT 1 FROM options p
+          WHERE p.name = json_extract(o.value, '$.pendingKey')
+            AND json_extract(p.value, '$.status') = 'redeemed'
+            AND json_extract(p.value, '$.winningKeyHash') = json_extract(o.value, '$.keyHash')
+        )
+      )
+    ORDER BY o.name DESC
     LIMIT ${MAX_ACTIVE_STORE_KEYS_PER_CLIENT}
   `.execute(db);
   const keys: string[] = [];
@@ -666,7 +589,11 @@ async function loadActiveDbStoreKeys(db: Db, clientId: ClientId): Promise<string
     if (typeof row.value !== "string") continue;
     try {
       const parsed: unknown = JSON.parse(row.value);
-      if (typeof parsed === "string") keys.push(parsed);
+      if (typeof parsed === "string") {
+        keys.push(parsed);
+      } else if (isPlainObject(parsed) && typeof parsed.key === "string") {
+        keys.push(parsed.key);
+      }
     } catch {
       // Ignore malformed rows
     }
@@ -676,13 +603,32 @@ async function loadActiveDbStoreKeys(db: Db, clientId: ClientId): Promise<string
 
 async function pruneDbActiveStoreKeys(db: Db, clientId: ClientId): Promise<void> {
   const likePattern = escapeSqlLikePrefix(storeKeyDbPrefix(clientId));
+  // Keep the newest MAX_ACTIVE_STORE_KEYS_PER_CLIENT committed keys and never delete still-pending
+  // in-flight candidates, while sweeping older committed keys and orphaned/losing candidate rows.
   await sql`
     DELETE FROM options
     WHERE name LIKE ${likePattern} ESCAPE ${"\\"}
+      AND (
+        json_type(value) = 'text'
+        OR NOT EXISTS (
+          SELECT 1 FROM options p
+          WHERE p.name = json_extract(options.value, '$.pendingKey')
+            AND (json_extract(p.value, '$.status') IS NULL OR json_extract(p.value, '$.status') = 'pending')
+        )
+      )
       AND name NOT IN (
-        SELECT name FROM options
-        WHERE name LIKE ${likePattern} ESCAPE ${"\\"}
-        ORDER BY name DESC
+        SELECT o.name FROM options o
+        WHERE o.name LIKE ${likePattern} ESCAPE ${"\\"}
+          AND (
+            json_type(o.value) = 'text'
+            OR EXISTS (
+              SELECT 1 FROM options p
+              WHERE p.name = json_extract(o.value, '$.pendingKey')
+                AND json_extract(p.value, '$.status') = 'redeemed'
+                AND json_extract(p.value, '$.winningKeyHash') = json_extract(o.value, '$.keyHash')
+            )
+          )
+        ORDER BY o.name DESC
         LIMIT ${MAX_ACTIVE_STORE_KEYS_PER_CLIENT}
       )
   `.execute(db);
@@ -690,14 +636,12 @@ async function pruneDbActiveStoreKeys(db: Db, clientId: ClientId): Promise<void>
 
 /**
  * Synchronous fast path for store-key classification: resolves immediately with zero microtask yield
- * on non-`dk_store_` headers, legacy deterministic keys, deployment-wide HMAC-tagged stand-in keys
- * (covering active, rotated-out, and cross-visitor keys on both warm and cold DB handles), and no-DB wrappers.
+ * on non-`dk_store_` headers, legacy deterministic keys, self-verifying hash-tagged stand-in keys
+ * (covering active, rotated-out, cross-visitor, cross-isolate, and checkout-off keys), and no-DB wrappers.
  */
 function resolveStoreKeyAuthSync(
   authorization: string | null,
   authInfo: AuthClassification,
-  env: Record<string, unknown>,
-  localState: LocalStandInState,
 ): StoreKeyAuthState | null {
   if (!authorization || !authInfo.hasStoreKeyPrefix) {
     return { hasStandInKey: false, exactStandInKey: null };
@@ -710,34 +654,18 @@ function resolveStoreKeyAuthSync(
     return { hasStandInKey: false, exactStandInKey: null };
   }
   for (const candidate of candidates) {
-    if (matchesPlaygroundFenceMac(candidate, env)) {
+    if (isSelfTaggedStandInKey(candidate)) {
       const exactStandInKey =
         authInfo.exactSingleBearer &&
         authInfo.singleToken !== null &&
-        matchesPlaygroundFenceMac(authInfo.singleToken, env)
+        isSelfTaggedStandInKey(authInfo.singleToken)
           ? authInfo.singleToken
           : null;
       return { hasStandInKey: true, exactStandInKey };
     }
   }
   const db = getRequestContext()?.db as Db | undefined;
-  const cachedMacSecret = db ? dbStoreKeyMacSecrets.get(db) : localState.storeKeyMacSecret;
-  if (cachedMacSecret) {
-    for (const candidate of candidates) {
-      if (isMacTaggedStandInKey(candidate, cachedMacSecret)) {
-        const exactStandInKey =
-          authInfo.exactSingleBearer &&
-          authInfo.singleToken !== null &&
-          isMacTaggedStandInKey(authInfo.singleToken, cachedMacSecret)
-            ? authInfo.singleToken
-            : null;
-        return { hasStandInKey: true, exactStandInKey };
-      }
-    }
-    if (!db) {
-      return { hasStandInKey: false, exactStandInKey: null };
-    }
-  } else if (!db) {
+  if (!db) {
     return { hasStandInKey: false, exactStandInKey: null };
   }
   return null;
@@ -745,37 +673,16 @@ function resolveStoreKeyAuthSync(
 
 /**
  * Classifies `dk_store_` tokens in `Authorization` with zero prefix overlap against genuine external
- * keys: recognizes exact pre-upgrade deterministic keys, every active/rotated-out/cross-visitor key
- * minted by this deployment (via 128-bit HMAC tag), and retained pre-upgrade DB rows.
+ * keys: recognizes exact pre-upgrade deterministic keys, every active/rotated-out/cross-visitor/cross-isolate
+ * key minted by the stand-in (via self-verifying 128-bit hash tag), and retained pre-upgrade DB rows.
  */
 async function resolveStoreKeyAuth(
   authorization: string | null,
   authInfo: AuthClassification,
-  env: Record<string, unknown>,
-  localState: LocalStandInState,
 ): Promise<StoreKeyAuthState> {
-  const syncResult = resolveStoreKeyAuthSync(authorization, authInfo, env, localState);
+  const syncResult = resolveStoreKeyAuthSync(authorization, authInfo);
   if (syncResult !== null) return syncResult;
   const candidates = extractStoreKeyCandidates(authorization!);
-  const keyMaterial = await peekSigningKey(localState);
-  if (keyMaterial) {
-    let matchedMac = false;
-    for (const candidate of candidates) {
-      if (isMacTaggedStandInKey(candidate, keyMaterial.storeKeyMacSecret)) {
-        matchedMac = true;
-        break;
-      }
-    }
-    if (matchedMac) {
-      const exactStandInKey =
-        authInfo.exactSingleBearer &&
-        authInfo.singleToken !== null &&
-        isMacTaggedStandInKey(authInfo.singleToken, keyMaterial.storeKeyMacSecret)
-          ? authInfo.singleToken
-          : null;
-      return { hasStandInKey: true, exactStandInKey };
-    }
-  }
   const db = getRequestContext()?.db as Db | undefined;
   if (db) {
     const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
@@ -954,28 +861,27 @@ function pendingDbPrefix(): string {
 }
 
 type PendingConnection = Readonly<{
+  status?: "pending";
   clientId: ClientId;
   challenge: string;
   expiresAt: number;
-  claimedStoreKey?: string;
 }>;
 
 type LocalStandInState = {
   pendingConnections: Map<string, PendingConnection>;
   issuedStoreKeys: Map<ClientId, string[]>;
   signingKey: Promise<SigningKeyMaterial> | undefined;
-  storeKeyMacSecret: Uint8Array | undefined;
 };
 
 function isPendingConnection(value: unknown): value is PendingConnection {
   return (
     isPlainObject(value) &&
+    (value.status === undefined || value.status === "pending") &&
     isClientId(value.clientId) &&
     typeof value.challenge === "string" &&
     PKCE_S256_CHALLENGE.test(value.challenge) &&
     typeof value.expiresAt === "number" &&
-    Number.isFinite(value.expiresAt) &&
-    (value.claimedStoreKey === undefined || (typeof value.claimedStoreKey === "string" && STORE_KEY_FORMAT.test(value.claimedStoreKey)))
+    Number.isFinite(value.expiresAt)
   );
 }
 
@@ -1018,7 +924,7 @@ async function pruneDbPendingConnections(options: OptionsRepository, now: number
     if (existing.size === 0) break;
     const expired: string[] = [];
     for (const [name, value] of existing) {
-      const expiresAt = isPendingConnection(value) ? value.expiresAt : Number.NaN;
+      const expiresAt = isPlainObject(value) && typeof value.expiresAt === "number" ? value.expiresAt : Number.NaN;
       if (!Number.isFinite(expiresAt) || expiresAt <= now) expired.push(name);
     }
     if (expired.length === 0) break;
@@ -1091,6 +997,7 @@ async function connect(
       const connectionId = mintPendingConnectionId(expiresAt);
       const pendingKey = pendingDbOptionKey(expiresAt, connectionId);
       const record: PendingConnection = {
+        status: "pending",
         clientId: body.client_id,
         challenge: body.code_challenge,
         expiresAt,
@@ -1172,7 +1079,6 @@ async function commitConnectRedemption(
     signal: AbortSignal | null | undefined;
   }>,
 ): Promise<CommitRedemptionOutcome> {
-  const effectiveStoreKey = params.record.claimedStoreKey ?? params.storeKey;
   const runTransactional = async (execDb: Db): Promise<CommitRedemptionOutcome> => {
     const opts = new OptionsRepository(execDb as ConstructorParameters<typeof OptionsRepository>[0]);
     const deleted = await opts.compareAndDelete(params.pendingKey, params.expectedRevision);
@@ -1186,12 +1092,8 @@ async function commitConnectRedemption(
     if (remainingTokenSeconds(params.signedExp) <= 0) throw new RollbackRedemptionError("retry");
     // Monotonic per-key option row prevents concurrent redemptions from overwriting each other
     // while pruning immediately enforces the 4-key active window.
-    const existingKeys = await loadActiveDbStoreKeys(execDb, params.clientId);
-    const keyBytes = encoder.encode(effectiveStoreKey);
-    if (!existingKeys.some((candidate) => constantTimeEqual(encoder.encode(candidate), keyBytes))) {
-      const storeKeyOption = await nextStoreKeyDbOption(execDb, params.clientId, midNow, effectiveStoreKey);
-      await opts.setIfAbsent(storeKeyOption, effectiveStoreKey);
-    }
+    const storeKeyOption = await nextStoreKeyDbOption(execDb, params.clientId, midNow, params.storeKey);
+    await opts.setIfAbsent(storeKeyOption, params.storeKey);
     await pruneDbActiveStoreKeys(execDb, params.clientId);
     await opts.setIfAbsent(standInConnectedOption(params.service), new Date().toISOString());
     if (params.signal?.aborted) {
@@ -1201,7 +1103,7 @@ async function commitConnectRedemption(
     if (endNow >= params.record.expiresAt) throw new RollbackRedemptionError("expired");
     if (params.record.expiresAt > endNow + CONNECT_MS) throw new RollbackRedemptionError("invalid");
     if (remainingTokenSeconds(params.signedExp) <= 0) throw new RollbackRedemptionError("retry");
-    return { status: "ok", storeKey: effectiveStoreKey };
+    return { status: "ok", storeKey: params.storeKey };
   };
 
   const runNonTransactional = async (execDb: Db): Promise<CommitRedemptionOutcome> => {
@@ -1216,61 +1118,84 @@ async function commitConnectRedemption(
     }
     if (params.record.expiresAt > startNow + CONNECT_MS) throw new RollbackRedemptionError("invalid");
     if (remainingTokenSeconds(params.signedExp) <= 0) throw new RollbackRedemptionError("retry");
-    // Non-transactional 3-phase CAS fallback (e.g. D1):
-    // 1) Atomically claim the pending row with `claimedStoreKey` BEFORE touching active store-key rows,
-    //    so losing concurrent retries return conflict immediately and never cause over-pruning.
-    let activeRevision = params.expectedRevision;
-    let activeStoreKey = params.record.claimedStoreKey;
-    if (!activeStoreKey) {
-      activeStoreKey = params.storeKey;
-      const claimedRecord: PendingConnection = {
-        clientId: params.record.clientId,
-        challenge: params.record.challenge,
-        expiresAt: params.record.expiresAt,
-        claimedStoreKey: activeStoreKey,
-      };
-      const claimed = await opts.compareAndSet(params.pendingKey, params.expectedRevision, claimedRecord);
-      if (!claimed.applied) return { status: "conflict" };
-      activeRevision = claimed.revision;
-    }
+    // Non-transactional single-atomic-commit protocol (e.g. D1):
+    // 1) Write an uncommitted candidate object `{ key, pendingKey, keyHash }`. Because `pendingKey`
+    //    still has `status = 'pending'`, this row is invisible to active-key lookup and pruning,
+    //    so failed writes or losing concurrent retries can NEVER displace a valid active key.
+    const keyHash = base64url(sha256Sync(params.storeKey));
+    const candidateOption = await nextStoreKeyDbOption(execDb, params.clientId, startNow, params.storeKey);
+    await opts.setIfAbsent(candidateOption, {
+      key: params.storeKey,
+      pendingKey: params.pendingKey,
+      keyHash,
+    });
+    // 2) Re-check abort, connection expiry, and JWT freshness AFTER candidate I/O and BEFORE commit.
     if (params.signal?.aborted) {
+      await opts.delete(candidateOption).catch(() => {});
       throw new DOMException("The operation was aborted.", "AbortError");
     }
     const midNow = Date.now();
     if (midNow >= params.record.expiresAt) {
-      await opts.compareAndDelete(params.pendingKey, activeRevision).catch(() => {});
+      await opts.delete(candidateOption).catch(() => {});
+      await opts.compareAndDelete(params.pendingKey, params.expectedRevision).catch(() => {});
       return { status: "expired" };
     }
-    if (params.record.expiresAt > midNow + CONNECT_MS) throw new RollbackRedemptionError("invalid");
-    if (remainingTokenSeconds(params.signedExp) <= 0) throw new RollbackRedemptionError("retry");
-    // 2) Idempotently persist the sole winner's store_key BEFORE deleting the pending row.
-    //    If this write fails, the pending row stays intact with `claimedStoreKey` so retry succeeds 200.
-    const existingKeys = await loadActiveDbStoreKeys(execDb, params.clientId);
-    const activeBytes = encoder.encode(activeStoreKey);
-    if (!existingKeys.some((candidate) => constantTimeEqual(encoder.encode(candidate), activeBytes))) {
-      const storeKeyOption = await nextStoreKeyDbOption(execDb, params.clientId, midNow, activeStoreKey);
-      await opts.setIfAbsent(storeKeyOption, activeStoreKey);
+    if (params.record.expiresAt > midNow + CONNECT_MS) {
+      await opts.delete(candidateOption).catch(() => {});
+      throw new RollbackRedemptionError("invalid");
     }
-    // 3) Consume the claimed pending row. On ambiguous error (lost ack after delete committed),
-    //    verify whether the pending row is already gone instead of wiping the committed store_key.
-    let deleted: { applied: boolean };
+    if (remainingTokenSeconds(params.signedExp) <= 0) {
+      await opts.delete(candidateOption).catch(() => {});
+      throw new RollbackRedemptionError("retry");
+    }
+    // 3) Single atomic commit point: transition `pendingKey` from `status = 'pending'` to
+    //    `status = 'redeemed'` with this caller's unique `winningKeyHash`. Exactly ONE caller can win.
+    const redeemedRecord = {
+      status: "redeemed" as const,
+      clientId: params.record.clientId,
+      challenge: params.record.challenge,
+      expiresAt: params.record.expiresAt,
+      winningKeyHash: keyHash,
+    };
+    let committedRevision: string | null = null;
     try {
-      deleted = await opts.compareAndDelete(params.pendingKey, activeRevision);
-    } catch (error) {
-      const check = await opts.getVersioned(params.pendingKey).catch(() => "unknown" as const);
-      if (check === null) {
-        await opts.setIfAbsent(standInConnectedOption(params.service), new Date().toISOString()).catch(() => {});
-        await pruneDbActiveStoreKeys(execDb, params.clientId).catch(() => {});
-        return { status: "ok", storeKey: activeStoreKey };
+      const committed = await opts.compareAndSet(params.pendingKey, params.expectedRevision, redeemedRecord);
+      if (!committed.applied) {
+        await opts.delete(candidateOption).catch(() => {});
+        return { status: "conflict" };
       }
-      throw error;
+      committedRevision = committed.revision;
+    } catch (error) {
+      // Ambiguous ack: check whether THIS exact caller's unique `keyHash` won the commit.
+      const after = await opts.getVersioned(params.pendingKey).catch(() => "unknown" as const);
+      if (after === "unknown") {
+        // Readback also failed: do NOT wipe candidateOption (stays active if committed, invisible if not).
+        throw error;
+      }
+      if (
+        after &&
+        isPlainObject(after.value) &&
+        after.value.status === "redeemed" &&
+        after.value.winningKeyHash === keyHash
+      ) {
+        committedRevision = after.revision;
+      } else {
+        await opts.delete(candidateOption).catch(() => {});
+        if (after && isPlainObject(after.value) && after.value.status === "redeemed") {
+          return { status: "conflict" };
+        }
+        throw error;
+      }
     }
-    if (!deleted.applied) return { status: "conflict" };
-    // Committed: both store_key persistence and pending-ID consumption succeeded. Tour marker
-    // and key pruning are best-effort, and late aborts must not discard the only response with store_key.
+    // 4) Post-commit best-effort materialization & cleanup: flatten candidate to plain string
+    //    BEFORE deleting the redeemed marker, then record tour progress and prune excess active keys.
+    const flattened = await opts.set(candidateOption, params.storeKey).then(() => true, () => false);
+    if (flattened && committedRevision !== null) {
+      await opts.compareAndDelete(params.pendingKey, committedRevision).catch(() => {});
+    }
     await opts.setIfAbsent(standInConnectedOption(params.service), new Date().toISOString()).catch(() => {});
     await pruneDbActiveStoreKeys(execDb, params.clientId).catch(() => {});
-    return { status: "ok", storeKey: activeStoreKey };
+    return { status: "ok", storeKey: params.storeKey };
   };
 
   try {
@@ -1287,7 +1212,6 @@ async function commitConnectRedemption(
 async function connectToken(
   snap: RequestMeta,
   localBody: LocalBodySnapshot,
-  env: Record<string, unknown>,
   localState: LocalStandInState,
 ): Promise<Response> {
   try {
@@ -1375,7 +1299,7 @@ async function connectToken(
       if (remainingTokenSeconds(signed.exp) < 60) {
         return json({ error: "temporarily_unavailable" }, 503);
       }
-      const storeKey = record.claimedStoreKey ?? mintStandInStoreKey(env);
+      const storeKey = mintStandInStoreKey();
       let outcome: CommitRedemptionOutcome;
       try {
         outcome = await commitConnectRedemption(db, {
@@ -1460,7 +1384,7 @@ async function connectToken(
         return json({ error: "invalid_request" }, 400);
       }
       pruneLocalPendingConnections(localState.pendingConnections, beforeConsume, false);
-      const storeKey = mintStandInStoreKey(env);
+      const storeKey = mintStandInStoreKey();
       const activeKeys = localState.issuedStoreKeys.get(clientId) ?? [];
       activeKeys.push(storeKey);
       while (activeKeys.length > MAX_ACTIVE_STORE_KEYS_PER_CLIENT) activeKeys.shift();
@@ -1884,7 +1808,7 @@ async function guardedPayments(
   const outboundHeaders = outboundInit.headers as Headers;
   outboundHeaders.delete("content-length");
   delete (outboundInit as RequestInitWithDuplex).duplex;
-  let attemptLease: PlaygroundCheckoutAttemptLease | null = null;
+  let attemptLease: ReservedCheckoutAttempt | null = null;
   try {
     if (snap.signal?.aborted) return unavailable();
     if (options.swapRealPass && options.standInExp !== undefined && Date.now() / 1000 >= options.standInExp) {
@@ -1906,29 +1830,44 @@ async function guardedPayments(
       if (options.standInExp !== undefined && Date.now() / 1000 >= options.standInExp) {
         return json({ error: "invalid_token" }, 401);
       }
-      if (!(await attemptLease.verify(playgroundNow(env)))) return unavailable();
+      if (!(await attemptLease.verify(() => playgroundNow(env)))) return unavailable();
       if (snap.signal?.aborted) return unavailable();
-      // Re-check stand-in JWT expiry AFTER attemptLease.verify() storage I/O so an expired JWT
-      // never dispatches with the real Payments bearer.
       if (options.standInExp !== undefined && Date.now() / 1000 >= options.standInExp) {
         return json({ error: "invalid_token" }, 401);
       }
       outboundHeaders.set("authorization", `Bearer ${realPass}`);
     } else {
       if (snap.signal?.aborted) return unavailable();
-      if (!(await attemptLease.verify(playgroundNow(env)))) return unavailable();
+      if (!(await attemptLease.verify(() => playgroundNow(env)))) return unavailable();
       if (snap.signal?.aborted) return unavailable();
     }
-    return await playgroundPaymentsFetch(env, { fetchImpl: realFetch })(snap.href, outboundInit);
-  } catch {
+    // Pass `attemptLease` and synchronous `assertReadyBeforeFetch` into `playgroundPaymentsFetch`
+    // so there are ZERO awaits between the final JWT expiry/abort check and actual Payments dispatch.
+    return await playgroundPaymentsFetch(env, {
+      fetchImpl: realFetch,
+      attemptLease,
+      assertReadyBeforeFetch: () => assertGuardReadyBeforeFetch(snap, Boolean(options.swapRealPass), options.standInExp),
+    })(snap.href, outboundInit);
+  } catch (error) {
+    if (error instanceof StandInTokenExpiredError) return json({ error: "invalid_token" }, 401);
     return unavailable();
   } finally {
     if (attemptLease) await attemptLease.release().catch(() => {});
   }
 }
 
-// ---------------------------------------------------------------------------
-// Payments: a Stripe account in test mode, ready to take TEST orders.
+class StandInTokenExpiredError extends Error {}
+
+function assertGuardReadyBeforeFetch(
+  snap: RequestMeta,
+  swapRealPass: boolean,
+  standInExp: number | undefined,
+): void {
+  if (snap.signal?.aborted) throw new Error("Checkout aborted");
+  if (swapRealPass && standInExp !== undefined && Date.now() / 1000 >= standInExp) {
+    throw new StandInTokenExpiredError("Stand-in token expired");
+  }
+}
 
 function payments(path: string, method: string, env: Record<string, unknown>): Response {
   const ready = { state: "ready", mode: "test", bindingRef: PLAYGROUND_SITE_ID };
@@ -2517,10 +2456,20 @@ function hasNonCfInitFields(rawInit: RequestInitSnapshot): boolean {
   );
 }
 
+function headersEqual(live: Headers | undefined, snapshot: Headers): boolean {
+  if (!live) return false;
+  const liveEntries = extractHeadersEntries(live);
+  const snapEntries = extractHeadersEntries(snapshot);
+  if (!liveEntries || !snapEntries || liveEntries.length !== snapEntries.length) return false;
+  for (let i = 0; i < liveEntries.length; i += 1) {
+    if (liveEntries[i]![0] !== snapEntries[i]![0] || liveEntries[i]![1] !== snapEntries[i]![1]) return false;
+  }
+  return true;
+}
+
 /**
- * Produces a clean plain `Request` with isolated headers, preserved referrer/referrerPolicy (including `referrer: ""`),
- * zero subclass/shadowed own properties, and native Fetch body semantics (consumed POST + `body: null` throws;
- * locked unread POST + replacement `body` succeeds; replacement `init.headers` strips discarded original headers).
+ * Produces a clean plain `Request` with isolated headers, preserved navigation mode + referrer/referrerPolicy
+ * (including `referrer: ""`), zero subclass/shadowed own properties, and native Fetch body semantics.
  */
 function buildCleanForwardedRequest(
   req: Request,
@@ -2532,12 +2481,16 @@ function buildCleanForwardedRequest(
   const reqReferrerPolicy = readRequestReferrerPolicy(req);
   const reqMode = readRequestMode(req);
   if (!hasEffectiveInit || (!hasNonCfInitFields(rawInit) && reqMode === "navigate")) {
-    // Always pass the synchronously captured `headers` snapshot so mutations to `req.headers`
-    // across async classification awaits can never smuggle an unchecked bearer to realFetch.
+    // Preserve genuine `mode: "navigate"` AND `referrerPolicy` via 1-arg `new Request(req)` whenever
+    // the caller did not mutate `req.headers` across an async classification await; otherwise rebuild
+    // with the synchronously captured `headers` snapshot and preserved `referrer` / `referrerPolicy`.
+    if (reqMode === "navigate" && headersEqual(readRequestHeaders(req), headers)) {
+      return new Request(req);
+    }
     return new Request(req, {
       headers: new Headers(headers),
-      ...(reqMode !== "navigate" && reqReferrer !== undefined ? { referrer: reqReferrer } : {}),
-      ...(reqMode !== "navigate" && reqReferrerPolicy ? { referrerPolicy: reqReferrerPolicy } : {}),
+      ...(reqReferrer !== undefined ? { referrer: reqReferrer } : {}),
+      ...(reqReferrerPolicy ? { referrerPolicy: reqReferrerPolicy } : {}),
     });
   }
   const mergedInit = passThroughInitFrom(rawInit, headers, true);
@@ -2864,7 +2817,6 @@ export function playgroundDinkusKitFetch(
     pendingConnections: new Map<string, PendingConnection>(),
     issuedStoreKeys: new Map<ClientId, string[]>(),
     signingKey: undefined,
-    storeKeyMacSecret: undefined,
   };
   return async (input, init) => {
     const captured = captureRequest(input, init, resolveBaseOrigin(options.origin()));
@@ -2874,13 +2826,13 @@ export function playgroundDinkusKitFetch(
         return json({ error: "invalid_token" }, 401);
       }
       const unparsedAuth = captured.headers.get("authorization");
-      const syncUnparsedKey = resolveStoreKeyAuthSync(unparsedAuth, captured.authInfo, env, localState);
+      const syncUnparsedKey = resolveStoreKeyAuthSync(unparsedAuth, captured.authInfo);
       if (syncUnparsedKey !== null) {
         if (syncUnparsedKey.hasStandInKey) return json({ error: "invalid_token" }, 401);
       } else {
         let storeKeyAuth: StoreKeyAuthState;
         try {
-          storeKeyAuth = await resolveStoreKeyAuth(unparsedAuth, captured.authInfo, env, localState);
+          storeKeyAuth = await resolveStoreKeyAuth(unparsedAuth, captured.authInfo);
         } catch {
           return json({ error: "temporarily_unavailable" }, 503);
         }
@@ -2894,33 +2846,34 @@ export function playgroundDinkusKitFetch(
     }
     const { snap } = captured;
     const { url, hostname, origin, method, authInfo } = snap;
-    let storeKeyAuth = resolveStoreKeyAuthSync(snap.authorization, authInfo, env, localState);
-    let preCapturedStorePassBody: LocalBodySnapshot | null = null;
+    let storeKeyAuth = resolveStoreKeyAuthSync(snap.authorization, authInfo);
+    let preCapturedLocalBody: LocalBodySnapshot | null = null;
     if (storeKeyAuth === null) {
-      // Lock/copy the Store Pass body BEFORE awaiting cold-DB key classification so competing readers
-      // or mutable buffers cannot disturb or alter the request body across the await boundary.
+      // Lock/copy Connect and Store Pass POST bodies BEFORE awaiting cold-DB key classification
+      // so competing readers or mutable buffers cannot disturb or alter the body across the await.
       if (
         hostname === DINKUSKIT_HOST &&
         origin === DINKUSKIT_ORIGIN &&
-        url.pathname === STORE_PASSES_PATH &&
         method === "POST" &&
-        !authInfo.hasStandInJwt
+        (url.pathname === CONNECT_PATH ||
+          url.pathname === CONNECT_TOKEN_PATH ||
+          (url.pathname === STORE_PASSES_PATH && !authInfo.hasStandInJwt))
       ) {
-        preCapturedStorePassBody = snapshotLocalBody(input, snap, true);
+        preCapturedLocalBody = snapshotLocalBody(input, snap, true);
       }
       try {
-        storeKeyAuth = await resolveStoreKeyAuth(snap.authorization, authInfo, env, localState);
+        storeKeyAuth = await resolveStoreKeyAuth(snap.authorization, authInfo);
       } catch {
-        if (preCapturedStorePassBody) {
-          releaseLocalReader(preCapturedStorePassBody, true);
+        if (preCapturedLocalBody) {
+          releaseLocalReader(preCapturedLocalBody, true);
         } else {
           cancelUndisturbedBodyStream(input, snap);
         }
         return json({ error: "temporarily_unavailable" }, 503);
       }
       if (snap.signal?.aborted) {
-        if (preCapturedStorePassBody) {
-          releaseLocalReader(preCapturedStorePassBody, true);
+        if (preCapturedLocalBody) {
+          releaseLocalReader(preCapturedLocalBody, true);
         } else {
           cancelUndisturbedBodyStream(input, snap);
         }
@@ -2943,10 +2896,10 @@ export function playgroundDinkusKitFetch(
         return json({ error: "https_required" }, 403);
       }
       if (url.pathname === CONNECT_PATH && method === "POST") {
-        return connect(snap, snapshotLocalBody(input, snap, true), localState);
+        return connect(snap, preCapturedLocalBody ?? snapshotLocalBody(input, snap, true), localState);
       }
       if (url.pathname === CONNECT_TOKEN_PATH && method === "POST") {
-        return connectToken(snap, snapshotLocalBody(input, snap, true), env, localState);
+        return connectToken(snap, preCapturedLocalBody ?? snapshotLocalBody(input, snap, true), localState);
       }
       if (url.pathname === JWKS_PATH) {
         try {
@@ -2957,22 +2910,22 @@ export function playgroundDinkusKitFetch(
       }
       if (url.pathname === STORE_PASSES_PATH) {
         if (authInfo.hasStandInJwt) {
-          if (preCapturedStorePassBody) releaseLocalReader(preCapturedStorePassBody, Boolean(snap.signal?.aborted));
+          if (preCapturedLocalBody) releaseLocalReader(preCapturedLocalBody, Boolean(snap.signal?.aborted));
           else if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
           return json({ error: "invalid_token" }, 401);
         }
         if (storeKeyAuth.hasStandInKey) {
           if (method !== "POST") {
-            if (preCapturedStorePassBody) releaseLocalReader(preCapturedStorePassBody, Boolean(snap.signal?.aborted));
+            if (preCapturedLocalBody) releaseLocalReader(preCapturedLocalBody, Boolean(snap.signal?.aborted));
             else if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
             return json({ error: "method_not_allowed" }, 405);
           }
           if (storeKeyAuth.exactStandInKey === null) {
-            if (preCapturedStorePassBody) releaseLocalReader(preCapturedStorePassBody, Boolean(snap.signal?.aborted));
+            if (preCapturedLocalBody) releaseLocalReader(preCapturedLocalBody, Boolean(snap.signal?.aborted));
             else if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
             return json({ error: "invalid_token" }, 401);
           }
-          const localBody = preCapturedStorePassBody ?? snapshotLocalBody(input, snap, true);
+          const localBody = preCapturedLocalBody ?? snapshotLocalBody(input, snap, true);
           try {
             let clientId: ClientId | null;
             try {
@@ -2994,8 +2947,19 @@ export function playgroundDinkusKitFetch(
             releaseLocalReader(localBody, Boolean(snap.signal?.aborted));
           }
         }
-        if (preCapturedStorePassBody) {
-          releaseLocalReader(preCapturedStorePassBody, Boolean(preCapturedStorePassBody.isBlobReader));
+        if (preCapturedLocalBody) {
+          releaseLocalReader(preCapturedLocalBody, Boolean(preCapturedLocalBody.isBlobReader));
+          // Forward the immutable captured body copy (never the caller's original mutable buffer)
+          // when passing a genuine external Store Pass request through after cold-DB lookup.
+          if (preCapturedLocalBody.body !== undefined) {
+            const safeSnap: RequestMeta = {
+              ...snap,
+              rawBody: preCapturedLocalBody.body,
+              rawInit: { ...snap.rawInit, body: preCapturedLocalBody.body },
+              hasEffectiveInit: true,
+            };
+            return passThroughToRealFetch(realFetch, input, safeSnap);
+          }
         }
         return passThroughToRealFetch(realFetch, input, snap);
       }
