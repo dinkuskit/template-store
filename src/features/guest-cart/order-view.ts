@@ -33,10 +33,15 @@ export function formatConfirmedDeliveryAddress(delivery: GuestCheckoutDelivery):
 }
 
 export function formatCheckoutMoneyValue(value: { currency: string; minor: string }): string | null {
+  if (!/^-?\d+$/u.test(value.minor) || !/^[A-Za-z]{3}$/u.test(value.currency)) return null;
   const minor = Number(value.minor);
-  if (!Number.isSafeInteger(minor) || !/^[A-Za-z]{3}$/u.test(value.currency)) return null;
+  if (!Number.isSafeInteger(minor)) return null;
+  const exact = BigInt(value.minor);
+  const negative = exact < 0n;
+  const absolute = negative ? -exact : exact;
+  const decimal = `${negative ? "-" : ""}${absolute / 100n}.${(absolute % 100n).toString().padStart(2, "0")}` as `${number}`;
   try {
-    return new Intl.NumberFormat("en-US", { style: "currency", currency: value.currency }).format(minor / 100);
+    return new Intl.NumberFormat("en-US", { style: "currency", currency: value.currency }).format(decimal);
   } catch {
     return null;
   }

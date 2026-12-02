@@ -142,7 +142,6 @@ function safeStorageKey(key: string): boolean {
 }
 
 function pathMatchesCanonical(rawPath: string, canonicalPath: string): boolean {
-  if (canonicalPath === "/") return false;
   try {
     return decodeURIComponent(rawPath) === decodeURIComponent(canonicalPath);
   } catch {
@@ -167,7 +166,7 @@ function safeImageSrc(src: string): boolean {
   }
   const absoluteMatch = /^https?:\/\/([^/?#]+)([^?#]*)/iu.exec(src);
   if (!absoluteMatch) return false;
-  const rawPath = absoluteMatch[2] ?? "";
+  const rawPath = absoluteMatch[2] || "/";
   if (hasTraversalSegment(rawPath)) return false;
   try {
     const url = new URL(src);

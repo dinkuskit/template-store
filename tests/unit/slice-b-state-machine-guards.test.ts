@@ -90,18 +90,22 @@ function memoryBindings(): PlaygroundCheckoutBindingStore {
   };
 }
 
-function stalledStream(): { stream: ReadableStream<Uint8Array>; wasPulled: () => boolean } {
+function stalledStream(): { stream: ReadableStream<Uint8Array>; wasPulled: () => boolean; wasCancelled: () => boolean } {
   let pulled = false;
+  let cancelled = false;
   const stream = new ReadableStream<Uint8Array>(
     {
       pull() {
         pulled = true;
         return new Promise(() => {});
       },
+      cancel() {
+        cancelled = true;
+      },
     },
     { highWaterMark: 0 },
   );
-  return { stream, wasPulled: () => pulled };
+  return { stream, wasPulled: () => pulled, wasCancelled: () => cancelled };
 }
 
 function probe(id: string, name = id): CatalogIntegrityProbeRecord {
@@ -304,6 +308,7 @@ describe("slice B state-machine guards", () => {
     expect(network).not.toHaveBeenCalled();
 
     // Real ES256 bad-signature rejection: signed by an attacker's P-256 keypair with matching alg, kid, and valid claims.
+    // Once STAND_IN_KID is matched, bad signatures MUST fail closed locally (401) and never leak to realFetch.
     const now = Math.floor(Date.now() / 1000);
     const badSigPayments = await attackerEs256Token({
       iss: "https://dinkuskit.com/account",
@@ -317,7 +322,7 @@ describe("slice B state-machine guards", () => {
     const forgedPayments = await standIn("https://payments.dinkuskit.com/v1/status", {
       headers: { authorization: `Bearer ${badSigPayments}` },
     });
-    expect(forgedPayments.status).toBe(503);
+    expect(forgedPayments.status).toBe(401);
     expect(network).not.toHaveBeenCalled();
 
     const badSigShip = await attackerEs256Token({
@@ -332,8 +337,22 @@ describe("slice B state-machine guards", () => {
     const forgedShip = await standIn("https://ship.dinkuskit.com/v1/admin/orders", {
       headers: { authorization: `Bearer ${badSigShip}` },
     });
-    expect(forgedShip.status).toBe(599);
+    expect(forgedShip.status).toBe(401);
+    expect(network).not.toHaveBeenCalled();
+
+    // A genuinely foreign (non-STAND_IN_KID) bearer still forwards to realFetch with snapshotted URL and headers,
+    // immune to caller mutation across the async verification boundary.
+    const sharedUrl = new URL("https://ship.dinkuskit.com/v1/admin/orders");
+    const sharedHeaders = new Headers({ authorization: "Bearer foreign.real.token" });
+    const foreignPromise = standIn(sharedUrl, { method: "GET", headers: sharedHeaders });
+    sharedUrl.href = "https://evil.example/swapped";
+    sharedHeaders.set("authorization", "Bearer mutated.after.call");
+    const foreignShip = await foreignPromise;
+    expect(foreignShip.status).toBe(599);
     expect(network).toHaveBeenCalledTimes(1);
+    const [forwardedTarget, forwardedInit] = network.mock.calls[0]!;
+    expect(forwardedTarget).toBe("https://ship.dinkuskit.com/v1/admin/orders");
+    expect(new Headers(forwardedInit?.headers).get("authorization")).toBe("Bearer foreign.real.token");
 
     // Verifier exception on a recognized STAND_IN_KID must fail closed locally (401) and never leak to realFetch.
     network.mockClear();
@@ -518,7 +537,7 @@ describe("slice B state-machine guards", () => {
     expect(oversizedHdrRes.status).toBe(503);
     expect(oversizedHdrBody.wasPulled()).toBe(false);
 
-    // 3d) Aborting the Request signal WHILE a stream read is stalled cancels promptly without hanging.
+    // 3d) Aborting the Request signal WHILE a stream read is stalled cancels the producer directly (no tee/clone).
     const midReadController = new AbortController();
     const midReadBody = stalledStream();
     const midReadReq = new Request("https://payments.dinkuskit.com/v1/checkout/session", {
@@ -535,9 +554,53 @@ describe("slice B state-machine guards", () => {
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error("stalled after mid-read abort")), 500)),
     ]);
     expect(midReadRes.status).toBe(503);
+    expect(midReadBody.wasCancelled()).toBe(true);
 
-    // 3e) Oversized string body is refused cleanly without reaching upstream.
-    const callsBeforeBigString = enabledNetwork.mock.calls.length;
+    // 3e) Stream emitting repeated zero-length chunks is bounded and cancelled rather than looping/leaking.
+    let emptyCancelled = false;
+    const emptyChunkStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(0));
+      },
+      cancel() {
+        emptyCancelled = true;
+      },
+    });
+    const emptyChunkRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass" },
+        body: emptyChunkStream,
+        duplex: "half",
+      } as RequestInit), bindings);
+    expect(emptyChunkRes.status).toBe(503);
+    expect(emptyCancelled).toBe(true);
+
+    // 3f) Explicit Blob and ReadableStream bodies respect both declared Content-Length and the 128 KiB byte cap.
+    const callsBeforeExplicitBody = enabledNetwork.mock.calls.length;
+    const bigBlobRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass" },
+        body: new Blob(["b".repeat(128 * 1024 + 1)]),
+      }), bindings);
+    expect(bigBlobRes.status).toBe(503);
+
+    const declaredOverStream = stalledStream();
+    const declaredOverRes = await Promise.race([
+      withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+        enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+          method: "POST",
+          headers: { authorization: "Bearer real.pass", "content-length": "999999" },
+          body: declaredOverStream.stream,
+          duplex: "half",
+        } as RequestInit), bindings),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("stalled on declared-over stream body")), 500)),
+    ]);
+    expect(declaredOverRes.status).toBe(503);
+    expect(declaredOverStream.wasPulled()).toBe(false);
+
+    // 3g) Oversized string body is refused cleanly without reaching upstream.
     const bigStringRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
       enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
         method: "POST",
@@ -545,7 +608,7 @@ describe("slice B state-machine guards", () => {
         body: "a".repeat(128 * 1024 + 1),
       }), bindings);
     expect(bigStringRes.status).toBe(503);
-    expect(enabledNetwork.mock.calls.length).toBe(callsBeforeBigString);
+    expect(enabledNetwork.mock.calls.length).toBe(callsBeforeExplicitBody);
 
     // 4) Already-aborted Request signal refuses before buffering a stalled body.
     const abortedController = new AbortController();
@@ -580,12 +643,13 @@ describe("slice B state-machine guards", () => {
       getMedia: async () => ({ mimeType: "image/png", storageKey: "hat.png", status: "ready" }),
       getPublicMediaUrl: () => ["https://", "shopper", ":", "pw", "@cdn.example/hat.png"].join(""),
     });
+    const nestedDot17 = `%${"25".repeat(16)}2e`;
     const unsafeUrls = [
       "https://cdn.example/media/../secret.png",
       "https://cdn.example/media/%2e%2e/secret.png",
       "https://cdn.example/media/%2e./secret.png",
       "https://cdn.example/media/%252e%252e/secret.png",
-      `https://cdn.example/media/${"%25".repeat(16)}2e${"%25".repeat(16)}2e/secret.png`,
+      `https://cdn.example/media/${nestedDot17}${nestedDot17}/secret.png`,
       "https://cdn.example/media/%25_%252e%252e/secret.png",
       "https://cdn.example/media/..%5csecret.png",
       "https://cdn.example/media/a%2fb.png",
@@ -609,11 +673,17 @@ describe("slice B state-machine guards", () => {
       getMedia: async () => ({ mimeType: "image/png", storageKey: "01HAT.png", status: "ready" }),
       getPublicMediaUrl: (key) => `https://cdn.example/media/${key}`,
     });
+    const keptRootQuery = await resolveCommerceImage(IMAGE, {
+      origin: "https://shop.example",
+      getMedia: async () => ({ mimeType: "image/png", storageKey: "01HAT.png", status: "ready" }),
+      getPublicMediaUrl: (key) => `https://cdn.example/?id=${key}`,
+    });
     expect(parent).toBeNull();
     expect(dot).toBeNull();
     expect(credentials).toBeNull();
     expect(keptRelative?.src).toBe("/_emdash/api/media/file/01HAT.png");
     expect(keptAbsolute?.src).toBe("https://cdn.example/media/01HAT.png");
+    expect(keptRootQuery?.src).toBe("https://cdn.example/?id=01HAT.png");
   });
 
   it("does not navigate a product link that climbs out of /products", async () => {
@@ -730,11 +800,14 @@ describe("slice B state-machine guards", () => {
     expect(requests).toEqual([]);
   });
 
-  it("omits a discount that cannot be formatted and does not echo a bad currency", () => {
+  it("omits a discount that cannot be formatted, formats MAX_SAFE_INTEGER exactly, and does not echo a bad currency", () => {
     const view = confirmedOrderView(paidCheckout("9007199254740993"));
     expect(view?.totals.some((row) => row.label === "Discount")).toBe(false);
     expect(view?.totals.some((row) => row.amount.includes("null"))).toBe(false);
     expect(formatCheckoutMoneyValue({ currency: "USD", minor: "1800" })).toBe("$18.00");
+    expect(formatCheckoutMoneyValue({ currency: "USD", minor: "9007199254740991" })).toBe("$90,071,992,547,409.91");
+    expect(formatCheckoutMoneyValue({ currency: "USD", minor: "-9007199254740991" })).toBe("-$90,071,992,547,409.91");
+    expect(formatCheckoutMoneyValue({ currency: "USD", minor: "9007199254740993" })).toBeNull();
     expect(formatCheckoutMoneyValue({ currency: "US$", minor: "100" })).toBeNull();
   });
 

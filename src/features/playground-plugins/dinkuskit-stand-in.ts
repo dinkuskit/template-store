@@ -147,7 +147,8 @@ async function verifyStandInBearer(authorization: string | null, expected: Stand
     return "foreign";
   }
   if (!isPlainObject(head) || head.kid !== STAND_IN_KID) return "foreign";
-  if (head.alg !== "ES256" || (head.typ !== undefined && head.typ !== "JWT")) return "foreign";
+  // Once this stand-in's kid is matched, every subsequent header, key, signature, or claim failure fails closed locally.
+  if (head.alg !== "ES256" || (head.typ !== undefined && head.typ !== "JWT")) return "rejected";
   let verified: boolean;
   try {
     const { publicKey } = await key();
@@ -158,10 +159,9 @@ async function verifyStandInBearer(authorization: string | null, expected: Stand
       arrayBufferOf(encoder.encode(`${parts[0]}.${parts[1]}`)),
     );
   } catch {
-    // Once this stand-in's kid is matched, a verifier failure must fail closed locally rather than leak to realFetch.
     return "rejected";
   }
-  if (!verified) return "foreign";
+  if (!verified) return "rejected";
   try {
     const claims: unknown = JSON.parse(new TextDecoder().decode(payloadBytes));
     if (!isPlainObject(claims)) return "rejected";
@@ -292,6 +292,7 @@ function commerceSettings(env: Record<string, unknown>, origin: string): Respons
 }
 
 const MAX_PAYMENTS_REQUEST_BYTES = 128 * 1024;
+const MAX_EMPTY_STREAM_CHUNKS = 64;
 
 function hasBearerAuth(authorization: string | null): boolean {
   return authorization !== null && /^Bearer\s+\S+$/iu.test(authorization.trim());
@@ -331,46 +332,54 @@ function hasOversizedContentLength(headers: Headers, limit: number): boolean {
   return !/^\d+$/u.test(trimmed) || Number(trimmed) > limit;
 }
 
-async function readBoundedRequestText(
-  request: Request,
-  effectiveHeaders: Headers,
+/**
+ * Reads a byte stream once up to `limit` bytes directly (no tee/clone) so abort or overflow
+ * cancels the upstream producer directly. Uses a single abort listener rather than per-read
+ * Promise.race reactions, and caps zero-length chunks so empty reads cannot grow memory.
+ */
+async function readBoundedStreamText(
+  stream: ReadableStream<Uint8Array>,
   limit: number,
   signal: AbortSignal | null | undefined,
 ): Promise<string | null> {
-  if (signal?.aborted || hasOversizedContentLength(effectiveHeaders, limit)) {
-    request.body?.cancel().catch(() => {});
+  if (signal?.aborted) {
+    stream.cancel().catch(() => {});
     return null;
   }
-  if (!request.body) return "";
-  const reader = request.body.getReader();
+  const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
+  let emptyChunks = 0;
   let aborted = false;
-  let onAbort: (() => void) | undefined;
-  const abortPromise = signal
-    ? new Promise<null>((resolve) => {
-        onAbort = () => {
-          aborted = true;
-          reader.cancel().catch(() => {});
-          resolve(null);
-        };
-        if (signal.aborted) {
-          onAbort();
-        } else {
-          signal.addEventListener("abort", onAbort, { once: true });
-        }
-      })
-    : null;
+  const onAbort = () => {
+    aborted = true;
+    reader.cancel().catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+    } else {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  }
   try {
     while (true) {
-      const readPromise = reader.read();
-      const next = abortPromise ? await Promise.race([readPromise, abortPromise]) : await readPromise;
-      if (next === null || aborted) {
-        readPromise.catch(() => {});
+      if (aborted || signal?.aborted) return null;
+      const next = await reader.read();
+      if (aborted || signal?.aborted) return null;
+      if (next.done) break;
+      if (!(next.value instanceof Uint8Array)) {
+        reader.cancel().catch(() => {});
         return null;
       }
-      if (next.done) break;
-      if (next.value.byteLength === 0) continue;
+      if (next.value.byteLength === 0) {
+        emptyChunks += 1;
+        if (emptyChunks > MAX_EMPTY_STREAM_CHUNKS) {
+          reader.cancel().catch(() => {});
+          return null;
+        }
+        continue;
+      }
       size += next.value.byteLength;
       if (size > limit) {
         reader.cancel().catch(() => {});
@@ -379,7 +388,7 @@ async function readBoundedRequestText(
       chunks.push(next.value);
     }
   } finally {
-    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    if (signal) signal.removeEventListener("abort", onAbort);
     try {
       reader.releaseLock();
     } catch {
@@ -399,70 +408,76 @@ async function readBoundedRequestText(
  * Commerce's own calls to the real Payments service (they carry a real pass) pass through the playground's
  * checkout guard: the playground tenant answers session and lookup only, Commerce's binding check is
  * answered with the fixed playground binding, and each attempt is bound to the visitor that started it.
- * All checkout, origin, auth, method, route, and visitor guards run before a request body is buffered.
+ * All checkout, origin, auth, method, route, visitor, and Content-Length guards run before a body is read.
  */
 async function guardedPayments(
   realFetch: typeof fetch,
   env: Record<string, unknown>,
-  url: URL,
-  method: string,
-  authorization: string | null,
   input: RequestInfo | URL,
-  init: RequestInit | undefined,
+  snap: RequestSnapshot,
 ): Promise<Response> {
   const unavailable = () => json({ error: { code: "UNAVAILABLE", message: "Playground checkout is unavailable." } }, 503);
   const config = readPaymentsConfig(env);
   const account = readStripeAccount(env);
   if (!isCheckoutEnabled(env) || !config || !account) return unavailable();
-  if (url.origin !== config.baseUrl) return unavailable();
-  if (!hasBearerAuth(authorization)) return unavailable();
-  const signal = init?.signal !== undefined ? init.signal : input instanceof Request ? input.signal : undefined;
-  if (signal?.aborted) return unavailable();
-  const effectiveHeaders = new Headers(
-    init?.headers !== undefined ? init.headers : input instanceof Request ? input.headers : undefined,
-  );
+  if (snap.url.origin !== config.baseUrl) return unavailable();
+  if (!hasBearerAuth(snap.authorization)) return unavailable();
+  if (snap.signal?.aborted) return unavailable();
 
-  const isBinding = url.pathname === "/v1/checkout-binding" || url.pathname === "/v1/existing-binding";
+  const isBinding = snap.url.pathname === "/v1/checkout-binding" || snap.url.pathname === "/v1/existing-binding";
   if (isBinding) {
-    if (method !== "GET" || url.searchParams.get("bindingRef") !== PAYMENTS_PLAYGROUND_BINDING_REF) return unavailable();
+    if (snap.method !== "GET" || snap.url.searchParams.get("bindingRef") !== PAYMENTS_PLAYGROUND_BINDING_REF) return unavailable();
     try {
       return await playgroundPaymentsFetch(env, { fetchImpl: realFetch })(
-        url.href,
-        normalizePaymentsInit(input, init, effectiveHeaders, undefined),
+        snap.href,
+        initFromSnapshot(snap, undefined),
       );
     } catch {
       return unavailable();
     }
   }
 
-  const isSessionOrLookup = url.pathname === "/v1/checkout/session" || url.pathname === "/v1/checkout/lookup";
-  if (!isSessionOrLookup || method !== "POST") return unavailable();
-  if (!checkoutVisitorReady(url.pathname)) return unavailable();
+  const isSessionOrLookup = snap.url.pathname === "/v1/checkout/session" || snap.url.pathname === "/v1/checkout/lookup";
+  if (!isSessionOrLookup || snap.method !== "POST") return unavailable();
+  if (!checkoutVisitorReady(snap.url.pathname)) return unavailable();
+  if (hasOversizedContentLength(snap.headers, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
 
-  // EmDash hands a plugin's request body over as bytes; the guard reads the attempt id from its text.
-  let body: BodyInit | null | undefined = init?.body;
-  if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
-    if (body.byteLength > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
-    body = new TextDecoder().decode(body);
-  } else if (typeof body === "string") {
-    if (exceedsUtf8Bytes(body, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
-  } else if ((body === undefined || body === null) && input instanceof Request) {
-    if (hasOversizedContentLength(effectiveHeaders, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
-    let cloned: Request;
-    try {
-      cloned = input.clone();
-    } catch {
-      return unavailable();
-    }
-    const text = await readBoundedRequestText(cloned, effectiveHeaders, MAX_PAYMENTS_REQUEST_BYTES, signal).catch(() => null);
+  // EmDash hands a plugin's request body over as bytes; normalize every allowed BodyInit into a bounded string.
+  let bodyText: string;
+  if (typeof snap.body === "string") {
+    if (exceedsUtf8Bytes(snap.body, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
+    bodyText = snap.body;
+  } else if (snap.body instanceof ArrayBuffer || ArrayBuffer.isView(snap.body)) {
+    if (snap.body.byteLength > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
+    bodyText = new TextDecoder().decode(snap.body);
+  } else if (snap.body instanceof URLSearchParams) {
+    const serialized = snap.body.toString();
+    if (exceedsUtf8Bytes(serialized, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
+    bodyText = serialized;
+  } else if (snap.body instanceof Blob) {
+    if (snap.body.size > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
+    const text = await readBoundedStreamText(snap.body.stream(), MAX_PAYMENTS_REQUEST_BYTES, snap.signal).catch(() => null);
     if (text === null) return unavailable();
-    body = text;
+    bodyText = text;
+  } else if (snap.body instanceof ReadableStream) {
+    const text = await readBoundedStreamText(snap.body as ReadableStream<Uint8Array>, MAX_PAYMENTS_REQUEST_BYTES, snap.signal).catch(() => null);
+    if (text === null) return unavailable();
+    bodyText = text;
+  } else if (snap.body === undefined || snap.body === null) {
+    if (!(input instanceof Request) || input.bodyUsed) return unavailable();
+    const text = input.body
+      ? await readBoundedStreamText(input.body, MAX_PAYMENTS_REQUEST_BYTES, snap.signal).catch(() => null)
+      : "";
+    if (text === null) return unavailable();
+    bodyText = text;
+  } else {
+    return unavailable();
   }
 
   try {
     return await playgroundPaymentsFetch(env, { fetchImpl: realFetch })(
-      url.href,
-      normalizePaymentsInit(input, init, effectiveHeaders, body),
+      snap.href,
+      initFromSnapshot(snap, bodyText),
     );
   } catch {
     return unavailable();
@@ -660,52 +675,97 @@ async function ship(path: string, method: string, init: RequestInit | undefined,
 
 // ---------------------------------------------------------------------------
 
-function headerOf(input: RequestInfo | URL, init: RequestInit | undefined, name: string): string | null {
-  if (init?.headers !== undefined) return new Headers(init.headers).get(name);
-  return input instanceof Request ? input.headers.get(name) : null;
-}
+type RequestSnapshot = Readonly<{
+  url: URL;
+  href: string;
+  method: string;
+  headers: Headers;
+  authorization: string | null;
+  signal: AbortSignal | null | undefined;
+  redirect: RequestRedirect | undefined;
+  credentials: RequestCredentials | undefined;
+  mode: RequestMode | undefined;
+  integrity: string | undefined;
+  referrer: string | undefined;
+  referrerPolicy: ReferrerPolicy | undefined;
+  keepalive: boolean | undefined;
+  cache: RequestCache | undefined;
+  body: BodyInit | null | undefined;
+  hasInit: boolean;
+}>;
 
-/** Normalizes a Request + RequestInit per Fetch semantics: init.headers replaces input.headers; Request policies are preserved. */
-function normalizePaymentsInit(
-  input: RequestInfo | URL,
-  init: RequestInit | undefined,
-  headers: Headers,
-  body: BodyInit | null | undefined,
-): RequestInit {
-  if (!(input instanceof Request)) {
-    return { ...init, headers, ...(body !== undefined ? { body } : {}) };
+/** Captures immutable request fields synchronously before awaiting async auth checks, following Fetch replacement rules. */
+function snapshotRequest(input: RequestInfo | URL, init: RequestInit | undefined): RequestSnapshot | null {
+  const rawHref = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  let url: URL;
+  try {
+    url = new URL(rawHref);
+  } catch {
+    return null;
   }
-  const method = init?.method ?? input.method;
-  const signal = init?.signal !== undefined ? init.signal : input.signal;
-  const redirect = init?.redirect ?? input.redirect;
-  const credentials = init?.credentials ?? input.credentials;
-  const mode = init?.mode ?? input.mode;
-  const integrity = init?.integrity !== undefined ? init.integrity : input.integrity || undefined;
+  const isRequest = input instanceof Request;
+  const method = (init?.method ?? (isRequest ? input.method : "GET")).toUpperCase();
+  const headers = new Headers(init?.headers !== undefined ? init.headers : isRequest ? input.headers : undefined);
+  const signal = init?.signal !== undefined ? init.signal : isRequest ? input.signal : undefined;
+  const redirect = init?.redirect ?? (isRequest ? input.redirect : undefined);
+  const credentials = init?.credentials ?? (isRequest ? input.credentials : undefined);
+  const mode = init?.mode ?? (isRequest ? input.mode : undefined);
+  const integrity = init?.integrity !== undefined ? init.integrity : isRequest ? (input.integrity || undefined) : undefined;
   const referrer = init?.referrer !== undefined
     ? init.referrer
-    : input.referrer && input.referrer !== "about:client" ? input.referrer : undefined;
-  const referrerPolicy = init?.referrerPolicy !== undefined ? init.referrerPolicy : input.referrerPolicy || undefined;
-  const keepalive = init?.keepalive !== undefined ? init.keepalive : input.keepalive ? true : undefined;
-  const normalized: RequestInit = {
-    ...init,
+    : isRequest && input.referrer && input.referrer !== "about:client" ? input.referrer : undefined;
+  const referrerPolicy = init?.referrerPolicy !== undefined
+    ? init.referrerPolicy
+    : isRequest ? (input.referrerPolicy || undefined) : undefined;
+  const keepalive = init?.keepalive !== undefined
+    ? init.keepalive
+    : isRequest && input.keepalive ? true : undefined;
+  const cache = init?.cache !== undefined
+    ? init.cache
+    : isRequest && "cache" in input && input.cache !== undefined && input.cache !== "default" ? input.cache : undefined;
+  return {
+    url,
+    href: url.href,
     method,
     headers,
+    authorization: headers.get("authorization"),
     signal,
     redirect,
-    ...(credentials !== undefined ? { credentials } : {}),
-    ...(mode !== undefined ? { mode } : {}),
-    ...(integrity !== undefined ? { integrity } : {}),
-    ...(referrer !== undefined ? { referrer } : {}),
-    ...(referrerPolicy !== undefined ? { referrerPolicy } : {}),
-    ...(keepalive !== undefined ? { keepalive } : {}),
+    credentials,
+    mode,
+    integrity,
+    referrer,
+    referrerPolicy,
+    keepalive,
+    cache,
+    body: init?.body,
+    hasInit: init !== undefined,
+  };
+}
+
+function initFromSnapshot(snap: RequestSnapshot, body: BodyInit | null | undefined): RequestInit {
+  return {
+    method: snap.method,
+    headers: new Headers(snap.headers),
+    ...(snap.signal !== undefined ? { signal: snap.signal } : {}),
+    ...(snap.redirect !== undefined ? { redirect: snap.redirect } : {}),
+    ...(snap.credentials !== undefined ? { credentials: snap.credentials } : {}),
+    ...(snap.mode !== undefined ? { mode: snap.mode } : {}),
+    ...(snap.integrity !== undefined ? { integrity: snap.integrity } : {}),
+    ...(snap.referrer !== undefined ? { referrer: snap.referrer } : {}),
+    ...(snap.referrerPolicy !== undefined ? { referrerPolicy: snap.referrerPolicy } : {}),
+    ...(snap.keepalive !== undefined ? { keepalive: snap.keepalive } : {}),
+    ...(snap.cache !== undefined ? { cache: snap.cache } : {}),
     ...(body !== undefined ? { body } : {}),
   };
-  if (init?.cache !== undefined) {
-    normalized.cache = init.cache;
-  } else if ("cache" in input && input.cache !== undefined && input.cache !== "default") {
-    normalized.cache = input.cache;
+}
+
+function forwardToRealFetch(realFetch: typeof fetch, input: RequestInfo | URL, snap: RequestSnapshot): Promise<Response> {
+  if (input instanceof Request) {
+    const explicitBody = snap.body !== undefined && snap.body !== null ? snap.body : undefined;
+    return realFetch(input, initFromSnapshot(snap, explicitBody));
   }
-  return normalized;
+  return snap.hasInit ? realFetch(snap.href, initFromSnapshot(snap, snap.body)) : realFetch(snap.href);
 }
 
 /**
@@ -750,20 +810,21 @@ export function playgroundDinkusKitFetch(
   options: { env: () => Record<string, unknown>; origin: () => string },
 ): typeof fetch {
   return async (input, init) => {
-    const href = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    let url: URL;
-    try { url = new URL(href); } catch { return realFetch(input, init); }
-    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
-    const authorization = headerOf(input, init, "authorization");
+    const snap = snapshotRequest(input, init);
+    if (!snap) return realFetch(input, init);
+    const { url, href, method, authorization } = snap;
     if (url.origin === DOH_ORIGIN && url.pathname === "/dns-query") {
       const answered = dnsAnswer(url.searchParams.get("name"), url.searchParams.get("type"));
       if (answered) return answered;
     }
     if (url.origin === "https://dinkuskit.com") {
-      if (url.href === CONNECT_URL && method === "POST") return connect(init);
-      if (url.href === `${CONNECT_URL}/token` && method === "POST") return connectToken(init);
-      if (url.href === JWKS_URL) return json({ keys: [(await key()).jwk] });
-      if (url.href === STORE_PASSES_URL && method === "POST") return (await storePass(authorization, init, options.env())) ?? realFetch(input, init);
+      if (href === CONNECT_URL && method === "POST") return connect(initFromSnapshot(snap, snap.body));
+      if (href === `${CONNECT_URL}/token` && method === "POST") return connectToken(initFromSnapshot(snap, snap.body));
+      if (href === JWKS_URL) return json({ keys: [(await key()).jwk] });
+      if (href === STORE_PASSES_URL && method === "POST") {
+        return (await storePass(authorization, initFromSnapshot(snap, snap.body), options.env()))
+          ?? forwardToRealFetch(realFetch, input, snap);
+      }
       if (url.pathname === COMMERCE_SETTINGS_PATH && method === "GET") {
         const auth = await verifyStandInBearer(authorization, COMMERCE_SETTINGS_GATE);
         if (auth === "valid") return commerceSettings(options.env(), playgroundSiteOrigin(options.origin()));
@@ -774,13 +835,13 @@ export function playgroundDinkusKitFetch(
       const auth = await verifyStandInBearer(authorization, PAYMENTS_GATE);
       if (auth === "valid") return payments(url.pathname, method, options.env());
       if (auth === "rejected") return json({ error: "invalid_token" }, 401);
-      return guardedPayments(realFetch, options.env(), url, method, authorization, input, init);
+      return guardedPayments(realFetch, options.env(), input, snap);
     }
     if (url.origin === SHIP_ORIGIN) {
       const auth = await verifyStandInBearer(authorization, SHIP_GATE);
-      if (auth === "valid") return ship(url.pathname, method, init, options.origin());
+      if (auth === "valid") return ship(url.pathname, method, initFromSnapshot(snap, snap.body), options.origin());
       if (auth === "rejected") return json({ error: "invalid_token" }, 401);
     }
-    return realFetch(input, init);
+    return forwardToRealFetch(realFetch, input, snap);
   };
 }
