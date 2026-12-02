@@ -127,20 +127,6 @@ function sha256Sync(value: string): Uint8Array {
   return sha256BytesSync(encoder.encode(value));
 }
 
-function hmacSha256Sync(keyBytes: Uint8Array, data: Uint8Array): Uint8Array {
-  const blockKey = new Uint8Array(64);
-  blockKey.set(keyBytes.byteLength > 64 ? sha256BytesSync(keyBytes) : keyBytes);
-  const ipad = new Uint8Array(64 + data.byteLength);
-  const opad = new Uint8Array(64 + 32);
-  for (let i = 0; i < 64; i += 1) {
-    ipad[i] = blockKey[i]! ^ 0x36;
-    opad[i] = blockKey[i]! ^ 0x5c;
-  }
-  ipad.set(data, 64);
-  opad.set(sha256BytesSync(ipad), 64);
-  return sha256BytesSync(opad);
-}
-
 function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.byteLength !== b.byteLength) return false;
   let diff = 0;
@@ -197,8 +183,12 @@ async function sign(claims: Record<string, unknown>): Promise<string> {
   return `${head}.${body}.${base64url(new Uint8Array(signature))}`;
 }
 
-function token(audience: string, scope: string, extraClaims?: Record<string, unknown>) {
-  const now = Math.floor(Date.now() / 1000);
+function token(
+  audience: string,
+  scope: string,
+  extraClaims?: Record<string, unknown>,
+  nowSec = Math.floor(Date.now() / 1000),
+) {
   return sign({
     ...(extraClaims ?? {}),
     iss: ISSUER,
@@ -206,9 +196,25 @@ function token(audience: string, scope: string, extraClaims?: Record<string, unk
     sub: OWNER,
     site_id: PLAYGROUND_SITE_ID,
     scope,
-    iat: now,
-    exp: now + PASS_SECONDS,
+    iat: nowSec,
+    exp: nowSec + PASS_SECONDS,
   });
+}
+
+async function signFreshAccessToken(
+  audience: string,
+  scope: string,
+  extraClaims?: Record<string, unknown>,
+): Promise<{ accessToken: string; expiresIn: number }> {
+  let signedAtSec = Math.floor(Date.now() / 1000);
+  let accessToken = await token(audience, scope, extraClaims, signedAtSec);
+  let expiresIn = signedAtSec + PASS_SECONDS - Math.floor(Date.now() / 1000);
+  if (expiresIn <= 0) {
+    signedAtSec = Math.floor(Date.now() / 1000);
+    accessToken = await token(audience, scope, extraClaims, signedAtSec);
+    expiresIn = Math.max(1, signedAtSec + PASS_SECONDS - Math.floor(Date.now() / 1000));
+  }
+  return { accessToken, expiresIn };
 }
 
 const STAND_IN_KID_BYTES = encoder.encode(STAND_IN_KID);
@@ -436,49 +442,61 @@ async function readJson(snap: RequestMeta, localBody: LocalBodySnapshot): Promis
 
 const PKCE_S256_CHALLENGE = /^[A-Za-z0-9_-]{43}$/u;
 const PKCE_CODE_VERIFIER = /^[A-Za-z0-9\-._~]{43,128}$/u;
-const CLIENT_IDS: readonly ClientId[] = [
-  "dinkus-payments-emdash",
-  "dinkus-ship-emdash",
-  "dinkus-commerce-emdash",
-];
+const PENDING_CONNECTION_ID = /^([0-9]{16})_[A-Za-z0-9_-]{43}$/u;
 
-const REDEEMED_GRACE_MS = 60_000;
+function pendingDbPrefix(): string {
+  return `plugin:${STAND_IN}:connect-pending:`;
+}
+
+type PendingConnection = Readonly<{
+  clientId: ClientId;
+  challenge: string;
+  expiresAt: number;
+}>;
 
 type LocalConnectState = {
-  fallbackMacKey: Uint8Array | null;
-  redeemedConnections: Map<string, number>;
+  pendingConnections: Map<string, PendingConnection>;
 };
 
-function redeemedDbPrefix(): string {
-  return `plugin:${STAND_IN}:connect-redeemed:`;
+function isPendingConnection(value: unknown): value is PendingConnection {
+  return (
+    isPlainObject(value) &&
+    isClientId(value.clientId) &&
+    typeof value.challenge === "string" &&
+    PKCE_S256_CHALLENGE.test(value.challenge) &&
+    typeof value.expiresAt === "number" &&
+    Number.isFinite(value.expiresAt)
+  );
 }
 
-function redeemedDbOptionKey(expiresAt: number, connectionId: string): string {
-  return `${redeemedDbPrefix()}${String(Math.max(0, Math.trunc(expiresAt))).padStart(16, "0")}:${base64url(sha256Sync(connectionId))}`;
+function pendingDbOptionKey(expiresAt: number, connectionId: string): string {
+  return `${pendingDbPrefix()}${String(Math.max(0, Math.trunc(expiresAt))).padStart(16, "0")}:${base64url(sha256Sync(connectionId))}`;
 }
 
-function pruneRedeemedConnections(redeemedConnections: Map<string, number>, now: number): void {
-  const cutoff = now - REDEEMED_GRACE_MS;
-  for (const [id, expiresAt] of redeemedConnections) {
-    if (expiresAt <= cutoff) redeemedConnections.delete(id);
+function mintPendingConnectionId(expiresAt: number): string {
+  return `${String(Math.max(0, Math.trunc(expiresAt))).padStart(16, "0")}_${random(32)}`;
+}
+
+function pruneLocalPendingConnections(pendingConnections: Map<string, PendingConnection>, now: number): void {
+  for (const [id, record] of pendingConnections) {
+    if (record.expiresAt <= now) pendingConnections.delete(id);
   }
 }
 
 /**
- * Deletes expired DB redemption markers past the 60s grace window in ascending expiry order
- * (oldest first because option keys are prefixed with zero-padded `expiresAt`), so live rows
- * never hide expired rows behind the page limit.
+ * Deletes expired DB pending-connection rows in ascending expiry order (oldest first because
+ * option keys are prefixed with zero-padded `expiresAt` and `getByPrefix` orders by `name ASC`),
+ * so live rows never hide expired rows behind the 64-row page limit.
  */
-async function pruneDbRedeemedConnections(options: OptionsRepository, now: number): Promise<void> {
-  const cutoff = now - REDEEMED_GRACE_MS;
-  const prefix = redeemedDbPrefix();
+async function pruneDbPendingConnections(options: OptionsRepository, now: number): Promise<void> {
+  const prefix = pendingDbPrefix();
   for (let page = 0; page < 16; page += 1) {
     const existing = await options.getByPrefix(prefix, { limit: 64 });
     if (existing.size === 0) break;
     const expired: string[] = [];
     for (const [name, value] of existing) {
-      const expiresAt = Number(value);
-      if (!Number.isFinite(expiresAt) || expiresAt <= cutoff) expired.push(name);
+      const expiresAt = isPendingConnection(value) ? value.expiresAt : Number.NaN;
+      if (!Number.isFinite(expiresAt) || expiresAt <= now) expired.push(name);
     }
     if (expired.length === 0) break;
     await options.deleteMany(expired);
@@ -486,97 +504,9 @@ async function pruneDbRedeemedConnections(options: OptionsRepository, now: numbe
   }
 }
 
-async function resolveConnectMacKey(
-  env: Record<string, unknown>,
-  createIfMissing: boolean,
-  localState: LocalConnectState,
-): Promise<Uint8Array | null> {
-  const db = getRequestContext()?.db as Db | undefined;
-  if (db) {
-    if (typeof env.PAYMENTS_STORE_KEY === "string" && env.PAYMENTS_STORE_KEY.length > 0) {
-      return sha256Sync(`dinkuskit-playground-stand-in:connect-mac:${env.PAYMENTS_STORE_KEY}`);
-    }
-    const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
-    const optionKey = `plugin:${STAND_IN}:connect-mac-secret`;
-    const readSecret = async (): Promise<Uint8Array | null> => {
-      const value = await options.get(optionKey);
-      if (typeof value !== "string") return null;
-      const decoded = bytesFromBase64Url(value);
-      return decoded && decoded.byteLength === 32 ? decoded : null;
-    };
-    const existing = await readSecret();
-    if (existing) return existing;
-    if (!createIfMissing) return null;
-    const generated = crypto.getRandomValues(new Uint8Array(32));
-    // Atomic INSERT OR IGNORE so concurrent first Connects agree on the single winning secret.
-    const inserted = await options.setIfAbsent(optionKey, base64url(generated));
-    return inserted ? generated : await readSecret();
-  }
-  // Without a shared DB, bind both MAC key and single-use redemption strictly to this wrapper instance
-  // so two isolates can never accept and double-redeem the same connection_id.
-  if (createIfMissing && localState.fallbackMacKey === null) {
-    localState.fallbackMacKey = crypto.getRandomValues(new Uint8Array(32));
-  }
-  return localState.fallbackMacKey;
-}
-
-/**
- * Mints a compact stateless HMAC-SHA256-authenticated connection_id (82 bytes -> 110 base64url chars <= 200)
- * encoding client_id, expires_at, S256 code_challenge, and a random nonce. Works across Worker isolates
- * and restarts without an evicting isolate-local pending-connection Map.
- */
-function mintConnectionId(
-  clientId: ClientId,
-  expiresAt: number,
-  challengeBytes: Uint8Array,
-  macKey: Uint8Array,
-): string {
-  const payload = new Uint8Array(50);
-  payload[0] = 1;
-  payload[1] = CLIENT_IDS.indexOf(clientId);
-  new DataView(payload.buffer).setBigUint64(2, BigInt(Math.max(0, Math.trunc(expiresAt))), false);
-  payload.set(challengeBytes, 10);
-  payload.set(crypto.getRandomValues(new Uint8Array(8)), 42);
-  const tag = hmacSha256Sync(macKey, payload);
-  const tokenBytes = new Uint8Array(82);
-  tokenBytes.set(payload, 0);
-  tokenBytes.set(tag, 50);
-  return base64url(tokenBytes);
-}
-
-type VerifiedConnection =
-  | Readonly<{ ok: true; expiresAt: number }>
-  | Readonly<{ ok: false; expired: boolean }>;
-
-function verifyConnectionId(
-  connectionId: string,
-  clientId: ClientId,
-  codeVerifier: string,
-  macKey: Uint8Array,
-): VerifiedConnection {
-  const raw = bytesFromBase64Url(connectionId);
-  if (!raw || raw.byteLength !== 82) return { ok: false, expired: false };
-  const payload = raw.subarray(0, 50);
-  const tag = raw.subarray(50, 82);
-  if (!constantTimeEqual(tag, hmacSha256Sync(macKey, payload))) {
-    return { ok: false, expired: false };
-  }
-  if (payload[0] !== 1) return { ok: false, expired: false };
-  if (CLIENT_IDS[payload[1]!] !== clientId) return { ok: false, expired: false };
-  const now = Date.now();
-  const expiresAt = Number(new DataView(payload.buffer, payload.byteOffset, 50).getBigUint64(2, false));
-  if (!Number.isFinite(expiresAt) || expiresAt <= now) return { ok: false, expired: true };
-  if (expiresAt > now + CONNECT_MS) return { ok: false, expired: false };
-  if (!constantTimeEqual(payload.subarray(10, 42), sha256Sync(codeVerifier))) {
-    return { ok: false, expired: false };
-  }
-  return { ok: true, expiresAt };
-}
-
 async function connect(
   snap: RequestMeta,
   localBody: LocalBodySnapshot,
-  env: Record<string, unknown>,
   localState: LocalConnectState,
 ): Promise<Response> {
   try {
@@ -602,25 +532,53 @@ async function connect(
     }
     const challengeBytes = bytesFromBase64Url(body.code_challenge);
     if (!challengeBytes || challengeBytes.byteLength !== 32) return json({ error: "invalid_request" }, 400);
-    let macKey: Uint8Array | null;
-    try {
-      macKey = await resolveConnectMacKey(env, true, localState);
-    } catch {
-      return json({ error: "temporarily_unavailable" }, 503);
-    }
-    if (snap.signal?.aborted || !macKey) {
-      return json({ error: "temporarily_unavailable" }, 503);
-    }
+
     const db = getRequestContext()?.db as Db | undefined;
     if (db) {
       const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
-      await pruneDbRedeemedConnections(options, Date.now()).catch(() => {});
+      await pruneDbPendingConnections(options, Date.now()).catch(() => {});
       if (snap.signal?.aborted) {
         return json({ error: "temporarily_unavailable" }, 503);
       }
+      const expiresAt = Date.now() + CONNECT_MS;
+      const connectionId = mintPendingConnectionId(expiresAt);
+      const pendingKey = pendingDbOptionKey(expiresAt, connectionId);
+      const record: PendingConnection = {
+        clientId: body.client_id,
+        challenge: body.code_challenge,
+        expiresAt,
+      };
+      let stored: boolean;
+      try {
+        stored = await options.setIfAbsent(pendingKey, record);
+      } catch {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
+      if (!stored) return json({ error: "temporarily_unavailable" }, 503);
+      if (snap.signal?.aborted) {
+        await options.delete(pendingKey).catch(() => {});
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
+      return json({
+        protocol_version: 2,
+        site_id: PLAYGROUND_SITE_ID,
+        connection_id: connectionId,
+        challenge: random(32),
+        expires_at: expiresAt,
+        interval: 1,
+        verification_uri: `https://dinkuskit.com/account/connect?connection_id=${encodeURIComponent(connectionId)}`,
+      });
     }
-    const expiresAt = Date.now() + CONNECT_MS;
-    const connectionId = mintConnectionId(body.client_id, expiresAt, challengeBytes, macKey);
+
+    const now = Date.now();
+    pruneLocalPendingConnections(localState.pendingConnections, now);
+    const expiresAt = now + CONNECT_MS;
+    const connectionId = mintPendingConnectionId(expiresAt);
+    localState.pendingConnections.set(connectionId, {
+      clientId: body.client_id,
+      challenge: body.code_challenge,
+      expiresAt,
+    });
     return json({
       protocol_version: 2,
       site_id: PLAYGROUND_SITE_ID,
@@ -639,7 +597,6 @@ async function connect(
 async function connectToken(
   snap: RequestMeta,
   localBody: LocalBodySnapshot,
-  env: Record<string, unknown>,
   localState: LocalConnectState,
 ): Promise<Response> {
   try {
@@ -664,69 +621,104 @@ async function connectToken(
     }
     const connectionId = body.connection_id;
     const clientId = body.client_id;
-    let macKey: Uint8Array | null;
-    try {
-      macKey = await resolveConnectMacKey(env, false, localState);
-    } catch {
-      return json({ error: "temporarily_unavailable" }, 503);
-    }
-    if (snap.signal?.aborted) {
-      return json({ error: "temporarily_unavailable" }, 503);
-    }
-    if (!macKey) return json({ error: "invalid_request" }, 400);
-    const verified = verifyConnectionId(connectionId, clientId, body.code_verifier, macKey);
-    if (!verified.ok) {
-      return json({ error: verified.expired ? "expired_token" : "invalid_request" }, 400);
-    }
+    const idMatch = PENDING_CONNECTION_ID.exec(connectionId);
+    if (!idMatch) return json({ error: "invalid_request" }, 400);
+    const parsedExpiresAt = Number(idMatch[1]);
+    if (!Number.isFinite(parsedExpiresAt)) return json({ error: "invalid_request" }, 400);
+    const verifierChallengeBytes = encoder.encode(base64url(sha256Sync(body.code_verifier)));
 
     const client = SERVICES[clientId];
-    // Sign the access token BEFORE committing single-use redemption so a pre-commit abort
-    // or failed durable write leaves zero committed state and allows the caller to retry cleanly.
-    const accessToken = await token(client.connectAudience, `${client.service}:admin`);
-    if (snap.signal?.aborted) {
-      return json({ error: "temporarily_unavailable" }, 503);
-    }
-    // Re-check expiry AFTER async signing and BEFORE claiming so an expired ID cannot be claimed
-    // after a grace-window sweep.
-    if (Date.now() >= verified.expiresAt) {
-      return json({ error: "expired_token" }, 400);
-    }
-
     const db = getRequestContext()?.db as Db | undefined;
     if (db) {
       const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
-      const redeemedOptionKey = redeemedDbOptionKey(verified.expiresAt, connectionId);
-      // Atomic INSERT OR IGNORE: across concurrent isolates, strictly one exchange can claim the ID.
-      let claimed: boolean;
+      const pendingKey = pendingDbOptionKey(parsedExpiresAt, connectionId);
+      let found: { value: unknown; revision: string } | null;
       try {
-        claimed = await options.setIfAbsent(redeemedOptionKey, String(verified.expiresAt));
+        found = await options.getVersioned(pendingKey);
       } catch {
         return json({ error: "temporarily_unavailable" }, 503);
       }
-      if (!claimed) {
+      if (snap.signal?.aborted) {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
+      if (!found || !isPendingConnection(found.value)) {
         return json({ error: "invalid_request" }, 400);
       }
-      // Best-effort bounded cleanup of expired DB redemption markers past the 60s grace window.
-      await pruneDbRedeemedConnections(options, Date.now()).catch(() => {});
-      // Best-effort tour progress tick: never throw or withhold credentials once redemption has committed.
+      const record = found.value;
+      if (
+        record.clientId !== clientId ||
+        record.expiresAt !== parsedExpiresAt ||
+        !constantTimeEqual(encoder.encode(record.challenge), verifierChallengeBytes)
+      ) {
+        return json({ error: "invalid_request" }, 400);
+      }
+      const now = Date.now();
+      if (now >= record.expiresAt) {
+        await options.compareAndDelete(pendingKey, found.revision).catch(() => {});
+        return json({ error: "expired_token" }, 400);
+      }
+      if (record.expiresAt > now + CONNECT_MS) {
+        return json({ error: "invalid_request" }, 400);
+      }
+      // Atomic single-use deletion: strictly one caller across concurrent isolates can consume
+      // this revision; once deleted by redemption or expiry sweep, compareAndDelete always fails.
+      let consumed: boolean;
+      try {
+        consumed = (await options.compareAndDelete(pendingKey, found.revision)).applied;
+      } catch {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
+      if (!consumed) {
+        return json({ error: "invalid_request" }, 400);
+      }
+      // Re-check expiry after consuming so a request paused past expiry (with no intervening sweep)
+      // never mints credentials; the expired row is already deleted.
+      const postNow = Date.now();
+      if (postNow >= record.expiresAt) {
+        return json({ error: "expired_token" }, 400);
+      }
+      if (record.expiresAt > postNow + CONNECT_MS) {
+        return json({ error: "invalid_request" }, 400);
+      }
+      // Best-effort bounded cleanup of expired pending rows in ascending expiry order.
+      await pruneDbPendingConnections(options, postNow).catch(() => {});
+      // Best-effort tour progress tick: never throw or withhold credentials once consumption committed.
       try {
         await recordConnected(client.service);
       } catch {
-        // Ignore non-security tour tick failure after single-use redemption has committed.
+        // Ignore non-security tour tick failure after single-use consumption has committed.
       }
     } else {
-      // Synchronous check-and-set with zero awaits prevents concurrent double redemption without DB.
-      const now = Date.now();
-      pruneRedeemedConnections(localState.redeemedConnections, now);
-      if (localState.redeemedConnections.has(connectionId)) {
+      const record = localState.pendingConnections.get(connectionId);
+      if (!record) return json({ error: "invalid_request" }, 400);
+      if (
+        record.clientId !== clientId ||
+        record.expiresAt !== parsedExpiresAt ||
+        !constantTimeEqual(encoder.encode(record.challenge), verifierChallengeBytes)
+      ) {
         return json({ error: "invalid_request" }, 400);
       }
-      localState.redeemedConnections.set(connectionId, verified.expiresAt);
+      const now = Date.now();
+      if (now >= record.expiresAt) {
+        localState.pendingConnections.delete(connectionId);
+        return json({ error: "expired_token" }, 400);
+      }
+      if (record.expiresAt > now + CONNECT_MS) {
+        return json({ error: "invalid_request" }, 400);
+      }
+      if (snap.signal?.aborted) {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
+      localState.pendingConnections.delete(connectionId);
+      pruneLocalPendingConnections(localState.pendingConnections, now);
     }
+
+    // Sign AFTER all D1 awaits and report exact remaining lifetime so callers never cache an expired token.
+    const { accessToken, expiresIn } = await signFreshAccessToken(client.connectAudience, `${client.service}:admin`);
     return json({
       access_token: accessToken,
       token_type: "Bearer",
-      expires_in: PASS_SECONDS,
+      expires_in: expiresIn,
       site_id: PLAYGROUND_SITE_ID,
       store_key: standInStoreKeySync(clientId),
     });
@@ -757,13 +749,13 @@ async function storePass(clientId: ClientId, snap: RequestMeta, localBody: Local
     if (clientId === "dinkus-commerce-emdash" && body.scope === "payments:checkout") {
       const config = readPaymentsConfig(env);
       if (!playgroundCheckoutConfigured(env) || !config) return json({ error: "service_not_enabled" }, 403);
-      const accessToken = await token("dinkus-payments", "payments:checkout", { playground_checkout: true });
+      const { accessToken, expiresIn } = await signFreshAccessToken("dinkus-payments", "payments:checkout", { playground_checkout: true });
       if (snap.signal?.aborted) return json({ error: "temporarily_unavailable" }, 503);
-      return json({ access_token: accessToken, token_type: "Bearer", expires_in: PASS_SECONDS });
+      return json({ access_token: accessToken, token_type: "Bearer", expires_in: expiresIn });
     }
-    const accessToken = await token(body.audience as string, body.scope as string);
+    const { accessToken, expiresIn } = await signFreshAccessToken(body.audience as string, body.scope as string);
     if (snap.signal?.aborted) return json({ error: "temporarily_unavailable" }, 503);
-    return json({ access_token: accessToken, token_type: "Bearer", expires_in: PASS_SECONDS });
+    return json({ access_token: accessToken, token_type: "Bearer", expires_in: expiresIn });
   } finally {
     releaseLocalReader(localBody, Boolean(snap.signal?.aborted));
   }
@@ -1409,72 +1401,58 @@ const dataViewBufferGetter = nativeGetter<DataView, ArrayBufferLike>(DataView.pr
 const dataViewByteOffsetGetter = nativeGetter<DataView, number>(DataView.prototype, "byteOffset");
 const dataViewByteLengthGetter = nativeGetter<DataView, number>(DataView.prototype, "byteLength");
 
-function readPrototypeGetter<T extends object, R>(
+function readNativeGetter<T extends object, R>(
   target: T,
   localGetter: ((t: T) => R) | null,
-  prop: string,
 ): R | undefined {
-  if (localGetter) {
-    try {
-      return localGetter(target);
-    } catch {
-      // Cross-realm instance: try its own prototype's getter (never an own shadowed property).
-    }
-  }
-  const proto = Object.getPrototypeOf(target) as object | null;
-  if (!proto || proto === Object.prototype) return undefined;
-  const foreignGetter = Object.getOwnPropertyDescriptor(proto, prop)?.get;
-  if (typeof foreignGetter !== "function") return undefined;
+  if (!localGetter) return undefined;
   try {
-    return foreignGetter.call(target) as R;
+    return localGetter(target);
   } catch {
     return undefined;
   }
 }
 
-function tryReadUrlHref(value: unknown): string | null {
-  if (typeof value !== "object" || value === null) return null;
-  if (urlHrefGetter) {
-    try {
-      const href = urlHrefGetter(value as URL);
-      if (typeof href === "string") return href;
-    } catch {
-      // Not a same-realm URL; check cross-realm URL prototype below.
-    }
+function tryReadNativeUrlHref(value: unknown): string | null {
+  if (typeof value !== "object" || value === null || !urlHrefGetter) return null;
+  try {
+    const href = urlHrefGetter(value as URL);
+    return typeof href === "string" ? href : null;
+  } catch {
+    return null;
   }
-  if (Object.prototype.toString.call(value) !== "[object URL]") return null;
-  const href = readPrototypeGetter<object, string>(value, null, "href");
-  return typeof href === "string" ? href : null;
 }
 
-function isRequestObject(value: unknown): value is Request {
+/**
+ * Genuine `Request` (including subclasses) brand check via the captured native `Request.prototype.url`
+ * descriptor ONLY — never trusts caller-controlled `Symbol.toStringTag` or prototype lookups.
+ */
+function isNativeRequest(value: unknown): value is Request {
   if (typeof value !== "object" || value === null) return false;
-  if (value instanceof Request) return true;
   if (requestUrlGetter) {
     try {
-      if (typeof requestUrlGetter(value as Request) === "string") return true;
+      return typeof requestUrlGetter(value as Request) === "string";
     } catch {
-      // Check cross-realm Request prototype below.
+      return false;
     }
   }
-  if (Object.prototype.toString.call(value) !== "[object Request]") return false;
-  return typeof readPrototypeGetter<object, string>(value, null, "url") === "string";
+  return value instanceof Request;
 }
 
-const readRequestUrl = (req: Request): string => readPrototypeGetter(req, requestUrlGetter, "url") ?? "";
-const readRequestMethod = (req: Request): string => readPrototypeGetter(req, requestMethodGetter, "method") ?? "GET";
-const readRequestHeaders = (req: Request): Headers | undefined => readPrototypeGetter(req, requestHeadersGetter, "headers");
-const readRequestSignal = (req: Request): AbortSignal | undefined => readPrototypeGetter(req, requestSignalGetter, "signal");
-const readRequestRedirect = (req: Request): RequestRedirect | undefined => readPrototypeGetter(req, requestRedirectGetter, "redirect");
-const readRequestCredentials = (req: Request): RequestCredentials | undefined => readPrototypeGetter(req, requestCredentialsGetter, "credentials");
-const readRequestMode = (req: Request): RequestMode | undefined => readPrototypeGetter(req, requestModeGetter, "mode");
-const readRequestIntegrity = (req: Request): string | undefined => readPrototypeGetter(req, requestIntegrityGetter, "integrity");
-const readRequestReferrer = (req: Request): string | undefined => readPrototypeGetter(req, requestReferrerGetter, "referrer");
-const readRequestReferrerPolicy = (req: Request): ReferrerPolicy | undefined => readPrototypeGetter(req, requestReferrerPolicyGetter, "referrerPolicy");
-const readRequestKeepalive = (req: Request): boolean | undefined => readPrototypeGetter(req, requestKeepaliveGetter, "keepalive");
-const readRequestCache = (req: Request): RequestCache | undefined => (requestCacheGetter ? readPrototypeGetter(req, requestCacheGetter, "cache") : undefined);
-const readRequestBodyUsed = (req: Request): boolean => readPrototypeGetter(req, requestBodyUsedGetter, "bodyUsed") ?? false;
-const readRequestBody = (req: Request): ReadableStream<Uint8Array> | null => readPrototypeGetter(req, requestBodyGetter, "body") ?? null;
+const readRequestUrl = (req: Request): string => readNativeGetter(req, requestUrlGetter) ?? "";
+const readRequestMethod = (req: Request): string => readNativeGetter(req, requestMethodGetter) ?? "GET";
+const readRequestHeaders = (req: Request): Headers | undefined => readNativeGetter(req, requestHeadersGetter);
+const readRequestSignal = (req: Request): AbortSignal | undefined => readNativeGetter(req, requestSignalGetter);
+const readRequestRedirect = (req: Request): RequestRedirect | undefined => readNativeGetter(req, requestRedirectGetter);
+const readRequestCredentials = (req: Request): RequestCredentials | undefined => readNativeGetter(req, requestCredentialsGetter);
+const readRequestMode = (req: Request): RequestMode | undefined => readNativeGetter(req, requestModeGetter);
+const readRequestIntegrity = (req: Request): string | undefined => readNativeGetter(req, requestIntegrityGetter);
+const readRequestReferrer = (req: Request): string | undefined => readNativeGetter(req, requestReferrerGetter);
+const readRequestReferrerPolicy = (req: Request): ReferrerPolicy | undefined => readNativeGetter(req, requestReferrerPolicyGetter);
+const readRequestKeepalive = (req: Request): boolean | undefined => readNativeGetter(req, requestKeepaliveGetter);
+const readRequestCache = (req: Request): RequestCache | undefined => readNativeGetter(req, requestCacheGetter);
+const readRequestBodyUsed = (req: Request): boolean => readNativeGetter(req, requestBodyUsedGetter) ?? false;
+const readRequestBody = (req: Request): ReadableStream<Uint8Array> | null => readNativeGetter(req, requestBodyGetter) ?? null;
 const readBlobSize = (blob: Blob): number => (blobSizeGetter ? blobSizeGetter(blob) : blob.size);
 const openBlobReader = (blob: Blob): ReadableStreamDefaultReader<Uint8Array> =>
   readableStreamGetReader.call(blobStreamMethod.call(blob)) as ReadableStreamDefaultReader<Uint8Array>;
@@ -1727,14 +1705,7 @@ function extractHeadersEntries(candidate: Headers): Array<[string, string]> | nu
   try {
     return Array.from(headersEntries.call(candidate));
   } catch {
-    if (Object.prototype.toString.call(candidate) !== "[object Headers]") return null;
-    const proto = Object.getPrototypeOf(candidate) as { entries?: () => Iterable<[string, string]> } | null;
-    if (!proto || typeof proto.entries !== "function") return null;
-    try {
-      return Array.from(proto.entries.call(candidate));
-    } catch {
-      return null;
-    }
+    return null;
   }
 }
 
@@ -1758,9 +1729,9 @@ function cloneHeadersFrom(inputHeaders: HeadersInit | undefined, req: Request | 
 
 /**
  * Reads EVERY caller-owned `init` property ONCE FIRST (before inspecting `input`'s native URL and headers!)
- * so an `init` getter cannot mutate `Request.headers` between classification and `realFetch`, handles
- * cross-realm `URL` and `Request` objects cleanly, and prevents shadowed-accessor bypasses, getter TOCTOU,
- * and single-use header iterator loss.
+ * so an `init` getter cannot mutate `Request.headers` between classification and `realFetch`, uses strictly
+ * native brand checks for `URL` and `Request` (including subclasses), stringifies non-native inputs once so
+ * spoofed objects never forward raw to `realFetch`, and prevents shadowed-accessor bypasses and getter TOCTOU.
  */
 function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined): CapturedRequest {
   const rawHeaders = init?.headers;
@@ -1771,10 +1742,10 @@ function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined)
   if (typeof input === "string") {
     rawHref = input;
   } else {
-    const urlHref = tryReadUrlHref(input);
+    const urlHref = tryReadNativeUrlHref(input);
     if (urlHref !== null) {
       rawHref = urlHref;
-    } else if (isRequestObject(input)) {
+    } else if (isNativeRequest(input)) {
       req = input;
       rawHref = readRequestUrl(req);
     } else {
@@ -1981,8 +1952,7 @@ export function playgroundDinkusKitFetch(
   options: { env: () => Record<string, unknown>; origin: () => string },
 ): typeof fetch {
   const localConnectState: LocalConnectState = {
-    fallbackMacKey: null,
-    redeemedConnections: new Map<string, number>(),
+    pendingConnections: new Map<string, PendingConnection>(),
   };
   return async (input, init) => {
     const captured = captureRequest(input, init);
@@ -2014,10 +1984,10 @@ export function playgroundDinkusKitFetch(
         return json({ error: "https_required" }, 403);
       }
       if (canonicalHref === CONNECT_URL && method === "POST") {
-        return connect(snap, snapshotLocalBody(input, snap, true), options.env(), localConnectState);
+        return connect(snap, snapshotLocalBody(input, snap, true), localConnectState);
       }
       if (canonicalHref === `${CONNECT_URL}/token` && method === "POST") {
-        return connectToken(snap, snapshotLocalBody(input, snap, true), options.env(), localConnectState);
+        return connectToken(snap, snapshotLocalBody(input, snap, true), localConnectState);
       }
       if (canonicalHref === JWKS_URL) return json({ keys: [(await key()).jwk] });
       if (canonicalHref === STORE_PASSES_URL) {

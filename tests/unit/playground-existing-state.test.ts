@@ -158,8 +158,9 @@ describe("playground visitor database state", () => {
 
     // Finish Payments' pretend Connect through the stand-in, inside the visitor's request.
     const network = async () => new Response("network", { status: 599 });
-    const standIn = playgroundDinkusKitFetch(network as unknown as typeof fetch, { env: () => ({}), origin: () => "https://playground.dinkuskit.com" });
-    // Concurrent first Connects on a fresh DB agree on one atomic MAC secret (neither invalidates the other).
+    const sharedEnv = { PAYMENTS_STORE_KEY: "shared-payments-store-key-across-visitors" };
+    const standIn = playgroundDinkusKitFetch(network as unknown as typeof fetch, { env: () => sharedEnv, origin: () => "https://playground.dinkuskit.com" });
+    // Concurrent Connects on a DB store distinct pending records (neither invalidates the other).
     const verifier = "existing-state-pkce-verifier-0123456789abcdef";
     const challenge = createHash("sha256").update(verifier).digest("base64url");
     const verifier2 = "existing-state-pkce-verifier-fedcba9876543210";
@@ -176,7 +177,18 @@ describe("playground visitor database state", () => {
           body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: challenge2 }),
         })).json() as Promise<{ connection_id: string }>),
     ]);
-    // Atomic DB single-use claim: two concurrent exchanges of the same connection_id yield strictly one 200 and one 400.
+    // A second visitor DB sharing the exact same PAYMENTS_STORE_KEY cannot redeem this DB's connection_id.
+    const otherVisitorDb = await visitorDb();
+    try {
+      const otherDbAttempt = await runWithContext({ editMode: false, db: otherVisitorDb } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started.connection_id, code_verifier: verifier }),
+      }));
+      expect(otherDbAttempt.status).toBe(400);
+    } finally {
+      await otherVisitorDb.destroy();
+    }
+    // Atomic DB compareAndDelete: two concurrent exchanges of the same connection_id yield strictly one 200 and one 400.
     const [r1, r2] = await Promise.all([
       runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
         method: "POST", headers: { "content-type": "application/json" },
@@ -188,31 +200,60 @@ describe("playground visitor database state", () => {
       })),
     ]);
     expect([r1.status, r2.status].sort()).toEqual([200, 400]);
-    // Second concurrent Connect's ID validates across a separate standIn wrapper sharing `db`,
-    // and expired DB markers past the 60s grace window are pruned while within-grace markers are retained.
-    const secondWrapper = playgroundDinkusKitFetch(network as unknown as typeof fetch, { env: () => ({}), origin: () => "https://playground.dinkuskit.com" });
+
+    // Page-boundary pruning (>64 expired pending rows + 2 live pending rows): ascending expiry-key ordering
+    // sweeps all 68 expired rows across two 64-row pages while keeping live rows intact.
+    const secondWrapper = playgroundDinkusKitFetch(network as unknown as typeof fetch, { env: () => sharedEnv, origin: () => "https://playground.dinkuskit.com" });
     const optionsRepo = new OptionsRepository(db as never);
-    const staleAt = Date.now() - 70_000;
-    const graceAt = Date.now() - 1_000;
-    const staleKey = `plugin:dinkuskit-playground:connect-redeemed:${String(staleAt).padStart(16, "0")}:stale_marker`;
-    const graceKey = `plugin:dinkuskit-playground:connect-redeemed:${String(graceAt).padStart(16, "0")}:grace_marker`;
-    await optionsRepo.set(staleKey, String(staleAt));
-    await optionsRepo.set(graceKey, String(graceAt));
+    const staleBase = Date.now() - 120_000;
+    const futureAt = Date.now() + 240_000;
+    const staleKeys: string[] = [];
+    for (let i = 0; i < 68; i += 1) {
+      const staleAt = staleBase + i;
+      const key = `plugin:dinkuskit-playground:connect-pending:${String(staleAt).padStart(16, "0")}:stale_${String(i).padStart(2, "0")}`;
+      staleKeys.push(key);
+      await optionsRepo.set(key, { clientId: "dinkus-payments-emdash", challenge, expiresAt: staleAt });
+    }
+    const liveKey1 = `plugin:dinkuskit-playground:connect-pending:${String(futureAt).padStart(16, "0")}:live_01`;
+    const liveKey2 = `plugin:dinkuskit-playground:connect-pending:${String(futureAt + 1).padStart(16, "0")}:live_02`;
+    await optionsRepo.set(liveKey1, { clientId: "dinkus-payments-emdash", challenge, expiresAt: futureAt });
+    await optionsRepo.set(liveKey2, { clientId: "dinkus-payments-emdash", challenge, expiresAt: futureAt + 1 });
+
+    // A DB outage specifically on the atomic delete step (after getVersioned succeeds) returns 503
+    // and leaves the pending connection unconsumed so a retry succeeds.
+    const failDeleteDb = new Proxy(db as object, {
+      get(target, prop, receiver) {
+        if (prop === "deleteFrom") return () => { throw new Error("d1 delete down"); };
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const deleteDownToken = await runWithContext({ editMode: false, db: failDeleteDb } as never, () => secondWrapper("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started2.connection_id, code_verifier: verifier2 }),
+    }));
+    expect(deleteDownToken.status).toBe(503);
+
+    // Retry on healthy DB succeeds across the second wrapper, sweeps all 68 expired rows, and advertises exact expires_in.
     const secondExchanged = await runWithContext({ editMode: false, db } as never, () => secondWrapper("https://dinkuskit.com/api/store-connections/token", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started2.connection_id, code_verifier: verifier2 }),
     }));
     expect(secondExchanged.status).toBe(200);
-    // Replay on the first wrapper fails with 400 via atomic DB claim.
+    const exchangedBody = await secondExchanged.json() as { access_token: string; expires_in: number };
+    const jwtPayload = JSON.parse(Buffer.from(exchangedBody.access_token.split(".")[1]!, "base64url").toString("utf8")) as { iat: number; exp: number };
+    expect(exchangedBody.expires_in).toBeGreaterThan(0);
+    expect(exchangedBody.expires_in).toBeLessThanOrEqual(jwtPayload.exp - jwtPayload.iat);
+    // Replay on the first wrapper fails with 400 because compareAndDelete removed the pending record.
     const crossReplay = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started2.connection_id, code_verifier: verifier2 }),
     }));
     expect(crossReplay.status).toBe(400);
-    expect(await optionsRepo.get(staleKey)).toBeNull();
-    expect(await optionsRepo.get(graceKey)).toBe(String(graceAt));
+    const remainingPending = await optionsRepo.getByPrefix("plugin:dinkuskit-playground:connect-pending:");
+    expect([...remainingPending.keys()].sort()).toEqual([liveKey1, liveKey2].sort());
 
-    // A DB outage during Connect or token redemption returns retryable 503 instead of rejecting fetch.
+    // A DB outage during Connect or token read returns retryable 503 instead of rejecting fetch.
     const brokenDb = {
       selectFrom: () => { throw new Error("d1 down"); },
       insertInto: () => { throw new Error("d1 down"); },

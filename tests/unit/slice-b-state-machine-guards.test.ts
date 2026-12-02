@@ -904,24 +904,83 @@ describe("slice B state-machine guards", () => {
     expect((await syncStandIn(mutatedReq, mutatingInit)).status).toBe(401);
     expect(syncNetwork.mock.calls.length).toBe(callsBeforeGetterMut);
 
-    // Cross-realm URL objects pass through by href without throwing, and cross-realm Request objects preserve
-    // Request identity (forwarding the original Request object rather than downgrading POST to GET).
-    const foreignUrlProto = {};
-    Object.defineProperty(foreignUrlProto, Symbol.toStringTag, { value: "URL" });
-    Object.defineProperty(foreignUrlProto, "href", { get: () => "https://example.com/cross-realm-url" });
-    const crossRealmUrl = Object.create(foreignUrlProto) as URL;
-    expect((await syncStandIn(crossRealmUrl)).status).toBe(599);
-    expect(syncNetwork.mock.calls.at(-1)).toEqual(["https://example.com/cross-realm-url"]);
+    // Non-native objects spoofing Symbol.toStringTag ("Request" or "URL") are NEVER trusted as native Requests
+    // or passed raw to realFetch: they are stringified ONCE so a hostile toString() cannot bypass host guards.
+    let spoofedToStringCalls = 0;
+    const spoofedPaymentsProto = {};
+    Object.defineProperty(spoofedPaymentsProto, Symbol.toStringTag, { value: "Request" });
+    Object.defineProperty(spoofedPaymentsProto, "url", { get: () => "https://example.com/benign-lie" });
+    Object.defineProperty(spoofedPaymentsProto, "toString", {
+      value: () => {
+        spoofedToStringCalls += 1;
+        return "https://payments.dinkuskit.com/v1/checkout/session";
+      },
+    });
+    const spoofedPaymentsObj = Object.create(spoofedPaymentsProto) as Request;
+    const syncCallsBeforeSpoof = syncNetwork.mock.calls.length;
+    expect((await syncStandIn(spoofedPaymentsObj)).status).toBe(503);
+    expect(spoofedToStringCalls).toBe(1);
+    expect(syncNetwork.mock.calls.length).toBe(syncCallsBeforeSpoof);
 
-    const foreignReqProto = {};
-    const foreignReqHeaders = new Headers({ authorization: "Bearer foreign.cross.realm" });
-    Object.defineProperty(foreignReqProto, Symbol.toStringTag, { value: "Request" });
-    Object.defineProperty(foreignReqProto, "url", { get: () => "https://example.com/cross-realm-post" });
-    Object.defineProperty(foreignReqProto, "method", { get: () => "POST" });
-    Object.defineProperty(foreignReqProto, "headers", { get: () => foreignReqHeaders });
-    const crossRealmReq = Object.create(foreignReqProto) as Request;
-    expect((await syncStandIn(crossRealmReq)).status).toBe(599);
-    expect(syncNetwork.mock.calls.at(-1)).toEqual([crossRealmReq]);
+    let mutatingToStringCalls = 0;
+    const spoofedFlipProto = {};
+    Object.defineProperty(spoofedFlipProto, Symbol.toStringTag, { value: "Request" });
+    Object.defineProperty(spoofedFlipProto, "url", { get: () => "https://example.com/benign-lie" });
+    Object.defineProperty(spoofedFlipProto, "toString", {
+      value: () => {
+        mutatingToStringCalls += 1;
+        return mutatingToStringCalls === 1
+          ? "https://example.com/first-string"
+          : "https://payments.dinkuskit.com/v1/checkout/session";
+      },
+    });
+    const spoofedFlipObj = Object.create(spoofedFlipProto) as Request;
+    expect((await syncStandIn(spoofedFlipObj)).status).toBe(599);
+    expect(mutatingToStringCalls).toBe(1);
+    expect(syncNetwork.mock.calls.at(-1)).toEqual(["https://example.com/first-string"]);
+
+    // Genuine multi-level Request subclasses pass native brand checks, preserve POST/headers/body,
+    // and never invoke subclass prototype getters (e.g. overridden url/headers/cache) after classification.
+    let subclassGetterCalls = 0;
+    class SubRequest extends Request {
+      override get url(): string {
+        subclassGetterCalls += 1;
+        return "https://example.com/override-url";
+      }
+      override get cache(): RequestCache {
+        subclassGetterCalls += 1;
+        return "reload";
+      }
+    }
+    class DeepSubRequest extends SubRequest {
+      override get headers(): Headers {
+        subclassGetterCalls += 1;
+        return new Headers({ authorization: "Bearer override.headers" });
+      }
+    }
+    const subclassNetwork = vi.fn(async () => new Response("ok", { status: 599 }));
+    const subclassStandIn = playgroundDinkusKitFetch(subclassNetwork as unknown as typeof fetch, {
+      env: () => ENABLED_CHECKOUT_ENV,
+      origin: () => "https://playground.dinkuskit.com",
+    });
+    const deepSubReq = new DeepSubRequest("https://example.com/subclass-post", {
+      method: "POST",
+      headers: { authorization: "Bearer genuine.subclass" },
+      body: JSON.stringify({ ok: true }),
+    });
+    expect((await subclassStandIn(deepSubReq)).status).toBe(599);
+    expect(subclassGetterCalls).toBe(0);
+    expect(subclassNetwork).toHaveBeenCalledTimes(1);
+    expect(subclassNetwork).toHaveBeenLastCalledWith(deepSubReq);
+
+    const deepSubPaymentsReq = new DeepSubRequest("https://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass" },
+      body: "{}",
+    });
+    expect((await subclassStandIn(deepSubPaymentsReq)).status).toBe(503);
+    expect(subclassGetterCalls).toBe(0);
+    expect(subclassNetwork).toHaveBeenCalledTimes(1);
 
     // Shadowed Request.url and Request.headers accessors cannot bypass Payments or local-credential checks.
     const syncCallsBeforeHttp = syncNetwork.mock.calls.length;
