@@ -19,6 +19,7 @@ import { PLAYGROUND_INSTALLED_PLUGIN_IDS } from "./registry-plugins.mjs";
 
 export const STAND_IN_KID = "dinkuskit-playground-stand-in";
 export const PLAYGROUND_SITE_ID = "playground";
+const DINKUSKIT_ORIGIN = "https://dinkuskit.com";
 const ISSUER = "https://dinkuskit.com/account";
 const CONNECT_URL = "https://dinkuskit.com/api/store-connections";
 const STORE_PASSES_URL = "https://dinkuskit.com/api/store-passes";
@@ -33,11 +34,27 @@ const OWNER = "playground-owner";
 
 /** What each plugin's Connect is for, and the passes its key may get. */
 const SERVICES = {
-  "dinkus-payments-emdash": { service: "payments", passes: [["payments:checkout", "dinkus-payments"]] },
-  "dinkus-ship-emdash": { service: "ship", passes: [["ship:admin", "dinkus-ship"]] },
-  "dinkus-commerce-emdash": { service: "commerce", passes: [["commerce:settings", "dinkuskit"], ["payments:checkout", "dinkus-payments"]] },
-} as const satisfies Record<string, { service: string; passes: readonly (readonly [string, string])[] }>;
+  "dinkus-payments-emdash": {
+    service: "payments",
+    connectAudience: "dinkus-payments",
+    passes: [["payments:checkout", "dinkus-payments"]],
+  },
+  "dinkus-ship-emdash": {
+    service: "ship",
+    connectAudience: "dinkus-ship",
+    passes: [["ship:admin", "dinkus-ship"]],
+  },
+  "dinkus-commerce-emdash": {
+    service: "commerce",
+    connectAudience: "dinkuskit",
+    passes: [["commerce:settings", "dinkuskit"], ["payments:checkout", "dinkus-payments"]],
+  },
+} as const satisfies Record<string, { service: string; connectAudience: string; passes: readonly (readonly [string, string])[] }>;
 type ClientId = keyof typeof SERVICES;
+
+function isClientId(value: unknown): value is ClientId {
+  return typeof value === "string" && Object.hasOwn(SERVICES, value);
+}
 
 const encoder = new TextEncoder();
 const fatalUtf8 = new TextDecoder("utf-8", { fatal: true });
@@ -189,7 +206,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 type AuthClassification = Readonly<{
   hasStandInJwt: boolean;
-  standInKeyClientId: ClientId | null;
+  hasStandInKey: boolean;
+  exactStandInKeyClientId: ClientId | null;
   exactSingleBearer: boolean;
   singleToken: string | null;
 }>;
@@ -208,34 +226,39 @@ function decodeStandInHeader(token: string): Record<string, unknown> | null {
 }
 
 /**
- * Synchronously inspects EVERY comma- and whitespace-separated segment of `Authorization`
- * so a combined or malformed header carrying either a STAND_IN_KID JWT or a local stand-in
+ * Synchronously inspects EVERY maximal base64url/key token inside `Authorization`
+ * (splitting on all non-`[A-Za-z0-9_-]` delimiters including quotes, commas, semicolons, and `=`)
+ * so a combined, quoted, or malformed header carrying either a STAND_IN_KID JWT or a local stand-in
  * store key is always classified locally before an async boundary or realFetch call.
  */
 function classifyAuthorization(authorization: string | null): AuthClassification {
   if (!authorization) {
-    return { hasStandInJwt: false, standInKeyClientId: null, exactSingleBearer: false, singleToken: null };
+    return {
+      hasStandInJwt: false,
+      hasStandInKey: false,
+      exactStandInKeyClientId: null,
+      exactSingleBearer: false,
+      singleToken: null,
+    };
   }
   let hasStandInJwt = false;
-  let standInKeyClientId: ClientId | null = null;
-  const segments = authorization.split(",");
-  for (const segment of segments) {
-    for (const word of segment.trim().split(/\s+/u)) {
-      if (!word) continue;
-      if (!hasStandInJwt && decodeStandInHeader(word)) hasStandInJwt = true;
-      if (standInKeyClientId === null) {
-        const matched = STAND_IN_STORE_KEYS.get(word);
-        if (matched !== undefined) standInKeyClientId = matched;
-      }
-    }
+  let hasStandInKey = false;
+  for (const part of authorization.split(/[^A-Za-z0-9_-]+/u)) {
+    if (!part) continue;
+    if (!hasStandInKey && STAND_IN_STORE_KEYS.has(part)) hasStandInKey = true;
+    if (!hasStandInJwt && decodeStandInHeader(part)) hasStandInJwt = true;
+    if (hasStandInJwt && hasStandInKey) break;
   }
   const trimmed = authorization.trim();
-  const exactMatch = segments.length === 1 ? /^Bearer\s+(\S+)$/iu.exec(trimmed) : null;
+  const exactMatch = !trimmed.includes(",") ? /^Bearer\s+(\S+)$/iu.exec(trimmed) : null;
+  const singleToken = exactMatch ? exactMatch[1]! : null;
+  const exactStandInKeyClientId = singleToken !== null ? (STAND_IN_STORE_KEYS.get(singleToken) ?? null) : null;
   return {
     hasStandInJwt,
-    standInKeyClientId,
+    hasStandInKey,
+    exactStandInKeyClientId,
     exactSingleBearer: exactMatch !== null,
-    singleToken: exactMatch ? exactMatch[1]! : null,
+    singleToken,
   };
 }
 
@@ -244,7 +267,7 @@ function classifyAuthorization(authorization: string | null): AuthClassification
  * Only called after `classifyAuthorization` has identified a STAND_IN_KID token.
  */
 async function verifyStandInBearer(authInfo: AuthClassification, expected: StandInGateRequirement): Promise<"valid" | "rejected"> {
-  if (!authInfo.exactSingleBearer || !authInfo.singleToken || authInfo.standInKeyClientId !== null) return "rejected";
+  if (!authInfo.exactSingleBearer || !authInfo.singleToken || authInfo.hasStandInKey) return "rejected";
   const head = decodeStandInHeader(authInfo.singleToken);
   if (!head) return "rejected";
   const parts = authInfo.singleToken.split(".");
@@ -332,8 +355,13 @@ async function connect(snap: RequestMeta, localBody: LocalBodySnapshot): Promise
       return json({ error: "temporarily_unavailable" }, 503);
     }
     const body = await readJson(snap, localBody);
-    const client = SERVICES[body.client_id as ClientId];
-    if (!client || body.service !== client.service || body.protocol_version !== 2) return json({ error: "invalid_request" }, 400);
+    if (snap.signal?.aborted) {
+      releaseLocalReader(localBody, true);
+      return json({ error: "temporarily_unavailable" }, 503);
+    }
+    if (!isClientId(body.client_id)) return json({ error: "invalid_request" }, 400);
+    const client = SERVICES[body.client_id];
+    if (body.service !== client.service || body.protocol_version !== 2) return json({ error: "invalid_request" }, 400);
     const connectionId = random(18);
     return json({
       protocol_version: 2,
@@ -357,13 +385,25 @@ async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot): Pr
       return json({ error: "temporarily_unavailable" }, 503);
     }
     const body = await readJson(snap, localBody);
-    const clientId = body.client_id as ClientId;
-    if (!SERVICES[clientId] || typeof body.connection_id !== "string" || typeof body.code_verifier !== "string") {
+    if (snap.signal?.aborted) {
+      releaseLocalReader(localBody, true);
+      return json({ error: "temporarily_unavailable" }, 503);
+    }
+    if (!isClientId(body.client_id) || typeof body.connection_id !== "string" || typeof body.code_verifier !== "string") {
       return json({ error: "invalid_request" }, 400);
     }
-    await recordConnected(SERVICES[clientId].service);
+    const clientId = body.client_id;
+    const client = SERVICES[clientId];
+    await recordConnected(client.service);
+    if (snap.signal?.aborted) {
+      return json({ error: "temporarily_unavailable" }, 503);
+    }
+    const accessToken = await token(client.connectAudience, `${client.service}:admin`);
+    if (snap.signal?.aborted) {
+      return json({ error: "temporarily_unavailable" }, 503);
+    }
     return json({
-      access_token: await token(clientId === "dinkus-payments-emdash" ? "dinkus-payments" : "dinkuskit", `${SERVICES[clientId].service}:admin`),
+      access_token: accessToken,
       token_type: "Bearer",
       expires_in: PASS_SECONDS,
       site_id: PLAYGROUND_SITE_ID,
@@ -405,10 +445,12 @@ async function storePass(clientId: ClientId, snap: RequestMeta, localBody: Local
       const config = readPaymentsConfig(env);
       if (!playgroundCheckoutConfigured(env) || !config) return json({ error: "service_not_enabled" }, 403);
       const pass = await getStorePass(config);
-      if (!pass) return json({ error: "temporarily_unavailable" }, 503);
+      if (snap.signal?.aborted || !pass) return json({ error: "temporarily_unavailable" }, 503);
       return json({ access_token: pass, token_type: "Bearer", expires_in: passSecondsLeft(pass) });
     }
-    return json({ access_token: await token(body.audience as string, body.scope as string), token_type: "Bearer", expires_in: PASS_SECONDS });
+    const accessToken = await token(body.audience as string, body.scope as string);
+    if (snap.signal?.aborted) return json({ error: "temporarily_unavailable" }, 503);
+    return json({ access_token: accessToken, token_type: "Bearer", expires_in: PASS_SECONDS });
   } finally {
     releaseLocalReader(localBody, Boolean(snap.signal?.aborted));
   }
@@ -819,6 +861,10 @@ async function findOrder(store: ReturnType<typeof storage>, orderId: string) {
 
 async function ship(path: string, method: string, snap: RequestMeta, localBody: LocalBodySnapshot, requestOrigin: string): Promise<Response> {
   try {
+    if (snap.signal?.aborted) {
+      releaseLocalReader(localBody, true);
+      return json({ error: { code: "INTERNAL", message: "aborted" } }, 503);
+    }
     const db = getRequestContext()?.db as Db | undefined;
     if (!db) return json({ error: { code: "INTERNAL", message: "unavailable" } }, 503);
     const store = storage(db);
@@ -848,6 +894,10 @@ async function ship(path: string, method: string, snap: RequestMeta, localBody: 
       if (method === "POST" && orderMatch[2] === "/prices") return json({ prices: {} });
       if (method === "POST" && orderMatch[2] === "/labels") {
         const request = await readJson(snap, localBody);
+        if (snap.signal?.aborted) {
+          releaseLocalReader(localBody, true);
+          return json({ error: { code: "INTERNAL", message: "aborted" } }, 503);
+        }
         if (request.version !== current.version) throw new ShipError(409, "STALE", "This order changed. Open it again.");
         if (current.label) throw new ShipError(409, "LABEL_EXISTS", "This order already has a label. Cancel it to make another.");
         if (current.addressProblem) throw new ShipError(409, "ADDRESS", current.addressProblem);
@@ -899,7 +949,9 @@ type RequestInitWithDuplex = RequestInit & { duplex?: "half" };
 
 type RequestMeta = Readonly<{
   url: URL;
+  origin: string;
   href: string;
+  canonicalHref: string;
   method: string;
   headers: Headers;
   authorization: string | null;
@@ -915,7 +967,6 @@ type RequestMeta = Readonly<{
   cache: RequestCache | undefined;
   duplex: "half" | undefined;
   rawBody: BodyInit | null | undefined;
-  hasInit: boolean;
 }>;
 
 type LocalBodySnapshot = Readonly<{
@@ -986,6 +1037,20 @@ function lockUndisturbedStream(
   }
 }
 
+function canonicalOrigin(url: URL): string {
+  if (!url.hostname.endsWith(".")) return url.origin;
+  const host = url.hostname.replace(/\.+$/u, "");
+  return `${url.protocol}//${host}${url.port ? `:${url.port}` : ""}`;
+}
+
+function extractAuthorization(input: RequestInfo | URL, init: RequestInit | undefined): string | null {
+  try {
+    return new Headers(init?.headers !== undefined ? init.headers : input instanceof Request ? input.headers : undefined).get("authorization");
+  } catch {
+    return null;
+  }
+}
+
 /** Captures immutable request metadata synchronously before routing, with zero body allocation. */
 function snapshotMeta(input: RequestInfo | URL, init: RequestInit | undefined): RequestMeta | null {
   const rawHref = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -996,13 +1061,15 @@ function snapshotMeta(input: RequestInfo | URL, init: RequestInit | undefined): 
     return null;
   }
   const isRequest = input instanceof Request;
+  const origin = canonicalOrigin(url);
+  const canonicalHref = url.hostname.endsWith(".") ? `${origin}${url.pathname}${url.search}${url.hash}` : url.href;
   const method = (init?.method ?? (isRequest ? input.method : "GET")).toUpperCase();
   const headers = new Headers(init?.headers !== undefined ? init.headers : isRequest ? input.headers : undefined);
   const authorization = headers.get("authorization");
   const signal = init?.signal !== undefined ? init.signal : isRequest ? input.signal : undefined;
   const redirect = init?.redirect ?? (isRequest ? input.redirect : undefined);
   const credentials = init?.credentials ?? (isRequest ? input.credentials : undefined);
-  const mode = init?.mode ?? (isRequest ? input.mode : undefined);
+  const mode = init?.mode ?? (isRequest && input.mode !== "navigate" ? input.mode : undefined);
   const integrity = init?.integrity !== undefined ? init.integrity : isRequest ? (input.integrity || undefined) : undefined;
   const referrer = init?.referrer !== undefined
     ? init.referrer
@@ -1020,7 +1087,9 @@ function snapshotMeta(input: RequestInfo | URL, init: RequestInit | undefined): 
 
   return {
     url,
+    origin,
     href: url.href,
+    canonicalHref,
     method,
     headers,
     authorization,
@@ -1036,7 +1105,6 @@ function snapshotMeta(input: RequestInfo | URL, init: RequestInit | undefined): 
     cache,
     duplex,
     rawBody: init?.body,
-    hasInit: init !== undefined,
   };
 }
 
@@ -1108,25 +1176,14 @@ function initFromMeta(snap: RequestMeta, body: BodyInit | null | undefined): Req
   };
 }
 
-function clonePassThroughBody(rawBody: BodyInit | null | undefined): BodyInit | null | undefined {
-  if (rawBody instanceof ArrayBuffer) return new Uint8Array(rawBody).slice();
-  if (ArrayBuffer.isView(rawBody)) return new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength).slice();
-  if (rawBody instanceof URLSearchParams) return new URLSearchParams(rawBody);
-  if (rawBody instanceof FormData) {
-    const copy = new FormData();
-    for (const [entryKey, entryValue] of rawBody.entries()) copy.append(entryKey, entryValue);
-    return copy;
+function isConfiguredPaymentsOrigin(env: Record<string, unknown>, origin: string): boolean {
+  const config = readPaymentsConfig(env);
+  if (!config) return false;
+  try {
+    return canonicalOrigin(new URL(config.baseUrl)) === origin;
+  } catch {
+    return config.baseUrl === origin;
   }
-  return rawBody;
-}
-
-function forwardToRealFetch(realFetch: typeof fetch, input: RequestInfo | URL, snap: RequestMeta): Promise<Response> {
-  const body = clonePassThroughBody(snap.rawBody);
-  if (input instanceof Request) {
-    const explicitBody = body !== undefined && body !== null ? body : undefined;
-    return realFetch(input, initFromMeta(snap, explicitBody));
-  }
-  return snap.hasInit ? realFetch(snap.href, initFromMeta(snap, body)) : realFetch(snap.href);
 }
 
 /**
@@ -1161,7 +1218,7 @@ const STAND_IN_HOSTS = new Set(["dinkuskit.com", "payments.dinkuskit.com", "ship
  * lookup too, with a public address, and needs no network to connect.
  */
 function dnsAnswer(name: string | null, type: string | null): Response | null {
-  if (!name || !STAND_IN_HOSTS.has(name.toLowerCase())) return null;
+  if (!name || !STAND_IN_HOSTS.has(name.toLowerCase().replace(/\.+$/u, ""))) return null;
   const answer = type === "A" ? [{ name, type: 1, TTL: 300, data: "104.16.0.1" }] : [];
   return new Response(JSON.stringify({ Status: 0, Answer: answer }), { headers: { "content-type": "application/dns-json" } });
 }
@@ -1172,40 +1229,51 @@ export function playgroundDinkusKitFetch(
 ): typeof fetch {
   return async (input, init) => {
     const snap = snapshotMeta(input, init);
-    if (!snap) return realFetch(input, init);
-    const { url, href, method, authInfo } = snap;
-    if (url.origin === DOH_ORIGIN && url.pathname === "/dns-query") {
+    if (!snap) {
+      const fallbackAuth = classifyAuthorization(extractAuthorization(input, init));
+      if (fallbackAuth.hasStandInJwt || fallbackAuth.hasStandInKey) {
+        return json({ error: "invalid_token" }, 401);
+      }
+      return realFetch(input, init);
+    }
+    const { url, origin, canonicalHref, method, authInfo } = snap;
+    if (origin === DOH_ORIGIN && url.pathname === "/dns-query") {
+      if (authInfo.hasStandInJwt || authInfo.hasStandInKey) {
+        if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
+        return json({ error: "invalid_token" }, 401);
+      }
       const answered = dnsAnswer(url.searchParams.get("name"), url.searchParams.get("type"));
       if (answered) return answered;
+      return realFetch(input, init);
     }
-    if (url.origin === "https://dinkuskit.com") {
-      if (href === CONNECT_URL && method === "POST") {
+    if (origin === DINKUSKIT_ORIGIN) {
+      if (canonicalHref === CONNECT_URL && method === "POST") {
         return connect(snap, snapshotLocalBody(input, snap, true));
       }
-      if (href === `${CONNECT_URL}/token` && method === "POST") {
+      if (canonicalHref === `${CONNECT_URL}/token` && method === "POST") {
         return connectToken(snap, snapshotLocalBody(input, snap, true));
       }
-      if (href === JWKS_URL) return json({ keys: [(await key()).jwk] });
-      if (href === STORE_PASSES_URL) {
+      if (canonicalHref === JWKS_URL) return json({ keys: [(await key()).jwk] });
+      if (canonicalHref === STORE_PASSES_URL) {
         if (authInfo.hasStandInJwt) {
           if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
           return json({ error: "invalid_token" }, 401);
         }
-        if (authInfo.standInKeyClientId !== null) {
+        if (authInfo.hasStandInKey) {
           if (method !== "POST") {
             if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
             return json({ error: "method_not_allowed" }, 405);
           }
-          if (!authInfo.exactSingleBearer) {
+          if (authInfo.exactStandInKeyClientId === null) {
             if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
             return json({ error: "invalid_token" }, 401);
           }
-          return storePass(authInfo.standInKeyClientId, snap, snapshotLocalBody(input, snap, true), options.env());
+          return storePass(authInfo.exactStandInKeyClientId, snap, snapshotLocalBody(input, snap, true), options.env());
         }
-        return forwardToRealFetch(realFetch, input, snap);
+        return realFetch(input, init);
       }
       if (url.pathname === COMMERCE_SETTINGS_PATH) {
-        if (authInfo.standInKeyClientId !== null) {
+        if (authInfo.hasStandInKey) {
           if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
           return json({ error: "invalid_token" }, 401);
         }
@@ -1221,21 +1289,25 @@ export function playgroundDinkusKitFetch(
           }
           return json({ error: "invalid_token" }, 401);
         }
-        return forwardToRealFetch(realFetch, input, snap);
+        return realFetch(input, init);
       }
       // Never leak a request carrying a stand-in JWT or local store key to real dinkuskit.com on other paths/methods.
-      if (authInfo.hasStandInJwt || authInfo.standInKeyClientId !== null) {
+      if (authInfo.hasStandInJwt || authInfo.hasStandInKey) {
         if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
         return json({ error: "invalid_token" }, 401);
       }
-      return forwardToRealFetch(realFetch, input, snap);
+      return realFetch(input, init);
     }
-    if (url.origin === PAYMENTS_ORIGIN) {
-      if (authInfo.standInKeyClientId !== null) {
+    if (origin === PAYMENTS_ORIGIN || isConfiguredPaymentsOrigin(options.env(), origin)) {
+      if (authInfo.hasStandInKey) {
         if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
         return json({ error: "invalid_token" }, 401);
       }
       if (authInfo.hasStandInJwt) {
+        if (origin !== PAYMENTS_ORIGIN) {
+          if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
+          return json({ error: "invalid_token" }, 401);
+        }
         const localBody = snapshotLocalBody(input, snap, false);
         try {
           const auth = await verifyStandInBearer(authInfo, PAYMENTS_GATE);
@@ -1255,8 +1327,8 @@ export function playgroundDinkusKitFetch(
       }
       return guardedPayments(realFetch, options.env(), input, snap);
     }
-    if (url.origin === SHIP_ORIGIN) {
-      if (authInfo.standInKeyClientId !== null) {
+    if (origin === SHIP_ORIGIN) {
+      if (authInfo.hasStandInKey) {
         if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
         return json({ error: "invalid_token" }, 401);
       }
@@ -1276,8 +1348,12 @@ export function playgroundDinkusKitFetch(
           releaseLocalReader(localBody, Boolean(snap.signal?.aborted));
         }
       }
-      return forwardToRealFetch(realFetch, input, snap);
+      return realFetch(input, init);
     }
-    return forwardToRealFetch(realFetch, input, snap);
+    if (authInfo.hasStandInJwt || authInfo.hasStandInKey) {
+      if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
+      return json({ error: "invalid_token" }, 401);
+    }
+    return realFetch(input, init);
   };
 }

@@ -462,51 +462,155 @@ describe("slice B state-machine guards", () => {
     await expect(passReq.text()).rejects.toThrow();
     expect((await passFromReqPromise).status).toBe(200);
 
-    // A genuinely foreign (non-STAND_IN_KID) bearer forwards to realFetch with snapshotted URL, headers, duplex, URLSearchParams, and FormData.
+    // Ship Connect issues audience "dinkus-ship" with scope "ship:admin", accepted directly on local Ship routes and rejected at Payments.
+    const shipConnect = await issueConnectPass("dinkus-ship-emdash", "ship");
+    const shipConnectClaims = JSON.parse(
+      Buffer.from(shipConnect.access_token.split(".")[1]!.replaceAll("-", "+").replaceAll("_", "/"), "base64").toString("utf8"),
+    ) as { aud?: string; scope?: string };
+    expect(shipConnectClaims.aud).toBe("dinkus-ship");
+    expect(shipConnectClaims.scope).toBe("ship:admin");
+    network.mockClear();
+    // Without a mounted request-context DB, local Ship returns 503 (proving SHIP_GATE accepted the Connect token rather than 401).
+    const shipConnectAtShip = await standIn("https://ship.dinkuskit.com/v1/admin/orders", {
+      headers: { authorization: `Bearer ${shipConnect.access_token}` },
+    });
+    expect(shipConnectAtShip.status).toBe(503);
+    expect((await standIn("https://payments.dinkuskit.com/v1/status", {
+      headers: { authorization: `Bearer ${shipConnect.access_token}` },
+    })).status).toBe(401);
+    expect(network).not.toHaveBeenCalled();
+
+    // Local credentials (JWT or store key) NEVER leak to third-party origins, DoH, or relative URLs, even when quoted or delimiter-wrapped.
+    const localCredentialVariants = [
+      `Bearer ${shipPass.access_token}`,
+      `Bearer "${shipPass.access_token}"`,
+      `Bearer '${shipPass.access_token}'`,
+      `Custom token="${shipPass.access_token}"`,
+      `Bearer ${shipKey}`,
+      `Bearer "${shipKey}"`,
+      `Bearer '${shipKey}'`,
+      `Custom token="${shipKey}"`,
+    ];
+    for (const authHeader of localCredentialVariants) {
+      expect((await standIn("https://evil.example/steal", { headers: { authorization: authHeader } })).status).toBe(401);
+      expect((await standIn("https://cloudflare-dns.com/dns-query?name=example.com&type=A", { headers: { authorization: authHeader } })).status).toBe(401);
+      expect((await standIn("/relative-leak-check", { headers: { authorization: authHeader } })).status).toBe(401);
+      expect((await standIn("https://ship.dinkuskit.com/v1/admin/orders", { headers: { authorization: authHeader } })).status).not.toBe(599);
+      expect((await standIn("https://dinkuskit.com/api/store-passes", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: authHeader },
+        body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "ship:admin", audience: "dinkus-ship" }),
+      })).status).not.toBe(599);
+    }
+    // Quoted local store key must be rejected with 401 at /api/store-passes (never accepted as a valid bearer).
+    expect((await standIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer "${shipKey}"` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "ship:admin", audience: "dinkus-ship" }),
+    })).status).toBe(401);
+    expect(network).not.toHaveBeenCalled();
+
+    // Connect and connectToken reject non-string, array-wrapped, and prototype-property client_id values (400).
+    for (const badClientId of [["dinkus-payments-emdash"], "toString", "constructor", "__proto__"]) {
+      expect((await standIn("https://dinkuskit.com/api/store-connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ protocol_version: 2, client_id: badClientId, service: "payments" }),
+      })).status).toBe(400);
+      expect((await standIn("https://dinkuskit.com/api/store-connections/token", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: badClientId, connection_id: "conn_1", code_verifier: "v" }),
+      })).status).toBe(400);
+    }
+
+    // Aborting during a streamed read or immediately after readJson in connect/connectToken returns 503 (never 400 and never mints credentials).
+    const connectAbort = new AbortController();
+    const connectStream = stalledStream();
+    const connectAbortedPromise = standIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: connectStream.stream,
+      duplex: "half",
+      signal: connectAbort.signal,
+    } as RequestInit);
+    connectAbort.abort();
+    expect((await connectAbortedPromise).status).toBe(503);
+    expect(connectStream.wasCancelled()).toBe(true);
+
+    const tokenStreamAbort = new AbortController();
+    const tokenStream = stalledStream();
+    const tokenStreamResPromise = standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: tokenStream.stream,
+      duplex: "half",
+      signal: tokenStreamAbort.signal,
+    } as RequestInit);
+    tokenStreamAbort.abort();
+    expect((await tokenStreamResPromise).status).toBe(503);
+    expect(tokenStream.wasCancelled()).toBe(true);
+
+    // Aborting right after calling connectToken with a string body cancels before recordConnected/token minting (503, no credentials).
+    const postParseAbort = new AbortController();
+    const postParsePromise = standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: "conn_1", code_verifier: "v" }),
+      signal: postParseAbort.signal,
+    });
+    postParseAbort.abort();
+    const postParseRes = await postParsePromise;
+    expect(postParseRes.status).toBe(503);
+    expect(await postParseRes.json()).toEqual({ error: "temporarily_unavailable" });
+
+    // A genuinely foreign (non-STAND_IN_KID) request forwards synchronously to realFetch(input, init) with zero body copy,
+    // preserving case-sensitive extension methods and inherited Request navigation mode.
+    const syncSnapshots: { href: string; auth: string | null; method: string | undefined; bodyRef: unknown; mode: string | undefined }[] = [];
+    const syncNetwork = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const targetHref = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const hdrs = new Headers(init?.headers !== undefined ? init.headers : input instanceof Request ? input.headers : undefined);
+      syncSnapshots.push({
+        href: targetHref,
+        auth: hdrs.get("authorization"),
+        method: init?.method,
+        bodyRef: init?.body,
+        mode: init?.mode,
+      });
+      return new Response("network", { status: 599 });
+    });
+    const syncStandIn = playgroundDinkusKitFetch(syncNetwork as unknown as typeof fetch, {
+      env: () => ENABLED_CHECKOUT_ENV,
+      origin: () => "https://playground.dinkuskit.com",
+    });
     const sharedUrl = new URL("https://ship.dinkuskit.com/v1/admin/orders");
     const sharedHeaders = new Headers({ authorization: "Bearer foreign.real.token" });
-    const passThroughStream = new ReadableStream<Uint8Array>({ start(controller) { controller.close(); } });
-    const foreignPromise = standIn(sharedUrl, {
-      method: "POST",
+    const rawUpload = new Uint8Array([1, 2, 3, 4]);
+    const foreignPromise = syncStandIn(sharedUrl, {
+      method: "PropFind",
       headers: sharedHeaders,
-      body: passThroughStream,
-      duplex: "half",
-    } as RequestInit);
+      body: rawUpload,
+    });
+    // realFetch was already invoked synchronously before standIn returned, so later caller mutations do not race auth.
+    expect(syncNetwork).toHaveBeenCalledTimes(1);
     sharedUrl.href = "https://evil.example/swapped";
     sharedHeaders.set("authorization", "Bearer mutated.after.call");
-    const foreignShip = await foreignPromise;
-    expect(foreignShip.status).toBe(599);
-    expect(network).toHaveBeenCalledTimes(1);
-    const [forwardedTarget, forwardedInit] = network.mock.calls[0]!;
-    expect(forwardedTarget).toBe("https://ship.dinkuskit.com/v1/admin/orders");
-    expect(new Headers(forwardedInit?.headers).get("authorization")).toBe("Bearer foreign.real.token");
-    expect((forwardedInit as RequestInit & { duplex?: string })?.duplex).toBe("half");
-
-    // Pass-through URLSearchParams stays a cloned URLSearchParams (preserving form content-type), and FormData is cloned before await.
-    const sharedParams = new URLSearchParams({ a: "1" });
-    const paramsPromise = standIn("https://ship.dinkuskit.com/v1/admin/orders", {
-      method: "POST",
-      headers: { authorization: "Bearer foreign.real.token" },
-      body: sharedParams,
+    expect((await foreignPromise).status).toBe(599);
+    expect(syncSnapshots[0]).toEqual({
+      href: "https://ship.dinkuskit.com/v1/admin/orders",
+      auth: "Bearer foreign.real.token",
+      method: "PropFind",
+      bodyRef: rawUpload,
+      mode: undefined,
     });
-    sharedParams.set("a", "mutated");
-    await paramsPromise;
-    const forwardedParams = network.mock.calls[1]![1]?.body;
-    expect(forwardedParams).toBeInstanceOf(URLSearchParams);
-    expect((forwardedParams as URLSearchParams).get("a")).toBe("1");
 
-    const sharedForm = new FormData();
-    sharedForm.set("k", "original");
-    const formPromise = standIn("https://ship.dinkuskit.com/v1/admin/orders", {
-      method: "POST",
-      headers: { authorization: "Bearer foreign.real.token" },
-      body: sharedForm,
-    });
-    sharedForm.set("k", "mutated");
-    await formPromise;
-    const forwardedForm = network.mock.calls[2]![1]?.body;
-    expect(forwardedForm).toBeInstanceOf(FormData);
-    expect((forwardedForm as FormData).get("k")).toBe("original");
+    // Inherited navigation Request passes through without forcing RequestInit.mode = "navigate" or cloning an aborted upload.
+    const navReq = new Request("https://example.com/page");
+    Object.defineProperty(navReq, "mode", { value: "navigate" });
+    const navRes = await syncStandIn(navReq);
+    expect(navRes.status).toBe(599);
+    expect(syncNetwork.mock.calls[1]![0]).toBe(navReq);
+    expect(syncNetwork.mock.calls[1]![1]).toBeUndefined();
 
     // Verifier exception on a recognized STAND_IN_KID must fail closed locally (401) and never leak to realFetch.
     network.mockClear();
@@ -898,6 +1002,43 @@ describe("slice B state-machine guards", () => {
     expect(abortedRes.status).toBe(503);
     expect(abortedBody.wasPulled()).toBe(false);
     expect(abortedBody.wasCancelled()).toBe(true);
+
+    // 5) DNS-equivalent trailing-dot Payments hostnames never bypass checkout/visitor guards or pull bodies.
+    const callsBeforeDot = enabledNetwork.mock.calls.length;
+    const dotDisabledBody = stalledStream();
+    const dotDisabledRes = await disabled.standIn("https://payments.dinkuskit.com./v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass.token" },
+      body: dotDisabledBody.stream,
+      duplex: "half",
+    } as RequestInit);
+    expect(dotDisabledRes.status).toBe(503);
+    expect(dotDisabledBody.wasPulled()).toBe(false);
+    expect(disabled.network).not.toHaveBeenCalled();
+
+    const dotEnabledBody = stalledStream();
+    const dotEnabledRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com./v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass.token" },
+        body: dotEnabledBody.stream,
+        duplex: "half",
+      } as RequestInit), bindings);
+    expect(dotEnabledRes.status).toBe(503);
+    expect(dotEnabledBody.wasPulled()).toBe(false);
+    expect(enabledNetwork.mock.calls.length).toBe(callsBeforeDot);
+
+    // 6) Guarded Payments checkout omits inherited Request.mode = "navigate" when reconstructing RequestInit.
+    const navCheckoutReq = new Request("https://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass" },
+      body: JSON.stringify({ attemptId: "att_nav_mode" }),
+    });
+    Object.defineProperty(navCheckoutReq, "mode", { value: "navigate" });
+    const navCheckoutRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn(navCheckoutReq), bindings);
+    expect(navCheckoutRes.status).toBe(200);
+    expect(capturedInits.at(-1)?.mode).toBeUndefined();
   });
 
   it("drops media keys and absolute or relative URLs that traverse out of the public directory", async () => {
