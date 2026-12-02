@@ -312,6 +312,13 @@ describe("slice B state-machine guards", () => {
     expect(externalLikeKeyPass.status).toBe(599);
     expect(network).toHaveBeenCalledTimes(1);
     network.mockClear();
+    // An opaque store key containing literal `STAND_IN_KID` is NOT misclassified as a JWT and forwards cleanly.
+    const opaqueWithKidSubstr = `opaque_${STAND_IN_KID}_secret`;
+    expect((await standIn("https://external.example/opaque-kid", {
+      headers: { authorization: `Bearer ${opaqueWithKidSubstr}` },
+    })).status).toBe(599);
+    expect(network).toHaveBeenCalledTimes(1);
+    network.mockClear();
 
     // Cross-audience rejection: a genuine Ship pass must be rejected by Payments.
     let { store_key: shipKey } = await issueConnectPass("dinkus-ship-emdash", "ship");
@@ -1861,6 +1868,104 @@ describe("slice B state-machine guards", () => {
     nowSpyForGet.mockRestore();
     expect(expiredDuringGetRes.status).toBe(503);
     expect(noReserveBroker).not.toHaveBeenCalled();
+
+    // 3q) Real-bearer /v1/checkout/session ALSO enforces attempt reservation (blocked while another visitor
+    // holds the reservation), and stand-in JWT expiring DURING attemptLease.verify() returns 401 with 0 Payments calls.
+    let releaseSwapHold!: () => void;
+    const swapHoldBroker = vi.fn(() => new Promise<string>((resolve) => {
+      releaseSwapHold = () => resolve("real-pass-held");
+    }));
+    const swapHoldNet = vi.fn(async () => Response.json({
+      attemptId: "att_real_bearer_race",
+      session: { expiresAt: Math.floor(Date.now() / 1000) + 1800 },
+    }));
+    const swapHoldStandIn = playgroundDinkusKitFetch(swapHoldNet as unknown as typeof fetch, {
+      env: () => slowPassEnv,
+      origin: () => "https://playground.dinkuskit.com",
+      resolveRealPass: swapHoldBroker,
+    });
+    const shPkce = pkcePair("swap_hold_commerce");
+    const shConn = await (await swapHoldStandIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-commerce-emdash", service: "commerce", code_challenge: shPkce.challenge }),
+    })).json() as { connection_id: string };
+    const shTok = await (await swapHoldStandIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-commerce-emdash", connection_id: shConn.connection_id, code_verifier: shPkce.verifier }),
+    })).json() as { store_key: string };
+    const shPass = await (await swapHoldStandIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${shTok.store_key}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "payments:checkout", audience: "dinkus-payments" }),
+    })).json() as { access_token: string };
+    const swapInFlight = withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      swapHoldStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${shPass.access_token}` },
+        body: JSON.stringify({ attemptId: "att_real_bearer_race" }),
+      }), bindings);
+    await new Promise<void>((resolve) => setTimeout(resolve, 15));
+    const competingRealBearer = await withCheckoutVisitor("203.0.113.8", "visitor-b", () =>
+      swapHoldStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.external.bearer" },
+        body: JSON.stringify({ attemptId: "att_real_bearer_race" }),
+      }), memoryBindings());
+    expect(competingRealBearer.status).toBe(503);
+    expect(swapHoldNet).not.toHaveBeenCalled();
+    releaseSwapHold();
+    expect((await swapInFlight).status).toBe(200);
+
+    let verifyNowMs = Date.now();
+    const verifyNowSpy = vi.spyOn(Date, "now").mockImplementation(() => verifyNowMs);
+    const expireDuringVerifyNet = vi.fn(async () => Response.json({
+      attemptId: "att_exp_during_verify",
+      session: { expiresAt: Math.floor(verifyNowMs / 1000) + 1800 },
+    }));
+    const expireDuringVerifyStandIn = playgroundDinkusKitFetch(expireDuringVerifyNet as unknown as typeof fetch, {
+      env: () => slowPassEnv,
+      origin: () => "https://playground.dinkuskit.com",
+      resolveRealPass: vi.fn(async () => "real-pass-verify"),
+    });
+    const evPkce = pkcePair("exp_verify_commerce");
+    const evConn = await (await expireDuringVerifyStandIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-commerce-emdash", service: "commerce", code_challenge: evPkce.challenge }),
+    })).json() as { connection_id: string };
+    const evTok = await (await expireDuringVerifyStandIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-commerce-emdash", connection_id: evConn.connection_id, code_verifier: evPkce.verifier }),
+    })).json() as { store_key: string };
+    const evPass = await (await expireDuringVerifyStandIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${evTok.store_key}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "payments:checkout", audience: "dinkus-payments" }),
+    })).json() as { access_token: string };
+    const expireInVerifyStore: PlaygroundCheckoutBindingStore = {
+      get: async () => null,
+      put: async () => {},
+      reserve: async () => ({
+        release: async () => {},
+        verify: async () => {
+          // Advance wall clock past the stand-in JWT's 300s expiry DURING attemptLease.verify().
+          verifyNowMs += 305_000;
+          return true;
+        },
+      }),
+    };
+    const expiredDuringVerifyRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      expireDuringVerifyStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${evPass.access_token}` },
+        body: JSON.stringify({ attemptId: "att_exp_during_verify" }),
+      }), expireInVerifyStore);
+    verifyNowSpy.mockRestore();
+    expect(expiredDuringVerifyRes.status).toBe(401);
+    expect(expireDuringVerifyNet).not.toHaveBeenCalled();
 
     const lostLeaseStore: PlaygroundCheckoutBindingStore = {
       get: async () => null,

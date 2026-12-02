@@ -17,10 +17,12 @@ export type {
 /** The playground keeps its own checkout bindings under Commerce's package id; store-generation.ts skips them. */
 export const PLAYGROUND_BINDINGS_COLLECTION = "playground_checkout_bindings";
 const PLAYGROUND_RESERVATIONS_COLLECTION = "playground_checkout_reservations";
+const RESERVATION_TTL_MS = 60_000;
 
 type AttemptReservationRecord = {
   sessionId: string;
   leaseId: string;
+  expiresAt: number;
 };
 
 export function playgroundCheckoutBindingStore(
@@ -38,6 +40,26 @@ export function playgroundCheckoutBindingStore(
     PLAYGROUND_RESERVATIONS_COLLECTION,
     [],
   );
+  const makeLease = (attemptId: string, sessionId: string, leaseId: string, revision: string): PlaygroundCheckoutAttemptLease => ({
+    async release() {
+      // Retry once on transient storage error so a single delete hiccup does not strand the reservation.
+      try {
+        await reservations.compareAndDelete(attemptId, revision);
+      } catch {
+        await reservations.compareAndDelete(attemptId, revision).catch(() => {});
+      }
+    },
+    async verify(nowMs: number) {
+      const current = await reservations.getVersioned(attemptId);
+      return Boolean(
+        current &&
+        current.revision === revision &&
+        current.value.sessionId === sessionId &&
+        current.value.leaseId === leaseId &&
+        current.value.expiresAt > nowMs,
+      );
+    },
+  });
   return {
     async get(attemptId) {
       const value = await repository.get(attemptId);
@@ -46,27 +68,23 @@ export function playgroundCheckoutBindingStore(
     async put(attemptId, value) {
       await repository.put(attemptId, value);
     },
-    async reserve(attemptId, sessionId): Promise<PlaygroundCheckoutAttemptLease | null> {
+    async reserve(attemptId, sessionId, nowMs): Promise<PlaygroundCheckoutAttemptLease | null> {
       const leaseId = crypto.randomUUID();
-      const next: AttemptReservationRecord = { sessionId, leaseId };
-      // Exclusive unreleased reservation: never reclaimed by a competing handle while this
-      // attempt is in flight (released strictly by the owning caller in finally).
+      const next: AttemptReservationRecord = { sessionId, leaseId, expiresAt: nowMs + RESERVATION_TTL_MS };
       const inserted = await reservations.compareAndSet(attemptId, null, next);
-      if (!inserted.applied) return null;
-      return {
-        async release() {
-          await reservations.compareAndDelete(attemptId, inserted.revision).catch(() => {});
-        },
-        async verify() {
-          const current = await reservations.getVersioned(attemptId);
-          return Boolean(
-            current &&
-            current.revision === inserted.revision &&
-            current.value.sessionId === sessionId &&
-            current.value.leaseId === leaseId,
-          );
-        },
-      };
+      if (inserted.applied) {
+        return makeLease(attemptId, sessionId, leaseId, inserted.revision);
+      }
+      const existing = await reservations.getVersioned(attemptId);
+      // Never allow a competing visitor to reclaim another visitor's attempt reservation.
+      // Allow ONLY the same visitor to reclaim a stale reservation past RESERVATION_TTL_MS
+      // so a dead worker or failed delete cannot permanently deadlock retries.
+      if (!existing || existing.value.sessionId !== sessionId || existing.value.expiresAt > nowMs) {
+        return null;
+      }
+      const reclaimed = await reservations.compareAndSet(attemptId, existing.revision, next);
+      if (!reclaimed.applied) return null;
+      return makeLease(attemptId, sessionId, leaseId, reclaimed.revision);
     },
   };
 }

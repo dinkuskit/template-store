@@ -7,7 +7,7 @@ export type PlaygroundCheckoutBindingRecord = {
 
 export type PlaygroundCheckoutAttemptLease = {
   release(): Promise<void>;
-  verify(): Promise<boolean>;
+  verify(nowMs: number): Promise<boolean>;
 };
 
 export type PlaygroundCheckoutBindingStore = {

@@ -51,21 +51,53 @@ export function checkoutVisitorReady(pathname: string): boolean {
   return true;
 }
 
-const inFlightAttemptReservations = new WeakMap<PlaygroundCheckoutBindingStore, Set<string>>();
+const MAX_TENANT_BOUND_ATTEMPTS = 4096;
+const tenantInFlightAttempts = new Map<string, Map<string, { sessionId: string; leaseId: string }>>();
+const tenantBoundAttempts = new Map<string, Map<string, { sessionId: string; expiresAt: number }>>();
 
-function inFlightSetFor(store: PlaygroundCheckoutBindingStore): Set<string> {
-  let active = inFlightAttemptReservations.get(store);
+function checkoutTenantKey(env: EnvLike): string {
+  const config = readPaymentsConfig(env);
+  return config ? `${config.baseUrl}::${config.storeKey}` : "default";
+}
+
+function inFlightMapForTenant(tenantKey: string): Map<string, { sessionId: string; leaseId: string }> {
+  let active = tenantInFlightAttempts.get(tenantKey);
   if (!active) {
-    active = new Set<string>();
-    inFlightAttemptReservations.set(store, active);
+    active = new Map<string, { sessionId: string; leaseId: string }>();
+    tenantInFlightAttempts.set(tenantKey, active);
   }
   return active;
 }
 
+function boundMapForTenant(tenantKey: string): Map<string, { sessionId: string; expiresAt: number }> {
+  let bound = tenantBoundAttempts.get(tenantKey);
+  if (!bound) {
+    bound = new Map<string, { sessionId: string; expiresAt: number }>();
+    tenantBoundAttempts.set(tenantKey, bound);
+  }
+  return bound;
+}
+
+function recordTenantBoundAttempt(tenantKey: string, attemptId: string, sessionId: string, expiresAt: number, nowMs: number): void {
+  const bound = boundMapForTenant(tenantKey);
+  if (bound.size >= MAX_TENANT_BOUND_ATTEMPTS) {
+    for (const [id, entry] of bound) {
+      if (entry.expiresAt <= nowMs) bound.delete(id);
+    }
+    while (bound.size >= MAX_TENANT_BOUND_ATTEMPTS) {
+      const oldest = bound.keys().next().value;
+      if (oldest === undefined) break;
+      bound.delete(oldest);
+    }
+  }
+  bound.set(attemptId, { sessionId, expiresAt });
+}
+
 /**
  * Validates checkout body `attemptId`, visitor attempt binding, and atomically reserves new session
- * creation attempts BEFORE exchanging a real Payments pass — so malformed, expired, unbound, cross-visitor,
- * or concurrently racing session creation calls never trigger `getStorePass`.
+ * creation attempts across BOTH the shared Payments tenant (blocking independent visitor DBs from
+ * concurrently racing on the same `attemptId`) and the visitor's durable binding store BEFORE
+ * exchanging a real Payments pass or dispatching to Payments.
  * Returns an attempt lease when admitted, or `null` when refused.
  */
 export async function reserveCheckoutAttempt(
@@ -82,14 +114,23 @@ export async function reserveCheckoutAttempt(
   const bindingStore = currentVisitor.bindings;
   const isSessionCreate = pathname === "/v1/checkout/session";
   if (isSessionCreate && typeof bindingStore.reserve !== "function") return null;
-  const active = isSessionCreate ? inFlightSetFor(bindingStore) : null;
-  if (active) {
-    if (active.has(attemptId)) return null;
-    active.add(attemptId);
+  const tenantKey = checkoutTenantKey(env);
+  const tenantBound = boundMapForTenant(tenantKey).get(attemptId);
+  const initialNow = playgroundNow(env);
+  if (tenantBound && tenantBound.expiresAt > initialNow && tenantBound.sessionId !== currentVisitor.sessionId) {
+    return null;
+  }
+  const tenantInFlight = isSessionCreate ? inFlightMapForTenant(tenantKey) : null;
+  const tenantLeaseId = isSessionCreate ? crypto.randomUUID() : "";
+  if (tenantInFlight) {
+    if (tenantInFlight.has(attemptId)) return null;
+    tenantInFlight.set(attemptId, { sessionId: currentVisitor.sessionId, leaseId: tenantLeaseId });
   }
   let durableLease: PlaygroundCheckoutAttemptLease | null = null;
   const releaseAll = async (): Promise<void> => {
-    if (active) active.delete(attemptId);
+    if (tenantInFlight && tenantInFlight.get(attemptId)?.leaseId === tenantLeaseId) {
+      tenantInFlight.delete(attemptId);
+    }
     if (durableLease) {
       const lease = durableLease;
       durableLease = null;
@@ -107,6 +148,11 @@ export async function reserveCheckoutAttempt(
     const binding = await bindingStore.get(attemptId);
     // Sample clock AFTER storage I/O so a binding that expires during `get` never invokes the broker.
     const nowAfterGet = playgroundNow(env);
+    const tenantBoundAfterGet = boundMapForTenant(tenantKey).get(attemptId);
+    if (tenantBoundAfterGet && tenantBoundAfterGet.expiresAt > nowAfterGet && tenantBoundAfterGet.sessionId !== currentVisitor.sessionId) {
+      await releaseAll();
+      return null;
+    }
     if (binding && binding.expiresAt <= nowAfterGet) {
       await releaseAll();
       return null;
@@ -121,9 +167,16 @@ export async function reserveCheckoutAttempt(
     }
     return {
       release: releaseAll,
-      async verify() {
+      async verify(nowMs: number) {
+        if (tenantInFlight && tenantInFlight.get(attemptId)?.leaseId !== tenantLeaseId) {
+          return false;
+        }
+        const boundNow = boundMapForTenant(tenantKey).get(attemptId);
+        if (boundNow && boundNow.expiresAt > nowMs && boundNow.sessionId !== currentVisitor.sessionId) {
+          return false;
+        }
         if (!durableLease) return true;
-        return await durableLease.verify();
+        return await durableLease.verify(nowMs);
       },
     };
   } catch (error) {
@@ -164,8 +217,14 @@ export function playgroundPaymentsFetch(
     if (!attemptId) throw new Error("Checkout attempt unavailable");
     const bindingStore = currentVisitor.bindings;
     if (!bindingStore) throw new Error("Visitor binding store unavailable");
+    const tenantKey = checkoutTenantKey(env);
     const binding = await bindingStore.get(attemptId);
-    if (binding && binding.expiresAt <= playgroundNow(env)) {
+    const nowAfterGet = playgroundNow(env);
+    const tenantOwner = boundMapForTenant(tenantKey).get(attemptId);
+    if (tenantOwner && tenantOwner.expiresAt > nowAfterGet && tenantOwner.sessionId !== currentVisitor.sessionId) {
+      throw new Error("Checkout visitor mismatch");
+    }
+    if (binding && binding.expiresAt <= nowAfterGet) {
       throw new Error("Checkout attempt expired");
     } else if (binding && binding.sessionId !== currentVisitor.sessionId) {
       throw new Error("Checkout visitor mismatch");
@@ -208,6 +267,7 @@ export function playgroundPaymentsFetch(
         sessionId: currentVisitor.sessionId,
         expiresAt,
       });
+      recordTenantBoundAttempt(tenantKey, attemptId, currentVisitor.sessionId, expiresAt, playgroundNow(env));
       const rebuiltHeaders = new Headers(response.headers);
       rebuiltHeaders.delete("content-length");
       rebuiltHeaders.delete("content-encoding");

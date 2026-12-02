@@ -158,7 +158,7 @@ describe("playground visitor database state", () => {
     await items.put(item!.id, { ...item!.data, title: "Renamed by the visitor" });
 
     // Finish Payments' pretend Connect through the stand-in, inside the visitor's request.
-    const network = vi.fn(async () => new Response("network", { status: 599 }));
+    const network = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response("network", { status: 599 }));
     const sharedEnv = { PAYMENTS_STORE_KEY: "shared-payments-store-key-across-visitors" };
     const standIn = playgroundDinkusKitFetch(network as unknown as typeof fetch, { env: () => sharedEnv, origin: () => "https://playground.dinkuskit.com" });
     // Concurrent Connects on a DB store distinct pending records (neither invalidates the other).
@@ -352,15 +352,41 @@ describe("playground visitor database state", () => {
       expect((await runWithContext({ editMode: false, db: isolatedVisitorDb } as never, () => thirdWrapper("https://payments.dinkuskit.com/v1/status", {
         headers: { authorization: `Bearer ${exchangedBody.access_token}` },
       }))).status).toBe(401);
-      // Visitor 1's pure-CSPRNG MAC-tagged store key never mints a local pass on an unrelated visitor DB.
+      // Visitor 1's stand-in key is fenced locally (401, never forwarded upstream) even on visitor 2's DB.
       expect((await runWithContext({ editMode: false, db: isolatedVisitorDb } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${exchangedBody.store_key}` },
         body: JSON.stringify({ site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" }),
-      }))).status).toBe(599);
-      network.mockClear();
+      }))).status).toBe(401);
+      expect((await runWithContext({ editMode: false, db: isolatedVisitorDb } as never, () => thirdWrapper("https://evil.example/leak", {
+        headers: { authorization: `Bearer ${exchangedBody.store_key}` },
+      }))).status).toBe(401);
+      expect(network).not.toHaveBeenCalled();
     } finally {
       await isolatedVisitorDb.destroy();
     }
+
+    // Header mutation during cold-DB key classification await NEVER leaks into forwarded Request.
+    const externalKeyForMut = `dk_store_${"x".repeat(43)}`;
+    const mutHeaderReq = new Request("https://external.example/cold-db-mut", {
+      headers: { authorization: `Bearer ${externalKeyForMut}` },
+    });
+    const mutHeaderPromise = runWithContext({ editMode: false, db: coldDbHandle } as never, () => thirdWrapper(mutHeaderReq));
+    mutHeaderReq.headers.set("authorization", `Bearer ${exchangedBody.store_key}`);
+    expect((await mutHeaderPromise).status).toBe(599);
+    const forwardedMutReq = network.mock.calls.at(-1)![0] as Request;
+    expect(forwardedMutReq.headers.get("authorization")).toBe(`Bearer ${externalKeyForMut}`);
+    network.mockClear();
+
+    // Cold-DB POST /api/store-passes locks the request stream BEFORE awaiting cold-DB key lookup.
+    const coldPassReq = new Request("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${externalKeyForMut}` },
+      body: JSON.stringify({ site_id: "s", scope: "payments:checkout", audience: "dinkus-payments" }),
+    });
+    const coldPassPromise = runWithContext({ editMode: false, db: coldDbHandle } as never, () => thirdWrapper(coldPassReq));
+    await expect(coldPassReq.text()).rejects.toThrow();
+    expect((await coldPassPromise).status).toBe(599);
+    network.mockClear();
 
     // Retained pre-R18 single-key DB row (`dk_store_pg_...`) is fenced locally (401, never leaks to network).
     const retainedPgKey = `dk_store_pg_${"r".repeat(40)}`;
@@ -405,6 +431,93 @@ describe("playground visitor database state", () => {
       body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: d1FailKeyStart.connection_id, code_verifier: d1FailKeyVerifier }),
     }));
     expect(d1KeyRetryRes.status).toBe(200);
+
+    // D1 ambiguous delete ack (delete committed on D1 before throwing): returns 200 and preserves committed store_key!
+    const d1AmbigVerifier = "d1-ambiguous-delete-ack-verifier-0123456789ab";
+    const d1AmbigChallenge = createHash("sha256").update(d1AmbigVerifier).digest("base64url");
+    const d1AmbigStart = await runWithContext({ editMode: false, db } as never, async () =>
+      (await standIn("https://dinkuskit.com/api/store-connections", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship", code_challenge: d1AmbigChallenge }),
+      })).json() as Promise<{ connection_id: string }>);
+    let ambigDeleteOnce = false;
+    const nonTxAmbigDeleteDb: object = new Proxy(db as object, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return () => ({ execute: async () => { throw new Error("transactions are not supported"); } });
+        }
+        if (prop === "deleteFrom" && !ambigDeleteOnce) {
+          ambigDeleteOnce = true;
+          return (table: string) => {
+            const origDel = (target as { deleteFrom: (t: string) => Record<string, unknown> }).deleteFrom;
+            const builder = origDel.call(target, table);
+            return new Proxy(builder, {
+              get(bTarget, bProp, bRecv) {
+                if (bProp === "executeTakeFirst") {
+                  return async () => {
+                    await (bTarget as { executeTakeFirst: () => Promise<unknown> }).executeTakeFirst();
+                    throw new Error("ambiguous D1 delete ack lost");
+                  };
+                }
+                const bv: unknown = Reflect.get(bTarget, bProp, bRecv);
+                return typeof bv === "function" ? (...args: unknown[]) => {
+                  const res = (bv as (...a: unknown[]) => unknown).apply(bTarget, args);
+                  return res === bTarget ? bRecv : res;
+                } : bv;
+              },
+            });
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const d1AmbigRes = await runWithContext({ editMode: false, db: nonTxAmbigDeleteDb } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: d1AmbigStart.connection_id, code_verifier: d1AmbigVerifier }),
+    }));
+    expect(d1AmbigRes.status).toBe(200);
+    const d1AmbigKey = (await d1AmbigRes.json() as { store_key: string }).store_key;
+    expect((await runWithContext({ editMode: false, db } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${d1AmbigKey}` },
+      body: JSON.stringify({ site_id: "playground", scope: "ship:admin", audience: "dinkus-ship" }),
+    }))).status).toBe(200);
+
+    // Pre-commit abort inside commitConnectRedemption returns structured 503 (never rejects fetch).
+    const preAbortVerifier = "pre-commit-abort-structured-503-0123456789abc";
+    const preAbortChallenge = createHash("sha256").update(preAbortVerifier).digest("base64url");
+    const preAbortStart = await runWithContext({ editMode: false, db } as never, async () =>
+      (await standIn("https://dinkuskit.com/api/store-connections", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship", code_challenge: preAbortChallenge }),
+      })).json() as Promise<{ connection_id: string }>);
+    const preAbortCtrl = new AbortController();
+    const preAbortDb: object = new Proxy(db as object, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return () => ({
+            execute: async (fn: (trx: unknown) => Promise<unknown>) => {
+              preAbortCtrl.abort();
+              return await (target as { transaction: () => { execute: (cb: (trx: unknown) => Promise<unknown>) => Promise<unknown> } }).transaction().execute(fn);
+            },
+          });
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const preAbortRes = await runWithContext({ editMode: false, db: preAbortDb } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      signal: preAbortCtrl.signal,
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: preAbortStart.connection_id, code_verifier: preAbortVerifier }),
+    }));
+    expect(preAbortRes.status).toBe(503);
+    // Retrying the pre-commit aborted connection succeeds cleanly (proving rollback kept it intact).
+    const preAbortRetryRes = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: preAbortStart.connection_id, code_verifier: preAbortVerifier }),
+    }));
+    expect(preAbortRetryRes.status).toBe(200);
 
     // Late abort AFTER commit succeeds still returns 200 carrying the committed store_key (never discarded).
     const lateAbortVerifier = "late-abort-after-commit-verifier-0123456789ab";
@@ -506,6 +619,44 @@ describe("playground visitor database state", () => {
         body: JSON.stringify({ site_id: "playground", scope: "ship:admin", audience: "dinkus-ship" }),
       }))).status).toBe(200);
     }
+    // D1 non-transactional 3-phase CAS: with 4 active keys and 2 concurrent retries for one connection_id,
+    // strictly [200, 400] occur and all 4 newest valid keys remain active (loser never triggers over-pruning to 3).
+    const d1RaceV = "d1-concurrent-retry-no-overprune-0123456789ab";
+    const d1RaceC = createHash("sha256").update(d1RaceV).digest("base64url");
+    const d1RaceStart = await runWithContext({ editMode: false, db } as never, async () =>
+      (await standIn("https://dinkuskit.com/api/store-connections", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship", code_challenge: d1RaceC }),
+      })).json() as Promise<{ connection_id: string }>);
+    const nonTxDb: object = new Proxy(db as object, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return () => ({ execute: async () => { throw new Error("transactions are not supported"); } });
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const [d1RaceRes1, d1RaceRes2] = await Promise.all([
+      runWithContext({ editMode: false, db: nonTxDb } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: d1RaceStart.connection_id, code_verifier: d1RaceV }),
+      })),
+      runWithContext({ editMode: false, db: nonTxDb } as never, () => secondWrapper("https://dinkuskit.com/api/store-connections/token", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: d1RaceStart.connection_id, code_verifier: d1RaceV }),
+      })),
+    ]);
+    expect([d1RaceRes1.status, d1RaceRes2.status].sort()).toEqual([200, 400]);
+    const winnerRes = d1RaceRes1.status === 200 ? d1RaceRes1 : d1RaceRes2;
+    const d1RaceWinnerKey = (await winnerRes.json() as { store_key: string }).store_key;
+    for (const activeKey of [fiveKeys[2]!, fiveKeys[3]!, fiveKeys[4]!, d1RaceWinnerKey]) {
+      expect((await runWithContext({ editMode: false, db } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
+        method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${activeKey}` },
+        body: JSON.stringify({ site_id: "playground", scope: "ship:admin", audience: "dinkus-ship" }),
+      }))).status).toBe(200);
+    }
+
     // Seed 65 older unpruned rows directly (simulating 65 D1 redemptions where best-effort prune failed)
     // and verify ORDER BY name DESC LIMIT 4 still serves the newest 4 keys immediately with 200.
     for (let i = 0; i < 65; i += 1) {
@@ -584,8 +735,57 @@ describe("playground visitor database state", () => {
         }), handleB));
     expect(reqB.status).toBe(503);
     expect(dbBrokerSpy).toHaveBeenCalledTimes(1);
+
+    // Independent visitor B DB (with its OWN valid Commerce pass) sharing the same Payments tenant
+    // is ALSO blocked while visitor A holds the attempt reservation (503, 0 broker calls).
+    const independentVisitorBDb = await visitorDb();
+    try {
+      const cmVB = "db-checkout-commerce-verifier-b-0123456789abc";
+      const cmCB = createHash("sha256").update(cmVB).digest("base64url");
+      const cmStartB = await runWithContext({ editMode: false, db: independentVisitorBDb } as never, async () =>
+        (await dbCheckoutStandInB("https://dinkuskit.com/api/store-connections", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-commerce-emdash", service: "commerce", code_challenge: cmCB }),
+        })).json() as Promise<{ connection_id: string }>);
+      const cmTokB = await runWithContext({ editMode: false, db: independentVisitorBDb } as never, async () =>
+        (await dbCheckoutStandInB("https://dinkuskit.com/api/store-connections/token", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ client_id: "dinkus-commerce-emdash", connection_id: cmStartB.connection_id, code_verifier: cmVB }),
+        })).json() as Promise<{ store_key: string }>);
+      const cmPassB = await runWithContext({ editMode: false, db: independentVisitorBDb } as never, async () =>
+        (await dbCheckoutStandInB("https://dinkuskit.com/api/store-passes", {
+          method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${cmTokB.store_key}` },
+          body: JSON.stringify({ site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" }),
+        })).json() as Promise<{ access_token: string }>);
+      const independentStoreB = playgroundCheckoutBindingStore(independentVisitorBDb as never);
+      const reqIndependentB = await runWithContext({ editMode: false, db: independentVisitorBDb } as never, () =>
+        withCheckoutVisitor("203.0.113.9", "visitor-c", () =>
+          dbCheckoutStandInB("https://payments.dinkuskit.com/v1/checkout/session", {
+            method: "POST",
+            headers: { authorization: `Bearer ${cmPassB.access_token}` },
+            body: JSON.stringify({ attemptId: "att_db_cross_handle" }),
+          }), independentStoreB));
+      expect(reqIndependentB.status).toBe(503);
+      expect(dbBrokerSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await independentVisitorBDb.destroy();
+    }
+
     releaseDbBroker();
     expect((await reqA).status).toBe(200);
+
+    // Same visitor can reclaim a stale reservation (>60s) if a prior worker died without releasing it,
+    // while a competing visitor still cannot reclaim it.
+    const staleStore = playgroundCheckoutBindingStore(db as never);
+    const staleNow = Date.now();
+    const strandedLease = await staleStore.reserve("att_stranded_worker", "visitor-a", staleNow);
+    expect(strandedLease).not.toBeNull();
+    expect(await staleStore.reserve("att_stranded_worker", "visitor-b", staleNow + 120_000)).toBeNull();
+    const reclaimedLease = await staleStore.reserve("att_stranded_worker", "visitor-a", staleNow + 120_000);
+    expect(reclaimedLease).not.toBeNull();
+    expect(await strandedLease!.verify(staleNow + 120_000)).toBe(false);
+    expect(await reclaimedLease!.verify(staleNow + 120_001)).toBe(true);
+    await reclaimedLease!.release();
     // Replay on the first wrapper fails with 400 because compareAndDelete removed the pending record.
     const crossReplay = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST", headers: { "content-type": "application/json" },
