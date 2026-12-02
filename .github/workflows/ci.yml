@@ -162,7 +162,7 @@ jobs:
         env:
           VERIFY_E2E_SHARD: ${{ matrix.shard }}
       - name: Verify full checkout in an isolated paired store
-        if: needs.plan.outputs.browser == 'true' && matrix.shard == '4'
+        if: needs.plan.outputs.browser == 'true' && matrix.shard == '3'
         run: node scripts/verify-large-checkout-response.mjs
       - name: Capture browser failure context
         if: failure()
