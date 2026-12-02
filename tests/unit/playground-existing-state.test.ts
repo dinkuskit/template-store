@@ -243,7 +243,7 @@ describe("playground visitor database state", () => {
     signFailSpy.mockRestore();
     expect(signFailedToken.status).toBe(503);
 
-    // Retry on healthy DB succeeds across the second wrapper, sweeps all 68 expired rows, and advertises floored remaining expires_in.
+    // Retry on healthy DB succeeds across the second wrapper and advertises floored remaining expires_in.
     const beforeExchangeMs = Date.now();
     const secondExchanged = await runWithContext({ editMode: false, db } as never, () => secondWrapper("https://dinkuskit.com/api/store-connections/token", {
       method: "POST", headers: { "content-type": "application/json" },
@@ -260,10 +260,9 @@ describe("playground visitor database state", () => {
       body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started2.connection_id, code_verifier: verifier2 }),
     }));
     expect(crossReplay.status).toBe(400);
-    const remainingPending = await optionsRepo.getByPrefix("plugin:dinkuskit-playground:connect-pending:");
-    expect([...remainingPending.keys()].sort()).toEqual([liveKey1, liveKey2].sort());
 
-    // If Connect resumes past expiresAt after D1 setIfAbsent, it cleans up the expired pending row and returns 503.
+    // Connect prunes all 68 expired pending rows across two 64-row pages (keeping live rows intact),
+    // and if Connect resumes past expiresAt after D1 setIfAbsent, it cleans up the expired pending row and returns 503.
     const realDateNow = Date.now.bind(Date);
     let nowCalls = 0;
     const baseMs = realDateNow();
@@ -280,6 +279,20 @@ describe("playground visitor database state", () => {
     expect(staleAfterInsert.status).toBe(503);
     const afterStaleCleanup = await optionsRepo.getByPrefix("plugin:dinkuskit-playground:connect-pending:");
     expect([...afterStaleCleanup.keys()].sort()).toEqual([liveKey1, liveKey2].sort());
+
+    // Live DB pending-row cap (128): once 128 unexpired pending rows exist, new Connect calls return 503.
+    const capExtraKeys: string[] = [];
+    for (let i = 0; i < 126; i += 1) {
+      const capKey = `plugin:dinkuskit-playground:connect-pending:${String(futureAt + 10 + i).padStart(16, "0")}:cap_${String(i).padStart(3, "0")}`;
+      capExtraKeys.push(capKey);
+      await optionsRepo.set(capKey, { clientId: "dinkus-payments-emdash", challenge, expiresAt: futureAt + 10 + i });
+    }
+    const cappedConnect = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: challenge }),
+    }));
+    expect(cappedConnect.status).toBe(503);
+    await optionsRepo.deleteMany(capExtraKeys);
 
     // A DB outage during Connect or token read returns retryable 503 instead of rejecting fetch.
     const brokenDb = {

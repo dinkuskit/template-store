@@ -869,8 +869,9 @@ describe("slice B state-machine guards", () => {
     expect(syncSnapshots[2]?.custom).toBe("preserved");
 
     // Untouched Request (init === undefined OR empty {}) forwards a clean isolated plain Request with NO second argument,
-    // preserving inherited referrerPolicy and isolating Headers from post-call caller mutation; Worker `cf` passes through unchanged.
+    // preserving explicit referrer: "", inherited referrerPolicy, and isolating Headers from post-call caller mutation.
     const navReq = new Request("https://example.com/page", {
+      referrer: "",
       referrerPolicy: "strict-origin",
       headers: { authorization: "Bearer foreign.before.mut" },
     });
@@ -883,6 +884,7 @@ describe("slice B state-machine guards", () => {
     const forwardedNavReq = syncNetwork.mock.calls[3]![0] as Request;
     expect(Object.getPrototypeOf(forwardedNavReq)).toBe(Request.prototype);
     expect(forwardedNavReq.url).toBe("https://example.com/page");
+    expect(forwardedNavReq.referrer).toBe("");
     expect(forwardedNavReq.referrerPolicy).toBe("strict-origin");
     expect(forwardedNavReq.headers.get("authorization")).toBe("Bearer foreign.before.mut");
 
@@ -894,6 +896,37 @@ describe("slice B state-machine guards", () => {
     expect(forwardedEmptyInitReq.url).toBe("https://example.com/page-empty-init");
     expect(forwardedEmptyInitReq.referrerPolicy).toBe("strict-origin");
 
+    // Replacement init.headers strips discarded local Authorization from the forwarded Request itself.
+    const replacedAuthReq = new Request("https://example.com/replaced-auth", {
+      headers: { authorization: `Bearer ${shipKey}`, "x-drop": "old" },
+    });
+    expect((await syncStandIn(replacedAuthReq, { headers: { "x-keep": "new" } })).status).toBe(599);
+    const forwardedReplacedAuth = syncNetwork.mock.calls.at(-1)![0] as Request;
+    expect(forwardedReplacedAuth).not.toBe(replacedAuthReq);
+    expect(forwardedReplacedAuth.headers.get("authorization")).toBeNull();
+    expect(forwardedReplacedAuth.headers.get("x-drop")).toBeNull();
+    expect(forwardedReplacedAuth.headers.get("x-keep")).toBe("new");
+
+    // Fetch body semantics on passthrough: consumed POST + { body: null } rejects (never resurrects empty POST),
+    // while locked unread POST + replacement body succeeds cleanly.
+    const consumedPost = new Request("https://example.com/consumed-post", { method: "POST", body: "done" });
+    await consumedPost.text();
+    await expect(syncStandIn(consumedPost, { body: null })).rejects.toThrow(TypeError);
+
+    const lockedUnreadStream = new ReadableStream<Uint8Array>({
+      start(ctrl) { ctrl.enqueue(new TextEncoder().encode("locked")); },
+    });
+    const lockedUnreadPost = new Request("https://example.com/locked-post", {
+      method: "POST",
+      body: lockedUnreadStream,
+      duplex: "half",
+    } as RequestInit);
+    const lockedUnreadReader = lockedUnreadPost.body!.getReader();
+    expect((await syncStandIn(lockedUnreadPost, { body: "replacement-payload" })).status).toBe(599);
+    const forwardedReplacement = syncNetwork.mock.calls.at(-1)![0] as Request;
+    expect(await forwardedReplacement.text()).toBe("replacement-payload");
+    await lockedUnreadReader.cancel();
+
     const cfOptions = { cacheTtl: 60, cacheEverything: true };
     let cfReads = 0;
     const oneShotCfInit = {
@@ -904,7 +937,7 @@ describe("slice B state-machine guards", () => {
     } as RequestInit;
     expect((await syncStandIn("https://example.com/cf-opts", oneShotCfInit)).status).toBe(599);
     expect(cfReads).toBe(1);
-    expect((syncNetwork.mock.calls[5]![1] as RequestInit & { cf?: unknown })?.cf).toBe(cfOptions);
+    expect((syncNetwork.mock.calls.at(-1)![1] as RequestInit & { cf?: unknown })?.cf).toBe(cfOptions);
 
     // An init getter mutating Request.headers runs BEFORE header classification so it cannot smuggle a local credential.
     const callsBeforeGetterMut = syncNetwork.mock.calls.length;
@@ -1025,13 +1058,48 @@ describe("slice B state-machine guards", () => {
     expect(subclassGetterCalls).toBe(0);
     expect(subclassNetwork).toHaveBeenCalledTimes(1);
 
-    // No-DB local pendingConnections enforces an O(1)-pruned 1024-entry cap (returning 503 when saturated,
-    // then accepting new Connects once expired entries are pruned).
+    // Connect token URL with #fragment is intercepted locally and never leaks connection_id + verifier to realFetch.
+    const fragPkce = pkcePair("fragment_route");
+    const callsBeforeFrag = syncNetwork.mock.calls.length;
+    const fragStarted = await (await syncStandIn("https://dinkuskit.com/api/store-connections#start", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: fragPkce.challenge }),
+    })).json() as { connection_id: string };
+    expect((await syncStandIn("https://dinkuskit.com/api/store-connections/token#frag", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: fragStarted.connection_id, code_verifier: fragPkce.verifier }),
+    })).status).toBe(200);
+    expect(syncNetwork.mock.calls.length).toBe(callsBeforeFrag);
+
+    // Scheme-relative Payments URLs (`//...` and `/\...`) are resolved before routing and never bypass Payments guards.
+    expect((await syncStandIn("//payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass" },
+      body: "{}",
+    })).status).toBe(503);
+    expect((await syncStandIn("/\\payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass" },
+      body: "{}",
+    })).status).toBe(503);
+    expect(syncNetwork.mock.calls.length).toBe(callsBeforeFrag);
+
+    // No-DB local pendingConnections enforces an O(1)-pruned 1024-entry cap AND reclaims expired entries
+    // stranded behind a live entry after a backward wall-clock step.
     const capStandIn = standInHarness(ENABLED_CHECKOUT_ENV).standIn;
     const capBaseMs = Date.now();
-    const capClock = vi.spyOn(Date, "now").mockReturnValue(capBaseMs);
+    const capClock = vi.spyOn(Date, "now").mockReturnValue(capBaseMs + 120_000);
     const capChallenge = pkcePair("cap_test").challenge;
-    for (let i = 0; i < 1024; i += 1) {
+    // Insert 1 future entry first, then step clock backward and fill the remaining 1023 slots with earlier expiries.
+    expect((await capStandIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: capChallenge }),
+    })).status).toBe(200);
+    capClock.mockReturnValue(capBaseMs);
+    for (let i = 0; i < 1023; i += 1) {
       const res = await capStandIn("https://dinkuskit.com/api/store-connections", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -1044,7 +1112,9 @@ describe("slice B state-machine guards", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: capChallenge }),
     })).status).toBe(503);
-    capClock.mockReturnValue(capBaseMs + 6 * 60_000);
+    // Advance clock past the 1023 earlier entries while the very first head entry is STILL live (+60s left):
+    // full-scan fallback reclaims the 1023 stranded expired entries and admits a new Connect!
+    capClock.mockReturnValue(capBaseMs + 5 * 60_000 + 30_000);
     expect((await capStandIn("https://dinkuskit.com/api/store-connections", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -1477,15 +1547,22 @@ describe("slice B state-machine guards", () => {
     const checkoutPass = await checkoutPassRes.json() as { access_token: string };
     const slowBaseNow = Date.now();
     let slowClockNow = slowBaseNow;
+    let slowPullCalls = 0;
     const slowClockSpy = vi.spyOn(Date, "now").mockImplementation(() => slowClockNow);
-    const expiringStream = new ReadableStream<Uint8Array>({
-      pull(streamController) {
-        // Advance clock past the 300s JWT exp while reading the body stream.
-        slowClockNow = slowBaseNow + 305_000;
-        streamController.enqueue(new TextEncoder().encode(JSON.stringify({ attemptId: "att_expired_mid_stream" })));
-        streamController.close();
+    // highWaterMark: 0 prevents stream prefetch so pull() runs ONLY after initial JWT verification passes.
+    const expiringStream = new ReadableStream<Uint8Array>(
+      {
+        pull(streamController) {
+          slowPullCalls += 1;
+          // Advance clock past the 300s JWT exp ONLY once body streaming has begun.
+          slowClockNow = slowBaseNow + 305_000;
+          streamController.enqueue(new TextEncoder().encode(JSON.stringify({ attemptId: "att_expired_mid_stream" })));
+          streamController.close();
+        },
       },
-    });
+      { highWaterMark: 0 },
+    );
+    expect(slowPullCalls).toBe(0);
     const networkCallsBeforeSlowExp = enabledNetwork.mock.calls.length;
     const slowExpiredRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
       enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
@@ -1495,6 +1572,7 @@ describe("slice B state-machine guards", () => {
         duplex: "half",
       } as RequestInit), bindings);
     slowClockSpy.mockRestore();
+    expect(slowPullCalls).toBe(1);
     expect(slowExpiredRes.status).toBe(401);
     expect(enabledNetwork.mock.calls.length).toBe(networkCallsBeforeSlowExp);
 
