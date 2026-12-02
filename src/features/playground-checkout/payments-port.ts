@@ -86,14 +86,25 @@ function pruneExpiredTenantBoundAttempts(bound: Map<string, { sessionId: string;
 
 const COMMITTED_FALLBACK_TTL_MS = 24 * 60 * 60_000;
 
+function countDistinctTenantAttempts(
+  bound: Map<string, { sessionId: string; expiresAt: number }>,
+  inFlight: Map<string, { sessionId: string; leaseId: string }>,
+): number {
+  let total = bound.size;
+  for (const id of inFlight.keys()) {
+    if (!bound.has(id)) total += 1;
+  }
+  return total;
+}
+
 function hasTenantBoundCapacity(tenantKey: string, attemptId: string, nowMs: number): boolean {
   const bound = boundMapForTenant(tenantKey);
   if (bound.has(attemptId)) return true;
   const inFlight = inFlightMapForTenant(tenantKey);
-  if (bound.size + inFlight.size < MAX_TENANT_BOUND_ATTEMPTS) return true;
+  if (countDistinctTenantAttempts(bound, inFlight) < MAX_TENANT_BOUND_ATTEMPTS) return true;
   pruneExpiredTenantBoundAttempts(bound, nowMs);
-  // Count bound + in-flight atomically and fail closed rather than evicting live unexpired owners.
-  return bound.size + inFlight.size < MAX_TENANT_BOUND_ATTEMPTS;
+  // Count distinct bound ∪ in-flight entries atomically and fail closed rather than evicting live owners.
+  return countDistinctTenantAttempts(bound, inFlight) < MAX_TENANT_BOUND_ATTEMPTS;
 }
 
 function recordTenantBoundAttempt(tenantKey: string, attemptId: string, sessionId: string, expiresAt: number, nowMs: number): void {
@@ -201,10 +212,10 @@ export async function reserveCheckoutAttempt(
         keepDurableLease = true;
       },
       async commitDurableOwnership(expiresAt?: number) {
-        keepDurableLease = true;
         if (durableLease?.commitOwnership) {
-          await durableLease.commitOwnership(expiresAt).catch(() => {});
+          await durableLease.commitOwnership(expiresAt);
         }
+        keepDurableLease = true;
       },
       async verify(nowFn: () => number = () => playgroundNow(env)) {
         if (durableLease && !(await durableLease.verify(nowFn))) {
@@ -274,20 +285,20 @@ export function playgroundPaymentsFetch(
     if (!clientIp && target.pathname === "/v1/checkout/session") throw new Error("Visitor IP unavailable");
     const tenantKey = checkoutTenantKey(env);
 
-    // Verify supplied lease matches this exact dispatch (attempt, visitor, tenant, route), or
-    // acquire a fresh tenant + durable reservation for direct callers of `playgroundPaymentsFetch`.
+    // Read `deps.attemptLease` ONCE so an accessor cannot swap leases between identity checks and dispatch.
+    const suppliedLease = deps.attemptLease;
     let ownedLease: ReservedCheckoutAttempt | null = null;
     let activeLease: ReservedCheckoutAttempt | null = null;
-    if (deps.attemptLease) {
+    if (suppliedLease) {
       if (
-        deps.attemptLease.attemptId !== attemptId ||
-        deps.attemptLease.sessionId !== currentVisitor.sessionId ||
-        deps.attemptLease.tenantKey !== tenantKey ||
-        deps.attemptLease.pathname !== target.pathname
+        suppliedLease.attemptId !== attemptId ||
+        suppliedLease.sessionId !== currentVisitor.sessionId ||
+        suppliedLease.tenantKey !== tenantKey ||
+        suppliedLease.pathname !== target.pathname
       ) {
         throw new Error("Checkout lease mismatch");
       }
-      activeLease = deps.attemptLease;
+      activeLease = suppliedLease;
     } else if (bodyText !== null) {
       ownedLease = await reserveCheckoutAttempt(env, target.pathname, bodyText);
       activeLease = ownedLease;
@@ -319,6 +330,17 @@ export function playgroundPaymentsFetch(
       if (!(await activeLease.verify(() => playgroundNow(env)))) {
         throw new Error("Checkout attempt reservation lost");
       }
+      const preCommitNow = playgroundNow(env);
+      if (binding && binding.expiresAt <= preCommitNow) {
+        throw new Error("Checkout attempt expired");
+      }
+      deps.assertReadyBeforeFetch?.();
+      // For session creation, permanently commit durable ownership BEFORE contacting Payments so
+      // a subsequent storage outage, slow upstream call, HTTP 504, truncated 2xx, or failed put
+      // can NEVER leave a deletable or reclaimable reservation behind.
+      if (target.pathname === "/v1/checkout/session") {
+        await activeLease.commitDurableOwnership(preCommitNow + COMMITTED_FALLBACK_TTL_MS);
+      }
       if (clientIp) headersSnapshot.set(PAYMENTS_CLIENT_IP_HEADER, clientIp);
       const localTarget = env.DINKUS_LOCAL_PROOF === "1" && typeof env.PAYMENTS_LOCAL_HTTP_URL === "string"
         ? new URL(target.pathname + target.search, env.PAYMENTS_LOCAL_HTTP_URL)
@@ -337,7 +359,7 @@ export function playgroundPaymentsFetch(
         const nowFail = playgroundNow(env);
         const lockedUntil = expiresAt ?? (nowFail + COMMITTED_FALLBACK_TTL_MS);
         recordTenantBoundAttempt(tenantKey, attemptId, currentVisitor.sessionId, lockedUntil, nowFail);
-        await activeLease.commitDurableOwnership(lockedUntil);
+        await activeLease.commitDurableOwnership(lockedUntil).catch(() => {});
       };
       let response: Response;
       try {
@@ -348,6 +370,14 @@ export function playgroundPaymentsFetch(
           await lockSessionOwnershipOnAmbiguousFailure();
         }
         throw dispatchError;
+      }
+      if (target.pathname === "/v1/checkout/session" && !response.ok) {
+        // Record tenant ownership on ambiguous non-2xx statuses (e.g. 504/502/500/408/429) where
+        // Payments may have already created the session; durable ownership was already committed pre-dispatch.
+        if (response.status >= 500 || response.status === 408 || response.status === 429) {
+          await lockSessionOwnershipOnAmbiguousFailure();
+        }
+        return response;
       }
       if (target.pathname === "/v1/checkout/session" && response.ok) {
         // Consume the one response stream with a hard bound, then hand Commerce a
@@ -365,13 +395,18 @@ export function playgroundPaymentsFetch(
           throw new Error("Payments response too large");
         }
         const responseBody = new TextDecoder().decode(bytes);
-        let result: { attemptId?: unknown; session?: { expiresAt?: unknown } };
+        let parsed: unknown;
         try {
-          result = JSON.parse(responseBody) as { attemptId?: unknown; session?: { expiresAt?: unknown } };
+          parsed = JSON.parse(responseBody);
         } catch {
           await lockSessionOwnershipOnAmbiguousFailure();
           throw new Error("Payments response invalid");
         }
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          await lockSessionOwnershipOnAmbiguousFailure();
+          throw new Error("Payments response invalid");
+        }
+        const result = parsed as { attemptId?: unknown; session?: { expiresAt?: unknown } };
         if (typeof result.attemptId !== "string" || result.attemptId !== attemptId) {
           await lockSessionOwnershipOnAmbiguousFailure();
           throw new Error("Payments attempt identity mismatch");

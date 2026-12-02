@@ -70,6 +70,7 @@ function isClientId(value: unknown): value is ClientId {
 
 const encoder = new TextEncoder();
 const fatalUtf8 = new TextDecoder("utf-8", { fatal: true });
+const nonFatalUtf8 = new TextDecoder("utf-8", { fatal: false });
 function base64url(bytes: Uint8Array): string {
   let binary = "";
   for (let i = 0; i < bytes.byteLength; i += 1) binary += String.fromCharCode(bytes[i]!);
@@ -208,59 +209,44 @@ function storeKeyDbPrefix(clientId: ClientId): string {
   return `plugin:${STAND_IN}:store-key:${clientId}:`;
 }
 
-const STORE_KEY_NAME_SEQ = /:(\d{16}):(\d{6}):[A-Za-z0-9_-]+$/u;
-const STORE_KEY_NAME_LEGACY_MS = /:(\d{16}):[A-Za-z0-9_-]+$/u;
-let lastLocalStoreKeyOrderMs = 0;
+function storeKeyOptionForSeq(clientId: ClientId, commitSeq: number, keyHash: string): string {
+  return `${storeKeyDbPrefix(clientId)}${String(Math.max(0, Math.trunc(commitSeq))).padStart(16, "0")}:${keyHash}`;
+}
+
+function storeKeyCandidateOption(clientId: ClientId, keyHash: string): string {
+  return `${storeKeyDbPrefix(clientId)}cand:${keyHash}`;
+}
 
 /**
- * Generates a strictly monotonic option name for a client's store key so sequential redemptions
- * within the same millisecond (or across DB handles) sort strictly newest-first under `ORDER BY name DESC`.
+ * Generates a strictly monotonic integer-sequenced option name for transactional SQLite commits,
+ * sharing the exact same numeric commit-order space as D1's atomic SQL `commitSeq` assignment.
  */
 async function nextStoreKeyDbOption(db: Db, clientId: ClientId, nowMs: number, storeKey: string): Promise<string> {
   const prefix = storeKeyDbPrefix(clientId);
-  const likePattern = escapeSqlLikePrefix(prefix);
+  const prefixLen = prefix.length;
+  const storeKeyLikePattern = escapeSqlLikePrefix(prefix);
   const pendingLikePattern = escapeSqlLikePrefix(pendingDbPrefix());
-  const latest = await sql<{ name: string | null }>`
-    SELECT MAX(sort_key) AS name FROM (
-      SELECT name AS sort_key FROM options
-      WHERE name LIKE ${likePattern} ESCAPE ${"\\"}
+  const floorSeq = Math.max(1, Math.trunc(nowMs));
+  const latest = await sql<{ next_seq: number | string | null }>`
+    SELECT CASE
+      WHEN COALESCE(MAX(seq), 0) >= ${floorSeq} THEN COALESCE(MAX(seq), 0) + 1
+      ELSE ${floorSeq}
+    END AS next_seq FROM (
+      SELECT CAST(substr(name, ${prefixLen + 1}, 16) AS INTEGER) AS seq
+      FROM options
+      WHERE name LIKE ${storeKeyLikePattern} ESCAPE ${"\\"}
+        AND json_type(value) = 'text'
       UNION ALL
-      SELECT json_extract(value, '$.committedOrder') AS sort_key FROM options
+      SELECT CAST(json_extract(value, '$.commitSeq') AS INTEGER) AS seq
+      FROM options
       WHERE name LIKE ${pendingLikePattern} ESCAPE ${"\\"}
         AND json_extract(value, '$.status') = 'redeemed'
         AND json_extract(value, '$.clientId') = ${clientId}
-        AND json_type(value, '$.committedOrder') = 'text'
+        AND json_type(value, '$.commitSeq') IN ('integer', 'real')
     )
   `.execute(db);
-  let orderMs = Math.max(0, Math.trunc(nowMs), lastLocalStoreKeyOrderMs);
-  let orderSeq = 0;
-  const maxName = latest.rows[0]?.name;
-  if (typeof maxName === "string") {
-    const seqMatch = STORE_KEY_NAME_SEQ.exec(maxName);
-    if (seqMatch) {
-      const prevMs = Number(seqMatch[1]);
-      const prevSeq = Number(seqMatch[2]);
-      if (Number.isFinite(prevMs) && Number.isFinite(prevSeq) && prevMs >= orderMs) {
-        orderMs = prevMs;
-        orderSeq = prevSeq + 1;
-        if (orderSeq > 999_999) {
-          orderMs += 1;
-          orderSeq = 0;
-        }
-      }
-    } else {
-      const legacyMatch = STORE_KEY_NAME_LEGACY_MS.exec(maxName);
-      if (legacyMatch) {
-        const prevMs = Number(legacyMatch[1]);
-        if (Number.isFinite(prevMs) && prevMs >= orderMs) {
-          orderMs = prevMs + 1;
-          orderSeq = 0;
-        }
-      }
-    }
-  }
-  if (orderMs > lastLocalStoreKeyOrderMs) lastLocalStoreKeyOrderMs = orderMs;
-  return `${prefix}${String(orderMs).padStart(16, "0")}:${String(orderSeq).padStart(6, "0")}:${base64url(sha256Sync(storeKey))}`;
+  const nextSeq = Math.max(floorSeq, Number(latest.rows[0]?.next_seq ?? floorSeq));
+  return storeKeyOptionForSeq(clientId, nextSeq, base64url(sha256Sync(storeKey)));
 }
 
 function signingKeyDbOption(): string {
@@ -498,13 +484,59 @@ function decodeStandInHeaderPermissive(tokenValue: string): Record<string, unkno
   }
 }
 
-const UNSPACED_JSON_HEADER_SCHEME = /^[A-Za-z][A-Za-z0-9_-]{0,31}?(?=eyJ|ew)/u;
+/**
+ * Linear O(N) 4-phase base64url scanner for a single `[A-Za-z0-9_-]+` segment:
+ * Because base64url decodes every 4 characters independently, decoding `part.slice(phase)` for
+ * `phase = 0..3` decodes EVERY possible suffix offset in O(N) with zero scheme-length limit and
+ * zero boundary blind spots, while never misclassifying raw unencoded `STAND_IN_KID` text.
+ */
+function segmentContainsStandInJwtHeader(part: string): boolean {
+  if (part.length < 44) return false;
+  if (decodeStandInHeaderPermissive(part)) return true;
+  for (let phase = 0; phase < 4; phase += 1) {
+    const sliced = phase === 0 ? part : part.slice(phase);
+    if (sliced.length < 44) continue;
+    const bytes = decodeBase64UrlPermissive(sliced);
+    if (!bytes) continue;
+    const decoded = nonFatalUtf8.decode(bytes);
+    let matchIdx = decoded.indexOf(STAND_IN_KID);
+    if (matchIdx === -1 && decoded.includes("\\u")) {
+      const unescaped = decoded.replace(/\\u([0-9a-fA-F]{4})/gu, (_m, hex: string) =>
+        String.fromCharCode(parseInt(hex, 16)),
+      );
+      if (!unescaped.includes(STAND_IN_KID)) continue;
+      matchIdx = decoded.length;
+    }
+    if (matchIdx === -1) continue;
+    // Scan right-to-left over `{` candidates preceding the decoded `STAND_IN_KID` match;
+    // for a genuine JSON header following an arbitrary scheme prefix, the first `{` matches.
+    let searchFrom = Math.min(matchIdx, decoded.length - 1);
+    let probes = 0;
+    while (searchFrom >= 0 && probes < 64) {
+      const braceIdx = decoded.lastIndexOf("{", searchFrom);
+      if (braceIdx === -1) break;
+      probes += 1;
+      try {
+        const head: unknown = JSON.parse(decoded.slice(braceIdx));
+        if (isPlainObject(head) && isStandInKid(head.kid)) return true;
+      } catch {
+        // Continue to earlier `{` if an inner string literal contained `{`.
+      }
+      searchFrom = braceIdx - 1;
+    }
+    // Fail closed if a base64url-decoded segment literally embeds `STAND_IN_KID` inside a `{...}` tail.
+    if (decoded.trimEnd().endsWith("}") && decoded.lastIndexOf("{", Math.min(matchIdx, decoded.length - 1)) !== -1) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Synchronously inspects `Authorization` in linear O(N) time for base64url-encoded `STAND_IN_KID`
- * JWT headers (including non-canonical encodings and unspaced scheme prefixes), pre-upgrade exact
- * legacy stand-in keys, and `dk_store_` tokens. Never classifies raw unencoded `STAND_IN_KID` text
- * inside an opaque key as a JWT.
+ * JWT headers (including non-canonical encodings and arbitrary-length unspaced scheme prefixes),
+ * pre-upgrade exact legacy stand-in keys, and `dk_store_` tokens. Never classifies raw unencoded
+ * `STAND_IN_KID` text inside an opaque key as a JWT.
  */
 function classifyAuthorization(authorization: string | null): AuthClassification {
   if (!authorization) {
@@ -520,23 +552,10 @@ function classifyAuthorization(authorization: string | null): AuthClassification
   const hasLegacyStandInKey = hasStoreKeyPrefix &&
     LEGACY_STAND_IN_STORE_KEYS.some((legacyKey) => authorization.includes(legacyKey));
   let hasStandInJwt = false;
-  // Exclude `=` from token characters so unquoted parameters like `param=eyJ...` split cleanly
-  // while `decodeStandInHeaderPermissive` still decodes unpadded/non-canonical JWT headers in O(N).
+  // Exclude `=` from token characters so unquoted parameters like `param=eyJ...` split cleanly.
   for (const part of authorization.split(/[^A-Za-z0-9_-]+/u)) {
     if (!part) continue;
-    if (decodeStandInHeaderPermissive(part)) {
-      hasStandInJwt = true;
-      break;
-    }
-    const unspacedBearer = /^Bearer(.+)$/iu.exec(part);
-    if (unspacedBearer && decodeStandInHeaderPermissive(unspacedBearer[1]!)) {
-      hasStandInJwt = true;
-      break;
-    }
-    // Single O(1) bounded prefix probe per disjoint token catches unspaced schemes (e.g. `TokeneyJ...`)
-    // without quadratic re-decoding of long headers.
-    const schemePrefix = UNSPACED_JSON_HEADER_SCHEME.exec(part);
-    if (schemePrefix && decodeStandInHeaderPermissive(part.slice(schemePrefix[0].length))) {
+    if (segmentContainsStandInJwtHeader(part)) {
       hasStandInJwt = true;
       break;
     }
@@ -571,10 +590,12 @@ function extractStoreKeyCandidates(authorization: string): string[] {
 }
 
 async function loadActiveDbStoreKeys(db: Db, clientId: ClientId): Promise<string[]> {
-  const likePattern = escapeSqlLikePrefix(storeKeyDbPrefix(clientId));
+  const prefix = storeKeyDbPrefix(clientId);
+  const prefixLen = prefix.length;
+  const likePattern = escapeSqlLikePrefix(prefix);
   // Active keys are either plain committed strings (`json_type = 'text'`) or D1 candidate objects
   // whose referenced pending row atomically transitioned to `status = 'redeemed'` with matching `winningKeyHash`,
-  // ordered strictly by COMMIT order (`committedOrder`, falling back to option name for plain committed rows).
+  // ordered strictly by atomic integer commit sequence (`commitSeq` / padded prefix integer).
   const result = await sql<{ value: unknown }>`
     SELECT o.value FROM options o
     WHERE o.name LIKE ${likePattern} ESCAPE ${"\\"}
@@ -587,21 +608,21 @@ async function loadActiveDbStoreKeys(db: Db, clientId: ClientId): Promise<string
             AND json_extract(p.value, '$.winningKeyHash') = json_extract(o.value, '$.keyHash')
             AND NOT EXISTS (
               SELECT 1 FROM options flat
-              WHERE flat.name = json_extract(p.value, '$.committedOrder')
+              WHERE flat.name = ${prefix} || printf('%016d', CAST(json_extract(p.value, '$.commitSeq') AS INTEGER)) || ':' || json_extract(p.value, '$.winningKeyHash')
                 AND json_type(flat.value) = 'text'
             )
         )
       )
     ORDER BY COALESCE(
       (
-        SELECT json_extract(p.value, '$.committedOrder') FROM options p
+        SELECT CAST(json_extract(p.value, '$.commitSeq') AS INTEGER) FROM options p
         WHERE p.name = json_extract(o.value, '$.pendingKey')
           AND json_extract(p.value, '$.status') = 'redeemed'
           AND json_extract(p.value, '$.winningKeyHash') = json_extract(o.value, '$.keyHash')
         LIMIT 1
       ),
-      o.name
-    ) DESC
+      CAST(substr(o.name, ${prefixLen + 1}, 16) AS INTEGER)
+    ) DESC, o.name DESC
     LIMIT ${MAX_ACTIVE_STORE_KEYS_PER_CLIENT}
   `.execute(db);
   const keys: string[] = [];
@@ -622,9 +643,11 @@ async function loadActiveDbStoreKeys(db: Db, clientId: ClientId): Promise<string
 }
 
 async function pruneDbActiveStoreKeys(db: Db, clientId: ClientId): Promise<void> {
-  const likePattern = escapeSqlLikePrefix(storeKeyDbPrefix(clientId));
-  // Keep the newest MAX_ACTIVE_STORE_KEYS_PER_CLIENT committed keys by commit order and never delete
-  // still-pending in-flight candidates, while sweeping older committed keys and losing candidate rows.
+  const prefix = storeKeyDbPrefix(clientId);
+  const prefixLen = prefix.length;
+  const likePattern = escapeSqlLikePrefix(prefix);
+  // Keep the newest MAX_ACTIVE_STORE_KEYS_PER_CLIENT committed keys by atomic commit sequence and never
+  // delete still-pending in-flight candidates, while sweeping older committed keys and losing candidate rows.
   await sql`
     DELETE FROM options
     WHERE name LIKE ${likePattern} ESCAPE ${"\\"}
@@ -648,21 +671,21 @@ async function pruneDbActiveStoreKeys(db: Db, clientId: ClientId): Promise<void>
                 AND json_extract(p.value, '$.winningKeyHash') = json_extract(o.value, '$.keyHash')
                 AND NOT EXISTS (
                   SELECT 1 FROM options flat
-                  WHERE flat.name = json_extract(p.value, '$.committedOrder')
+                  WHERE flat.name = ${prefix} || printf('%016d', CAST(json_extract(p.value, '$.commitSeq') AS INTEGER)) || ':' || json_extract(p.value, '$.winningKeyHash')
                     AND json_type(flat.value) = 'text'
                 )
             )
           )
         ORDER BY COALESCE(
           (
-            SELECT json_extract(p.value, '$.committedOrder') FROM options p
+            SELECT CAST(json_extract(p.value, '$.commitSeq') AS INTEGER) FROM options p
             WHERE p.name = json_extract(o.value, '$.pendingKey')
               AND json_extract(p.value, '$.status') = 'redeemed'
               AND json_extract(p.value, '$.winningKeyHash') = json_extract(o.value, '$.keyHash')
             LIMIT 1
           ),
-          o.name
-        ) DESC
+          CAST(substr(o.name, ${prefixLen + 1}, 16) AS INTEGER)
+        ) DESC, o.name DESC
         LIMIT ${MAX_ACTIVE_STORE_KEYS_PER_CLIENT}
       )
   `.execute(db);
@@ -855,11 +878,12 @@ type PendingConnection = Readonly<{
 type RedeemedConnection = Readonly<{
   status: "redeemed";
   delivered: boolean;
+  deliveryOwner: string | null;
   clientId: ClientId;
   challenge: string;
   expiresAt: number;
   winningKeyHash: string;
-  committedOrder: string;
+  commitSeq: number;
   candidateOption: string;
 }>;
 
@@ -886,6 +910,7 @@ function isRedeemedConnection(value: unknown): value is RedeemedConnection {
     isPlainObject(value) &&
     value.status === "redeemed" &&
     typeof value.delivered === "boolean" &&
+    (value.deliveryOwner === null || typeof value.deliveryOwner === "string") &&
     isClientId(value.clientId) &&
     typeof value.challenge === "string" &&
     PKCE_S256_CHALLENGE.test(value.challenge) &&
@@ -893,8 +918,9 @@ function isRedeemedConnection(value: unknown): value is RedeemedConnection {
     Number.isFinite(value.expiresAt) &&
     typeof value.winningKeyHash === "string" &&
     value.winningKeyHash.length > 0 &&
-    typeof value.committedOrder === "string" &&
-    value.committedOrder.startsWith(storeKeyDbPrefix(value.clientId)) &&
+    typeof value.commitSeq === "number" &&
+    Number.isInteger(value.commitSeq) &&
+    value.commitSeq > 0 &&
     typeof value.candidateOption === "string" &&
     value.candidateOption.startsWith(storeKeyDbPrefix(value.clientId))
   );
@@ -1096,6 +1122,81 @@ type CommitRedemptionOutcome =
   | Readonly<{ status: "conflict" }>
   | Readonly<{ status: "expired" }>;
 
+type DeliveryClaimOutcome =
+  | Readonly<{ status: "claimed"; revision: string; record: RedeemedConnection }>
+  | Readonly<{ status: "conflict" }>;
+
+/**
+ * Exclusive, idempotent delivery-claim CAS shared by both the normal commit winner and
+ * PKCE-verified recovery retries. Exactly one caller can transition `delivered: false -> true`
+ * with its unique `deliveryOwner` token; on ambiguous ack throw, readback recovers if and only
+ * if THIS caller's `deliveryOwner` won the claim.
+ */
+async function claimDbConnectDelivery(
+  opts: OptionsRepository,
+  pendingKey: string,
+  expectedRevision: string,
+  redeemed: RedeemedConnection,
+): Promise<DeliveryClaimOutcome> {
+  const deliveryOwner = crypto.randomUUID();
+  const nextValue: RedeemedConnection = {
+    ...redeemed,
+    delivered: true,
+    deliveryOwner,
+  };
+  try {
+    const claimed = await opts.compareAndSet(pendingKey, expectedRevision, nextValue);
+    if (claimed.applied) {
+      return { status: "claimed", revision: claimed.revision, record: nextValue };
+    }
+    return { status: "conflict" };
+  } catch (error) {
+    const after = await opts.getVersioned(pendingKey).catch(() => "unknown" as const);
+    if (after === "unknown") {
+      throw error;
+    }
+    if (
+      after &&
+      isRedeemedConnection(after.value) &&
+      after.value.delivered &&
+      after.value.deliveryOwner === deliveryOwner
+    ) {
+      return { status: "claimed", revision: after.revision, record: after.value };
+    }
+    if (!after || (isRedeemedConnection(after.value) && after.value.delivered)) {
+      return { status: "conflict" };
+    }
+    throw error;
+  }
+}
+
+async function finalizeDbConnectMaterialization(
+  execDb: Db,
+  opts: OptionsRepository,
+  params: Readonly<{
+    clientId: ClientId;
+    service: string;
+    pendingKey: string;
+    claimedRevision: string;
+    record: RedeemedConnection;
+    storeKey: string;
+  }>,
+): Promise<void> {
+  const flatOption = storeKeyOptionForSeq(params.clientId, params.record.commitSeq, params.record.winningKeyHash);
+  const flattened = await opts.setIfAbsent(flatOption, params.storeKey).then(
+    async () => {
+      await opts.delete(params.record.candidateOption).catch(() => {});
+      return true;
+    },
+    () => false,
+  );
+  if (flattened) {
+    await opts.compareAndDelete(params.pendingKey, params.claimedRevision).catch(() => {});
+  }
+  await opts.setIfAbsent(standInConnectedOption(params.service), new Date().toISOString()).catch(() => {});
+  await pruneDbActiveStoreKeys(execDb, params.clientId).catch(() => {});
+}
+
 async function commitConnectRedemption(
   db: Db,
   params: Readonly<{
@@ -1149,17 +1250,18 @@ async function commitConnectRedemption(
     if (params.record.expiresAt > startNow + CONNECT_MS) throw new RollbackRedemptionError("invalid");
     if (remainingTokenSeconds(params.signedExp) <= 0) throw new RollbackRedemptionError("retry");
     // Non-transactional single-atomic-commit protocol (e.g. D1):
-    // 1) Write an uncommitted candidate object `{ key, pendingKey, keyHash }`. Because `pendingKey`
-    //    still has `status = 'pending'`, this row is invisible to active-key lookup and pruning,
-    //    so failed writes or losing concurrent retries can NEVER displace a valid active key.
+    // 1) Write an uncommitted candidate object `{ key, pendingKey, keyHash }` under `cand:<hash>`.
+    //    Because `pendingKey` still has `status = 'pending'`, this row is invisible to active-key
+    //    lookup and pruning, so failed writes or losing retries can NEVER displace an active key.
     const keyHash = base64url(sha256Sync(params.storeKey));
-    const candidateOption = await nextStoreKeyDbOption(execDb, params.clientId, startNow, params.storeKey);
+    const candidateOption = storeKeyCandidateOption(params.clientId, keyHash);
     await opts.setIfAbsent(candidateOption, {
       key: params.storeKey,
       pendingKey: params.pendingKey,
       keyHash,
     });
-    // 2) Re-check abort, connection expiry, and JWT freshness AFTER candidate I/O and BEFORE commit.
+    // 2) Re-check abort, connection expiry, and JWT freshness immediately before the atomic commit SQL
+    //    (zero awaits between these checks and the atomic commit UPDATE).
     if (params.signal?.aborted) {
       await opts.delete(candidateOption).catch(() => {});
       throw new DOMException("The operation was aborted.", "AbortError");
@@ -1178,96 +1280,102 @@ async function commitConnectRedemption(
       await opts.delete(candidateOption).catch(() => {});
       throw new RollbackRedemptionError("retry");
     }
-    // 3) Compute commit-time sort order right before the single atomic commit point so delayed
-    //    winners always sort ahead of earlier commits and enter the active 4 keys.
-    const committedOrder = await nextStoreKeyDbOption(execDb, params.clientId, midNow, params.storeKey);
-    const redeemedRecord: RedeemedConnection = {
-      status: "redeemed",
-      delivered: false,
-      clientId: params.record.clientId,
-      challenge: params.record.challenge,
-      expiresAt: params.record.expiresAt,
-      winningKeyHash: keyHash,
-      committedOrder,
-      candidateOption,
-    };
-    let committedRevision: string | null = null;
-    let effectiveRecord = redeemedRecord;
+    // 3) Single atomic SQL commit point: atomically compute `commitSeq = MAX(seq) + 1` INSIDE SQLite
+    //    while transitioning `pending -> redeemed` (`delivered: false`), so delayed winners ALWAYS
+    //    receive a strictly newer sequence than prior commits and enter the active 4 keys.
+    const prefix = storeKeyDbPrefix(params.clientId);
+    const prefixLen = prefix.length;
+    const storeKeyLikePattern = escapeSqlLikePrefix(prefix);
+    const pendingLikePattern = escapeSqlLikePrefix(pendingDbPrefix());
+    const commitRevision = crypto.randomUUID();
+    const floorSeq = Math.max(1, Math.trunc(midNow));
     try {
-      const committed = await opts.compareAndSet(params.pendingKey, params.expectedRevision, redeemedRecord);
-      if (!committed.applied) {
+      const updated = await execDb
+        .updateTable("options")
+        .set({
+          value: sql<string>`json_object(
+            'status', 'redeemed',
+            'delivered', json('false'),
+            'deliveryOwner', NULL,
+            'clientId', ${params.record.clientId},
+            'challenge', ${params.record.challenge},
+            'expiresAt', ${params.record.expiresAt},
+            'winningKeyHash', ${keyHash},
+            'candidateOption', ${candidateOption},
+            'commitSeq', (
+              SELECT CASE
+                WHEN COALESCE(MAX(seq), 0) >= ${floorSeq} THEN COALESCE(MAX(seq), 0) + 1
+                ELSE ${floorSeq}
+              END FROM (
+                SELECT CAST(json_extract(value, '$.commitSeq') AS INTEGER) AS seq
+                FROM options
+                WHERE name LIKE ${pendingLikePattern} ESCAPE ${"\\"}
+                  AND json_extract(value, '$.status') = 'redeemed'
+                  AND json_extract(value, '$.clientId') = ${params.clientId}
+                  AND json_type(value, '$.commitSeq') IN ('integer', 'real')
+                UNION ALL
+                SELECT CAST(substr(name, ${prefixLen + 1}, 16) AS INTEGER) AS seq
+                FROM options
+                WHERE name LIKE ${storeKeyLikePattern} ESCAPE ${"\\"}
+                  AND json_type(value) = 'text'
+              )
+            )
+          )`,
+          revision: commitRevision,
+        })
+        .where("name", "=", params.pendingKey)
+        .where("revision", "=", params.expectedRevision)
+        .executeTakeFirst();
+      if (Number(updated.numUpdatedRows ?? 0n) === 0) {
         await opts.delete(candidateOption).catch(() => {});
         return { status: "conflict" };
       }
-      committedRevision = committed.revision;
     } catch (error) {
-      // Ambiguous ack: check whether THIS exact caller's unique `keyHash` won the commit.
+      // Ambiguous commit ack: verify whether THIS exact caller's unique `keyHash` won the commit.
       const after = await opts.getVersioned(params.pendingKey).catch(() => "unknown" as const);
       if (after === "unknown") {
-        // Readback also failed: leave candidateOption and `delivered: false` marker intact so
-        // one PKCE-verified retry can recover the winning key after this caller receives 503.
+        // Readback also failed: keep `candidateOption` and `delivered: false` intact so one
+        // PKCE-verified retry can recover the winning key after this caller receives 503.
         throw error;
       }
-      if (
-        after &&
-        isRedeemedConnection(after.value) &&
-        after.value.winningKeyHash === keyHash
-      ) {
-        if (after.value.delivered) {
-          return { status: "conflict" };
-        }
-        // Atomically claim delivery so a concurrent retry cannot also deliver this key.
-        const claimed = await opts.compareAndSet(params.pendingKey, after.revision, {
-          ...after.value,
-          delivered: true,
-        });
-        if (!claimed.applied) {
-          return { status: "conflict" };
-        }
-        committedRevision = claimed.revision;
-        effectiveRecord = { ...after.value, delivered: true };
-      } else {
+      if (!after) {
         await opts.delete(candidateOption).catch(() => {});
-        if (after && isPlainObject(after.value) && after.value.status === "redeemed") {
+        return { status: "conflict" };
+      }
+      if (!isRedeemedConnection(after.value) || after.value.winningKeyHash !== keyHash) {
+        await opts.delete(candidateOption).catch(() => {});
+        if (isPlainObject(after.value) && after.value.status === "redeemed") {
           return { status: "conflict" };
         }
         throw error;
       }
     }
-    // 4) Post-commit materialization & cleanup: write plain string under `committedOrder`
-    //    BEFORE deleting the candidate and redeemed marker. If flattening fails transiently,
-    //    keep the redeemed marker alive (with `delivered: true`) so the key remains active
-    //    across pending-expiry sweeps while blocking replays.
-    const flattened = await (
-      effectiveRecord.committedOrder === effectiveRecord.candidateOption
-        ? opts.set(effectiveRecord.committedOrder, params.storeKey).then(() => true, () => false)
-        : opts.setIfAbsent(effectiveRecord.committedOrder, params.storeKey).then(
-            async () => {
-              await opts.delete(effectiveRecord.candidateOption).catch(() => {});
-              return true;
-            },
-            () => false,
-          )
-    );
-    if (flattened && committedRevision !== null) {
-      const deleted = await opts.compareAndDelete(params.pendingKey, committedRevision).then(
-        (res) => res.applied,
-        () => false,
-      );
-      if (!deleted && !effectiveRecord.delivered) {
-        await opts.compareAndSet(params.pendingKey, committedRevision, {
-          ...effectiveRecord,
-          delivered: true,
-        }).catch(() => {});
-      }
-    } else if (committedRevision !== null && !effectiveRecord.delivered) {
-      await opts.compareAndSet(params.pendingKey, committedRevision, {
-        ...effectiveRecord,
-        delivered: true,
-      }).catch(() => {});
+    // 4) Exclusive delivery claim: read back the committed record (with its SQL-assigned `commitSeq`)
+    //    and atomically claim `delivered: false -> true` with a unique `deliveryOwner`. If a concurrent
+    //    recovery already claimed or deleted the marker, return conflict (zero duplicate delivery).
+    const committedRow = await opts.getVersioned(params.pendingKey);
+    if (
+      !committedRow ||
+      !isRedeemedConnection(committedRow.value) ||
+      committedRow.value.winningKeyHash !== keyHash ||
+      committedRow.value.delivered
+    ) {
+      return { status: "conflict" };
     }
-    await opts.setIfAbsent(standInConnectedOption(params.service), new Date().toISOString()).catch(() => {});
-    await pruneDbActiveStoreKeys(execDb, params.clientId).catch(() => {});
+    const claim = await claimDbConnectDelivery(opts, params.pendingKey, committedRow.revision, committedRow.value);
+    if (claim.status === "conflict") {
+      return { status: "conflict" };
+    }
+    // 5) Best-effort post-claim materialization & cleanup: write plain string under `commitSeq`
+    //    BEFORE deleting the candidate and redeemed marker.
+    await finalizeDbConnectMaterialization(execDb, opts, {
+      clientId: params.clientId,
+      service: params.service,
+      pendingKey: params.pendingKey,
+      claimedRevision: claim.revision,
+      record: claim.record,
+      storeKey: params.storeKey,
+    });
     return { status: "ok", storeKey: params.storeKey };
   };
 
@@ -1360,8 +1468,9 @@ async function connectToken(
           } else if (isPlainObject(candRaw) && typeof candRaw.key === "string") {
             recoveredKey = candRaw.key;
           }
-          if (!recoveredKey && redeemed.committedOrder !== redeemed.candidateOption) {
-            const ordRaw = await options.get(redeemed.committedOrder);
+          if (!recoveredKey) {
+            const flatOption = storeKeyOptionForSeq(clientId, redeemed.commitSeq, redeemed.winningKeyHash);
+            const ordRaw = await options.get(flatOption);
             if (typeof ordRaw === "string") recoveredKey = ordRaw;
           }
         } catch {
@@ -1391,32 +1500,24 @@ async function connectToken(
         if (remainingTokenSeconds(signed.exp) < 60) {
           return json({ error: "temporarily_unavailable" }, 503);
         }
-        let claimed: Awaited<ReturnType<typeof options.compareAndSet>>;
+        let claim: DeliveryClaimOutcome;
         try {
-          claimed = await options.compareAndSet(pendingKey, found.revision, { ...redeemed, delivered: true });
+          claim = await claimDbConnectDelivery(options, pendingKey, found.revision, redeemed);
         } catch {
           return json({ error: "temporarily_unavailable" }, 503);
         }
-        if (!claimed.applied) {
+        if (claim.status === "conflict") {
           return json({ error: "invalid_request" }, 400);
         }
         // Best-effort post-recovery materialization & cleanup.
-        const flattened = await (
-          redeemed.committedOrder === redeemed.candidateOption
-            ? options.set(redeemed.committedOrder, recoveredKey).then(() => true, () => false)
-            : options.setIfAbsent(redeemed.committedOrder, recoveredKey).then(
-                async () => {
-                  await options.delete(redeemed.candidateOption).catch(() => {});
-                  return true;
-                },
-                () => false,
-              )
-        );
-        if (flattened) {
-          await options.compareAndDelete(pendingKey, claimed.revision).catch(() => {});
-        }
-        await options.setIfAbsent(standInConnectedOption(client.service), new Date().toISOString()).catch(() => {});
-        await pruneDbActiveStoreKeys(db, clientId).catch(() => {});
+        await finalizeDbConnectMaterialization(db, options, {
+          clientId,
+          service: client.service,
+          pendingKey,
+          claimedRevision: claim.revision,
+          record: claim.record,
+          storeKey: recoveredKey,
+        });
         return json({
           access_token: signed.accessToken,
           token_type: "Bearer",

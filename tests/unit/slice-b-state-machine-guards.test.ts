@@ -1073,7 +1073,16 @@ describe("slice B state-machine guards", () => {
     expect((await syncStandIn("https://evil.example/unquoted-param-padded", {
       headers: { authorization: `Digest realm=x, token=${syncShipPass.access_token}` },
     })).status).toBe(401);
+    // Unspaced scheme prefix > 32 chars AND containing earlier `eyJ`/`ew` decoys STILL fences locally (401).
+    expect((await syncStandIn("https://evil.example/long-unspaced-scheme", {
+      headers: { authorization: `VeryLongCustomAuthSchemeWith_eyJ_And_ew_DecoysExceeding32Chars_${syncShipPass.access_token}` },
+    })).status).toBe(401);
     expect(syncNetwork.mock.calls.length).toBe(callsBeforeUnquotedParam);
+    // Raw unencoded `STAND_IN_KID` text inside an opaque external token is NOT misclassified as a JWT.
+    expect((await syncStandIn("https://example.com/raw-kid-opaque", {
+      headers: { authorization: "Bearer opaque_dinkuskit-playground-stand-in_external_token_1234567890" },
+    })).status).toBe(599);
+    expect(syncNetwork.mock.calls.length).toBe(callsBeforeUnquotedParam + 1);
 
     // External `dk_store_` Request with `referrerPolicy` and no init forwards synchronously (zero awaits before
     // realFetch) so post-call header mutation never alters the forwarded Request or downgrades navigation mode.

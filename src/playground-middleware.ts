@@ -54,7 +54,10 @@ export const onRequest = defineMiddleware(async (context, next) => {
   }
   // Publish the single host-scoped Durable Object checkout binding/reservation store so
   // all visitors and Worker isolates serialize checkout attempts on one durable store.
-  const sharedCheckoutStore = resolveSharedPlaygroundCheckoutStore(runtimeEnv);
+  const sharedCheckoutStore = resolveSharedPlaygroundCheckoutStore(
+    runtimeEnv,
+    () => (context.locals as { __playgroundDb?: unknown }).__playgroundDb,
+  );
   if (sharedCheckoutStore) {
     publishPlaygroundCheckoutBindings(context.locals, sharedCheckoutStore);
   }

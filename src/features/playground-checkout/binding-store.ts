@@ -40,9 +40,12 @@ export type SharedCheckoutDoNamespace = {
 /**
  * Host-scoped durable checkout binding + reservation store backed by a single shared Durable Object
  * (`EmDashPreviewDB`) across all visitors and all Worker isolates on the playground deployment.
+ * Optionally reads unexpired pre-upgrade bindings from the visitor's legacy DB on miss (migrating
+ * them into the shared store on read), while all reservations and writes serialize strictly on the DO.
  */
 export function sharedPlaygroundCheckoutBindingStore(
   stub: SharedCheckoutSqlStub,
+  getLegacyDb?: () => unknown,
 ): PlaygroundCheckoutBindingStore {
   let schemaReady: Promise<void> | null = null;
   const ensureSchema = (): Promise<void> => {
@@ -60,6 +63,13 @@ export function sharedPlaygroundCheckoutBindingStore(
       });
     }
     return schemaReady;
+  };
+  const readReservationRow = async (attemptId: string): Promise<Record<string, unknown> | undefined> => {
+    const result = await stub.query(
+      "SELECT session_id, lease_id, revision, expires_at, committed FROM playground_checkout_reservations WHERE attempt_id = ?",
+      [attemptId],
+    );
+    return result.rows[0];
   };
   const makeSharedLease = (
     attemptId: string,
@@ -93,12 +103,8 @@ export function sharedPlaygroundCheckoutBindingStore(
       },
       async verify(nowFn: () => number = Date.now) {
         await ensureSchema();
-        const result = await stub.query(
-          "SELECT session_id, lease_id, revision, expires_at, committed FROM playground_checkout_reservations WHERE attempt_id = ?",
-          [attemptId],
-        );
+        const row = await readReservationRow(attemptId);
         const nowAfterRead = nowFn();
-        const row = result.rows[0];
         if (!row) return false;
         const rowCommitted = Number(row.committed) === 1;
         if (rowCommitted) {
@@ -113,17 +119,27 @@ export function sharedPlaygroundCheckoutBindingStore(
         );
       },
       async commitOwnership(expiresAt?: number) {
-        isCommitted = true;
         await ensureSchema();
         const nextRevision = crypto.randomUUID();
         const floorExpiry = expiresAt ?? (Date.now() + COMMITTED_RESERVATION_TTL_MS);
         const updated = await stub.query(
-          "UPDATE playground_checkout_reservations SET committed = 1, revision = ?, expires_at = CASE WHEN expires_at > ? THEN expires_at ELSE ? END WHERE attempt_id = ? AND revision = ?",
-          [nextRevision, floorExpiry, floorExpiry, attemptId, revision],
+          "UPDATE playground_checkout_reservations SET committed = 1, revision = ?, expires_at = CASE WHEN expires_at > ? THEN expires_at ELSE ? END WHERE attempt_id = ? AND session_id = ? AND (revision = ? OR committed = 1)",
+          [nextRevision, floorExpiry, floorExpiry, attemptId, sessionId, revision],
         );
-        if ((updated.changes ?? 0) > 0) {
+        let applied = typeof updated.changes === "number" ? updated.changes > 0 : false;
+        if (updated.changes === undefined) {
+          const after = await readReservationRow(attemptId);
+          applied = Boolean(after && Number(after.committed) === 1 && after.session_id === sessionId);
+          if (applied && typeof after?.revision === "string") {
+            revision = after.revision;
+          }
+        } else if (applied) {
           revision = nextRevision;
         }
+        if (!applied) {
+          throw new Error("Checkout attempt reservation lost");
+        }
+        isCommitted = true;
       },
     };
   };
@@ -135,20 +151,65 @@ export function sharedPlaygroundCheckoutBindingStore(
         [attemptId],
       );
       const row = result.rows[0];
-      if (!row || typeof row.session_id !== "string" || typeof row.expires_at !== "number") return null;
-      return {
-        recordKind: "playground-checkout-binding",
-        attemptId,
-        sessionId: row.session_id,
-        expiresAt: row.expires_at,
-      };
+      if (row && typeof row.session_id === "string" && typeof row.expires_at === "number") {
+        return {
+          recordKind: "playground-checkout-binding",
+          attemptId,
+          sessionId: row.session_id,
+          expiresAt: row.expires_at,
+        };
+      }
+      // Reconcile committed reservations (e.g. after an ambiguous dispatch or failed binding put)
+      // so the owning visitor can look up their attempt while other visitors stay rejected.
+      const resRow = await readReservationRow(attemptId);
+      if (
+        resRow &&
+        Number(resRow.committed) === 1 &&
+        typeof resRow.session_id === "string" &&
+        typeof resRow.expires_at === "number"
+      ) {
+        return {
+          recordKind: "playground-checkout-binding",
+          attemptId,
+          sessionId: resRow.session_id,
+          expiresAt: resRow.expires_at,
+        };
+      }
+      // Read fallback for unexpired pre-upgrade bindings stored in the visitor's legacy DB;
+      // opportunistically migrate into the shared DO without overwriting existing DO rows.
+      const legacyDb = getLegacyDb?.();
+      if (legacyDb) {
+        const legacyRecord = await playgroundCheckoutBindingStore(
+          legacyDb as ConstructorParameters<typeof PluginStorageRepository>[0],
+        ).get(attemptId).catch(() => null);
+        if (legacyRecord) {
+          await Promise.resolve(
+            stub.query(
+              "INSERT INTO playground_checkout_bindings (attempt_id, session_id, expires_at) VALUES (?, ?, ?) ON CONFLICT(attempt_id) DO NOTHING",
+              [attemptId, legacyRecord.sessionId, legacyRecord.expiresAt],
+            ),
+          ).catch(() => {});
+          return legacyRecord;
+        }
+      }
+      return null;
     },
     async put(attemptId, value) {
       await ensureSchema();
-      await stub.query(
-        "INSERT INTO playground_checkout_bindings (attempt_id, session_id, expires_at) VALUES (?, ?, ?) ON CONFLICT(attempt_id) DO UPDATE SET session_id = excluded.session_id, expires_at = excluded.expires_at",
+      const written = await stub.query(
+        "INSERT INTO playground_checkout_bindings (attempt_id, session_id, expires_at) VALUES (?, ?, ?) ON CONFLICT(attempt_id) DO UPDATE SET expires_at = excluded.expires_at WHERE playground_checkout_bindings.session_id = excluded.session_id",
         [attemptId, value.sessionId, value.expiresAt],
       );
+      if (written.changes === 0 || written.changes === undefined) {
+        const check = await stub.query(
+          "SELECT session_id FROM playground_checkout_bindings WHERE attempt_id = ?",
+          [attemptId],
+        );
+        const owner = check.rows[0]?.session_id;
+        if (owner !== value.sessionId) {
+          throw new Error("Checkout binding owned by another visitor");
+        }
+      }
     },
     async reserve(attemptId, sessionId, nowMs): Promise<PlaygroundCheckoutAttemptLease | null> {
       await ensureSchema();
@@ -159,15 +220,16 @@ export function sharedPlaygroundCheckoutBindingStore(
         "INSERT INTO playground_checkout_reservations (attempt_id, session_id, lease_id, revision, expires_at, committed) VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT(attempt_id) DO NOTHING",
         [attemptId, sessionId, leaseId, revision, expiresAt],
       );
-      if ((inserted.changes ?? 0) > 0) {
+      if (typeof inserted.changes === "number" && inserted.changes > 0) {
         return makeSharedLease(attemptId, sessionId, leaseId, revision, false);
       }
-      const existingResult = await stub.query(
-        "SELECT session_id, lease_id, revision, expires_at, committed FROM playground_checkout_reservations WHERE attempt_id = ?",
-        [attemptId],
-      );
-      const existing = existingResult.rows[0];
-      if (!existing || existing.session_id !== sessionId) return null;
+      const existing = await readReservationRow(attemptId);
+      if (!existing) return null;
+      // When the SQL stub omits `changes`, confirm our own fresh insert by matching our unique leaseId + revision.
+      if (existing.session_id === sessionId && existing.lease_id === leaseId && existing.revision === revision) {
+        return makeSharedLease(attemptId, sessionId, leaseId, revision, false);
+      }
+      if (existing.session_id !== sessionId) return null;
       // Never overwrite or allow deleting a committed ownership record; same-visitor retry gets a
       // non-deleting lease that preserves durable ownership even if the retry later fails.
       if (Number(existing.committed) === 1) {
@@ -184,8 +246,20 @@ export function sharedPlaygroundCheckoutBindingStore(
         "UPDATE playground_checkout_reservations SET lease_id = ?, revision = ?, expires_at = ? WHERE attempt_id = ? AND revision = ? AND session_id = ? AND committed = 0 AND expires_at <= ?",
         [leaseId, revision, expiresAt, attemptId, existing.revision, sessionId, nowMs],
       );
-      if ((reclaimed.changes ?? 0) === 0) return null;
-      return makeSharedLease(attemptId, sessionId, leaseId, revision, false);
+      if (typeof reclaimed.changes === "number") {
+        if (reclaimed.changes === 0) return null;
+        return makeSharedLease(attemptId, sessionId, leaseId, revision, false);
+      }
+      const afterReclaim = await readReservationRow(attemptId);
+      if (
+        afterReclaim &&
+        afterReclaim.session_id === sessionId &&
+        afterReclaim.lease_id === leaseId &&
+        afterReclaim.revision === revision
+      ) {
+        return makeSharedLease(attemptId, sessionId, leaseId, revision, false);
+      }
+      return null;
     },
   };
 }
@@ -240,27 +314,58 @@ export function playgroundCheckoutBindingStore(
         );
       },
       async commitOwnership(expiresAt?: number) {
-        isCommitted = true;
         const current = await reservations.getVersioned(attemptId);
-        if (!current || current.revision !== revision || current.value.sessionId !== sessionId) return;
+        if (!current || current.value.sessionId !== sessionId) {
+          throw new Error("Checkout attempt reservation lost");
+        }
+        if (current.value.committed !== true && current.revision !== revision) {
+          throw new Error("Checkout attempt reservation lost");
+        }
         const next: AttemptReservationRecord = {
           sessionId,
-          leaseId,
+          leaseId: current.value.leaseId,
           expiresAt: Math.max(current.value.expiresAt, expiresAt ?? (Date.now() + COMMITTED_RESERVATION_TTL_MS)),
           committed: true,
         };
-        const updated = await reservations.compareAndSet(attemptId, revision, next);
-        if (updated.applied) revision = updated.revision;
+        const updated = await reservations.compareAndSet(attemptId, current.revision, next);
+        if (!updated.applied) {
+          const after = await reservations.getVersioned(attemptId);
+          if (!after || after.value.committed !== true || after.value.sessionId !== sessionId) {
+            throw new Error("Checkout attempt reservation lost");
+          }
+          revision = after.revision;
+        } else {
+          revision = updated.revision;
+        }
+        isCommitted = true;
       },
     };
   };
   return {
     async get(attemptId) {
       const value = await repository.get(attemptId);
-      return value?.recordKind === "playground-checkout-binding" ? value : null;
+      if (value?.recordKind === "playground-checkout-binding") return value;
+      const res = await reservations.get(attemptId);
+      if (res?.committed === true) {
+        return {
+          recordKind: "playground-checkout-binding",
+          attemptId,
+          sessionId: res.sessionId,
+          expiresAt: res.expiresAt,
+        };
+      }
+      return null;
     },
     async put(attemptId, value) {
-      await repository.put(attemptId, value);
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const existing = await repository.getVersioned(attemptId);
+        if (existing && existing.value.recordKind === "playground-checkout-binding" && existing.value.sessionId !== value.sessionId) {
+          throw new Error("Checkout binding owned by another visitor");
+        }
+        const written = await repository.compareAndSet(attemptId, existing ? existing.revision : null, value);
+        if (written.applied) return;
+      }
+      throw new Error("Checkout binding write conflict");
     },
     async reserve(attemptId, sessionId, nowMs): Promise<PlaygroundCheckoutAttemptLease | null> {
       const leaseId = crypto.randomUUID();
@@ -289,12 +394,15 @@ export function playgroundCheckoutBindingStore(
   };
 }
 
-export function resolveSharedPlaygroundCheckoutStore(env: Record<string, unknown> | undefined): PlaygroundCheckoutBindingStore | undefined {
+export function resolveSharedPlaygroundCheckoutStore(
+  env: Record<string, unknown> | undefined,
+  getLegacyDb?: () => unknown,
+): PlaygroundCheckoutBindingStore | undefined {
   const ns = env?.PLAYGROUND_DB as Partial<SharedCheckoutDoNamespace> | undefined;
   if (typeof ns?.idFromName !== "function" || typeof ns.get !== "function") return undefined;
   const stub = ns.get(ns.idFromName(SHARED_CHECKOUT_DO_NAME));
   if (typeof stub?.query !== "function") return undefined;
-  return sharedPlaygroundCheckoutBindingStore(stub as SharedCheckoutSqlStub);
+  return sharedPlaygroundCheckoutBindingStore(stub as SharedCheckoutSqlStub, getLegacyDb);
 }
 
 /**
@@ -309,10 +417,14 @@ export function playgroundCheckoutBindingsFor(locals: unknown): PlaygroundChecko
   if (existing) return existing;
   if (!locals || typeof locals !== "object") return undefined;
   const scoped = locals as {
+    __playgroundDb?: unknown;
     __playgroundCheckoutDb?: unknown;
     __playgroundEnv?: Record<string, unknown>;
   };
-  const sharedFromDo = resolveSharedPlaygroundCheckoutStore(scoped.__playgroundEnv);
+  const sharedFromDo = resolveSharedPlaygroundCheckoutStore(
+    scoped.__playgroundEnv,
+    () => scoped.__playgroundDb,
+  );
   if (sharedFromDo) {
     publishPlaygroundCheckoutBindings(locals, sharedFromDo);
     return sharedFromDo;

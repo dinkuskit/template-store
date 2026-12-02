@@ -617,6 +617,127 @@ describe("playground visitor database state", () => {
       body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: d1BothFailStart.connection_id, code_verifier: d1BothFailVerifier }),
     }))).status).toBe(400);
 
+    // D1 exclusive delivery race: normal commit winner writes `delivered: false` and pauses BEFORE
+    // `claimDbConnectDelivery`; concurrent recovery wins 200 and normal winner returns 400 (ZERO duplicate delivery!).
+    const exclV = "d1-exclusive-delivery-race-verifier-0123456789";
+    const exclC = createHash("sha256").update(exclV).digest("base64url");
+    const exclStart = await runWithContext({ editMode: false, db } as never, async () =>
+      (await standIn("https://dinkuskit.com/api/store-connections", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship", code_challenge: exclC }),
+      })).json() as Promise<{ connection_id: string }>);
+    let exclCommitDone!: () => void;
+    const exclCommitReady = new Promise<void>((resolve) => { exclCommitDone = resolve; });
+    let releaseExclWinner!: () => void;
+    const exclWinnerGate = new Promise<void>((resolve) => { releaseExclWinner = resolve; });
+    let exclUpdates = 0;
+    const nonTxExclRaceDb: object = new Proxy(db as object, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return () => ({ execute: async () => { throw new Error("transactions are not supported"); } });
+        }
+        if (prop === "updateTable" && exclUpdates === 0) {
+          return (table: string) => {
+            const origUpd = (target as { updateTable: (t: string) => object }).updateTable;
+            return wrapBuilder(origUpd.call(target, table), async (exec) => {
+              exclUpdates += 1;
+              const r = await exec();
+              exclCommitDone();
+              await exclWinnerGate;
+              return r;
+            });
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const exclWinnerPromise = runWithContext({ editMode: false, db: nonTxExclRaceDb } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: exclStart.connection_id, code_verifier: exclV }),
+    }));
+    await exclCommitReady;
+    const exclRecoveryRes = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: exclStart.connection_id, code_verifier: exclV }),
+    }));
+    releaseExclWinner();
+    const exclWinnerRes = await exclWinnerPromise;
+    expect(exclRecoveryRes.status).toBe(200);
+    expect(exclWinnerRes.status).toBe(400);
+
+    // D1 recovery delivery-claim ambiguous ack: delivery claim commits `delivered: true, deliveryOwner`
+    // then throws -> readback recognizes `deliveryOwner` and STILL returns 200 (replay returns 400).
+    const recAckV = "d1-recovery-claim-ambiguous-ack-0123456789abcd";
+    const recAckC = createHash("sha256").update(recAckV).digest("base64url");
+    const recAckStart = await runWithContext({ editMode: false, db } as never, async () =>
+      (await standIn("https://dinkuskit.com/api/store-connections", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship", code_challenge: recAckC }),
+      })).json() as Promise<{ connection_id: string }>);
+    let recStage = 0;
+    let recFailSelect = false;
+    const nonTxRecSeedDb: object = new Proxy(db as object, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return () => ({ execute: async () => { throw new Error("transactions are not supported"); } });
+        }
+        if (prop === "updateTable" && recStage === 0) {
+          return (table: string) => {
+            const origUpd = (target as { updateTable: (t: string) => object }).updateTable;
+            return wrapBuilder(origUpd.call(target, table), async (exec) => {
+              await exec();
+              recStage = 1;
+              recFailSelect = true;
+              throw new Error("ambiguous commit ack");
+            });
+          };
+        }
+        if (prop === "selectFrom" && recFailSelect) {
+          return (table: string) => {
+            const origSel = (target as { selectFrom: (t: string) => object }).selectFrom;
+            return wrapBuilder(origSel.call(target, table), async () => {
+              recFailSelect = false;
+              throw new Error("readback failed");
+            });
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    expect((await runWithContext({ editMode: false, db: nonTxRecSeedDb } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: recAckStart.connection_id, code_verifier: recAckV }),
+    }))).status).toBe(503);
+    let deliveryClaimAckThrows = 0;
+    const nonTxRecClaimAckFailDb: object = new Proxy(db as object, {
+      get(target, prop, receiver) {
+        if (prop === "updateTable" && deliveryClaimAckThrows === 0) {
+          return (table: string) => {
+            const origUpd = (target as { updateTable: (t: string) => object }).updateTable;
+            return wrapBuilder(origUpd.call(target, table), async (exec) => {
+              await exec();
+              deliveryClaimAckThrows += 1;
+              throw new Error("ambiguous delivery-claim ack lost");
+            });
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const recAckRes = await runWithContext({ editMode: false, db: nonTxRecClaimAckFailDb } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: recAckStart.connection_id, code_verifier: recAckV }),
+    }));
+    expect(deliveryClaimAckThrows).toBe(1);
+    expect(recAckRes.status).toBe(200);
+    expect((await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: recAckStart.connection_id, code_verifier: recAckV }),
+    }))).status).toBe(400);
+
     // D1 delayed winner: Candidate A writes its candidate row and pauses BEFORE commit CAS;
     // 4 newer D1 redemptions commit first; delayed Candidate A then commits and enters the active 4!
     const delayedVerifier = "d1-delayed-winner-sort-order-0123456789abcdef";
@@ -1130,6 +1251,75 @@ describe("playground visitor database state", () => {
       expect(isoRetry).not.toBeNull();
       await isoRetry!.release();
       expect(await isolateStore2.reserve("att_shared_do_iso", "visitor-iso-2", isoNow + 240_000)).toBeNull();
+
+      // Shared DO `put` refuses overwriting an existing binding owned by another visitor.
+      await isolateStore1.put("att_shared_put_guard", {
+        recordKind: "playground-checkout-binding",
+        attemptId: "att_shared_put_guard",
+        sessionId: "visitor-iso-1",
+        expiresAt: isoNow + 1_800_000,
+      });
+      await expect(isolateStore2.put("att_shared_put_guard", {
+        recordKind: "playground-checkout-binding",
+        attemptId: "att_shared_put_guard",
+        sessionId: "visitor-iso-2",
+        expiresAt: isoNow + 1_800_000,
+      })).rejects.toThrow(/owned by another visitor/);
+
+      // Shared DO handles SQL stubs that omit `changes` on write results via ownership readback.
+      const noChangesStub: SharedCheckoutSqlStub = {
+        query(querySql, params = []) {
+          const stmt = sharedSqlite.prepare(querySql);
+          const isRead = /^\s*(SELECT|PRAGMA|EXPLAIN|WITH)\b/iu.test(querySql);
+          if (isRead) {
+            return { rows: stmt.all(...(params as (string | number | null)[])) as Record<string, unknown>[] };
+          }
+          stmt.run(...(params as (string | number | null)[]));
+          return { rows: [] };
+        },
+      };
+      const noChangesStore = sharedPlaygroundCheckoutBindingStore(noChangesStub);
+      const ncLease = await noChangesStore.reserve("att_no_changes_field", "visitor-nc", isoNow);
+      expect(ncLease).not.toBeNull();
+      await ncLease!.commitOwnership!(isoNow + 86_400_000);
+      await ncLease!.release();
+      expect(await noChangesStore.reserve("att_no_changes_field", "visitor-other", isoNow + 100)).toBeNull();
+
+      // Pre-upgrade legacy bindings stored in per-visitor DB remain readable and migrate into shared DO,
+      // and committed reservations (e.g. after HTTP 504 / failed put) allow owner lookup reconciliation.
+      const legacyBindingStore = playgroundCheckoutBindingStore(db as never);
+      await legacyBindingStore.put("att_legacy_pre_upgrade", {
+        recordKind: "playground-checkout-binding",
+        attemptId: "att_legacy_pre_upgrade",
+        sessionId: "visitor-legacy",
+        expiresAt: isoNow + 1_800_000,
+      });
+      const sharedWithLegacy = sharedPlaygroundCheckoutBindingStore(makeSqlStub(), () => db);
+      const migratedLegacy = await sharedWithLegacy.get("att_legacy_pre_upgrade");
+      expect(migratedLegacy?.sessionId).toBe("visitor-legacy");
+      // Owner can look up an attempt that only has a committed reservation (after HTTP 504).
+      const lookupNet = vi.fn(async () => Response.json({ attemptId: "att_504_reconcile", status: "pending" }));
+      const port504 = playgroundPaymentsFetch(dbCheckoutEnv, {
+        fetchImpl: vi.fn(async () => new Response("Gateway Timeout", { status: 504 })) as unknown as typeof fetch,
+      });
+      const res504 = await withCheckoutVisitor("203.0.113.7", "visitor-504", () =>
+        port504("https://payments.dinkuskit.com/v1/checkout/session", {
+          method: "POST",
+          body: JSON.stringify({ attemptId: "att_504_reconcile" }),
+        }), isolateStore1);
+      expect(res504.status).toBe(504);
+      expect(await isolateStore2.reserve("att_504_reconcile", "visitor-other", isoNow + 120_000)).toBeNull();
+      const lookupPort = playgroundPaymentsFetch(dbCheckoutEnv, { fetchImpl: lookupNet as unknown as typeof fetch });
+      expect((await withCheckoutVisitor("203.0.113.7", "visitor-504", () =>
+        lookupPort("https://payments.dinkuskit.com/v1/checkout/lookup", {
+          method: "POST",
+          body: JSON.stringify({ attemptId: "att_504_reconcile" }),
+        }), isolateStore2)).status).toBe(200);
+      await expect(withCheckoutVisitor("203.0.113.8", "visitor-other", () =>
+        lookupPort("https://payments.dinkuskit.com/v1/checkout/lookup", {
+          method: "POST",
+          body: JSON.stringify({ attemptId: "att_504_reconcile" }),
+        }), isolateStore2)).rejects.toThrow(/Checkout visitor mismatch/);
     } finally {
       sharedSqlite.close();
     }
@@ -1243,6 +1433,69 @@ describe("playground visitor database state", () => {
       expect(expNet).not.toHaveBeenCalled();
     } finally {
       await expLease!.release();
+    }
+
+    // 5) 2xx JSON `null` body locks ownership instead of crashing before ownership lock.
+    const null2xxPort = playgroundPaymentsFetch(dbCheckoutEnv, {
+      fetchImpl: vi.fn(async () => new Response("null", { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch,
+    });
+    await expect(withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      null2xxPort("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        body: JSON.stringify({ attemptId: "att_json_null_2xx" }),
+      }), baseFailPutStore)).rejects.toThrow(/Payments response invalid/);
+    expect(await baseFailPutStore.reserve("att_json_null_2xx", "visitor-b", Date.now() + 120_000)).toBeNull();
+
+    // 6) If durable `commitOwnership` fails pre-dispatch (storage outage), Payments is NEVER called.
+    const commitFailNet = vi.fn(async () => Response.json({ attemptId: "att_commit_fail", session: { expiresAt: Math.floor(Date.now() / 1000) + 1800 } }));
+    const commitFailLease = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      reserveCheckoutAttempt(dbCheckoutEnv, "/v1/checkout/session", JSON.stringify({ attemptId: "att_commit_fail" })),
+      baseFailPutStore);
+    expect(commitFailLease).not.toBeNull();
+    const brokenCommitLease = {
+      ...commitFailLease!,
+      async commitDurableOwnership() {
+        throw new Error("DO storage outage during pre-dispatch commit");
+      },
+    };
+    const commitFailPort = playgroundPaymentsFetch(dbCheckoutEnv, {
+      fetchImpl: commitFailNet as unknown as typeof fetch,
+      attemptLease: brokenCommitLease,
+    });
+    try {
+      await expect(withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+        commitFailPort("https://payments.dinkuskit.com/v1/checkout/session", {
+          method: "POST",
+          body: JSON.stringify({ attemptId: "att_commit_fail" }),
+        }), baseFailPutStore)).rejects.toThrow(/DO storage outage during pre-dispatch commit/);
+      expect(commitFailNet).not.toHaveBeenCalled();
+    } finally {
+      await commitFailLease!.release();
+    }
+
+    // 7) `deps.attemptLease` getter is read ONCE so an accessor cannot swap leases between check and use.
+    const singleReadLease = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      reserveCheckoutAttempt(dbCheckoutEnv, "/v1/checkout/session", JSON.stringify({ attemptId: "att_lease_once" })),
+      baseFailPutStore);
+    expect(singleReadLease).not.toBeNull();
+    let leaseGetterReads = 0;
+    const singleReadDeps = {
+      fetchImpl: vi.fn(async () => Response.json({ attemptId: "att_lease_once", session: { expiresAt: Math.floor(Date.now() / 1000) + 1800 } })) as unknown as typeof fetch,
+      get attemptLease() {
+        leaseGetterReads += 1;
+        return leaseGetterReads === 1 ? singleReadLease! : undefined;
+      },
+    };
+    const singleReadPort = playgroundPaymentsFetch(dbCheckoutEnv, singleReadDeps);
+    try {
+      expect((await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+        singleReadPort("https://payments.dinkuskit.com/v1/checkout/session", {
+          method: "POST",
+          body: JSON.stringify({ attemptId: "att_lease_once" }),
+        }), baseFailPutStore)).status).toBe(200);
+      expect(leaseGetterReads).toBe(1);
+    } finally {
+      await singleReadLease!.release();
     }
     // Replay on the first wrapper fails with 400 because compareAndDelete removed the pending record.
     const crossReplay = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
