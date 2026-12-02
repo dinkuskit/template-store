@@ -201,20 +201,23 @@ function token(
   });
 }
 
+function remainingTokenSeconds(exp: number): number {
+  return Math.floor(exp - Date.now() / 1000);
+}
+
 async function signFreshAccessToken(
   audience: string,
   scope: string,
   extraClaims?: Record<string, unknown>,
-): Promise<{ accessToken: string; expiresIn: number }> {
-  let signedAtSec = Math.floor(Date.now() / 1000);
-  let accessToken = await token(audience, scope, extraClaims, signedAtSec);
-  let expiresIn = signedAtSec + PASS_SECONDS - Math.floor(Date.now() / 1000);
-  if (expiresIn <= 0) {
-    signedAtSec = Math.floor(Date.now() / 1000);
-    accessToken = await token(audience, scope, extraClaims, signedAtSec);
-    expiresIn = Math.max(1, signedAtSec + PASS_SECONDS - Math.floor(Date.now() / 1000));
+): Promise<{ accessToken: string; exp: number; expiresIn: number } | null> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const signedAtSec = Math.floor(Date.now() / 1000);
+    const exp = signedAtSec + PASS_SECONDS;
+    const accessToken = await token(audience, scope, extraClaims, signedAtSec);
+    const expiresIn = remainingTokenSeconds(exp);
+    if (expiresIn > 0) return { accessToken, exp, expiresIn };
   }
-  return { accessToken, expiresIn };
+  return null;
 }
 
 const STAND_IN_KID_BYTES = encoder.encode(STAND_IN_KID);
@@ -477,9 +480,13 @@ function mintPendingConnectionId(expiresAt: number): string {
   return `${String(Math.max(0, Math.trunc(expiresAt))).padStart(16, "0")}_${random(32)}`;
 }
 
+const MAX_LOCAL_PENDING_CONNECTIONS = 1024;
+
 function pruneLocalPendingConnections(pendingConnections: Map<string, PendingConnection>, now: number): void {
+  // Insertion order matches monotonically non-decreasing `expiresAt`, so stop at the first live row (amortized O(1)).
   for (const [id, record] of pendingConnections) {
-    if (record.expiresAt <= now) pendingConnections.delete(id);
+    if (record.expiresAt > now) break;
+    pendingConnections.delete(id);
   }
 }
 
@@ -555,7 +562,7 @@ async function connect(
         return json({ error: "temporarily_unavailable" }, 503);
       }
       if (!stored) return json({ error: "temporarily_unavailable" }, 503);
-      if (snap.signal?.aborted) {
+      if (snap.signal?.aborted || Date.now() >= expiresAt) {
         await options.delete(pendingKey).catch(() => {});
         return json({ error: "temporarily_unavailable" }, 503);
       }
@@ -572,6 +579,9 @@ async function connect(
 
     const now = Date.now();
     pruneLocalPendingConnections(localState.pendingConnections, now);
+    if (localState.pendingConnections.size >= MAX_LOCAL_PENDING_CONNECTIONS) {
+      return json({ error: "temporarily_unavailable" }, 503);
+    }
     const expiresAt = now + CONNECT_MS;
     const connectionId = mintPendingConnectionId(expiresAt);
     localState.pendingConnections.set(connectionId, {
@@ -629,6 +639,7 @@ async function connectToken(
 
     const client = SERVICES[clientId];
     const db = getRequestContext()?.db as Db | undefined;
+    let signed: { accessToken: string; exp: number; expiresIn: number } | null;
     if (db) {
       const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
       const pendingKey = pendingDbOptionKey(parsedExpiresAt, connectionId);
@@ -660,6 +671,24 @@ async function connectToken(
       if (record.expiresAt > now + CONNECT_MS) {
         return json({ error: "invalid_request" }, 400);
       }
+      // Sign BEFORE consuming the pending record so a signing error or pre-commit abort leaves
+      // the pending record intact and retryable, and never ticks tour progress prematurely.
+      try {
+        signed = await signFreshAccessToken(client.connectAudience, `${client.service}:admin`);
+      } catch {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
+      if (!signed || snap.signal?.aborted) {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
+      const beforeConsume = Date.now();
+      if (beforeConsume >= record.expiresAt) {
+        await options.compareAndDelete(pendingKey, found.revision).catch(() => {});
+        return json({ error: "expired_token" }, 400);
+      }
+      if (record.expiresAt > beforeConsume + CONNECT_MS) {
+        return json({ error: "invalid_request" }, 400);
+      }
       // Atomic single-use deletion: strictly one caller across concurrent isolates can consume
       // this revision; once deleted by redemption or expiry sweep, compareAndDelete always fails.
       let consumed: boolean;
@@ -672,7 +701,7 @@ async function connectToken(
         return json({ error: "invalid_request" }, 400);
       }
       // Re-check expiry after consuming so a request paused past expiry (with no intervening sweep)
-      // never mints credentials; the expired row is already deleted.
+      // never returns credentials; the expired row is already deleted.
       const postNow = Date.now();
       if (postNow >= record.expiresAt) {
         return json({ error: "expired_token" }, 400);
@@ -709,14 +738,47 @@ async function connectToken(
       if (snap.signal?.aborted) {
         return json({ error: "temporarily_unavailable" }, 503);
       }
-      localState.pendingConnections.delete(connectionId);
-      pruneLocalPendingConnections(localState.pendingConnections, now);
+      // Sign BEFORE deleting the pending ID so a signing error or abort leaves the ID retryable.
+      try {
+        signed = await signFreshAccessToken(client.connectAudience, `${client.service}:admin`);
+      } catch {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
+      if (!signed || snap.signal?.aborted) {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
+      const beforeConsume = Date.now();
+      if (beforeConsume >= record.expiresAt) {
+        localState.pendingConnections.delete(connectionId);
+        return json({ error: "expired_token" }, 400);
+      }
+      if (record.expiresAt > beforeConsume + CONNECT_MS) {
+        return json({ error: "invalid_request" }, 400);
+      }
+      // Map.delete is synchronous and atomic across concurrent calls that raced across `await signFreshAccessToken`.
+      if (!localState.pendingConnections.delete(connectionId)) {
+        return json({ error: "invalid_request" }, 400);
+      }
+      pruneLocalPendingConnections(localState.pendingConnections, beforeConsume);
     }
 
-    // Sign AFTER all D1 awaits and report exact remaining lifetime so callers never cache an expired token.
-    const { accessToken, expiresIn } = await signFreshAccessToken(client.connectAudience, `${client.service}:admin`);
+    // Recompute exact floored remaining lifetime AFTER all DB awaits; refresh once if expired.
+    let expiresIn = remainingTokenSeconds(signed.exp);
+    if (expiresIn <= 0) {
+      try {
+        const refreshed = await signFreshAccessToken(client.connectAudience, `${client.service}:admin`);
+        if (!refreshed) return json({ error: "temporarily_unavailable" }, 503);
+        signed = refreshed;
+        expiresIn = remainingTokenSeconds(signed.exp);
+      } catch {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
+    }
+    if (expiresIn <= 0) {
+      return json({ error: "temporarily_unavailable" }, 503);
+    }
     return json({
-      access_token: accessToken,
+      access_token: signed.accessToken,
       token_type: "Bearer",
       expires_in: expiresIn,
       site_id: PLAYGROUND_SITE_ID,
@@ -749,13 +811,27 @@ async function storePass(clientId: ClientId, snap: RequestMeta, localBody: Local
     if (clientId === "dinkus-commerce-emdash" && body.scope === "payments:checkout") {
       const config = readPaymentsConfig(env);
       if (!playgroundCheckoutConfigured(env) || !config) return json({ error: "service_not_enabled" }, 403);
-      const { accessToken, expiresIn } = await signFreshAccessToken("dinkus-payments", "payments:checkout", { playground_checkout: true });
-      if (snap.signal?.aborted) return json({ error: "temporarily_unavailable" }, 503);
-      return json({ access_token: accessToken, token_type: "Bearer", expires_in: expiresIn });
+      let signed: { accessToken: string; exp: number; expiresIn: number } | null;
+      try {
+        signed = await signFreshAccessToken("dinkus-payments", "payments:checkout", { playground_checkout: true });
+      } catch {
+        return json({ error: "temporarily_unavailable" }, 503);
+      }
+      if (!signed || snap.signal?.aborted) return json({ error: "temporarily_unavailable" }, 503);
+      const expiresIn = remainingTokenSeconds(signed.exp);
+      if (expiresIn <= 0) return json({ error: "temporarily_unavailable" }, 503);
+      return json({ access_token: signed.accessToken, token_type: "Bearer", expires_in: expiresIn });
     }
-    const { accessToken, expiresIn } = await signFreshAccessToken(body.audience as string, body.scope as string);
-    if (snap.signal?.aborted) return json({ error: "temporarily_unavailable" }, 503);
-    return json({ access_token: accessToken, token_type: "Bearer", expires_in: expiresIn });
+    let signed: { accessToken: string; exp: number; expiresIn: number } | null;
+    try {
+      signed = await signFreshAccessToken(body.audience as string, body.scope as string);
+    } catch {
+      return json({ error: "temporarily_unavailable" }, 503);
+    }
+    if (!signed || snap.signal?.aborted) return json({ error: "temporarily_unavailable" }, 503);
+    const expiresIn = remainingTokenSeconds(signed.exp);
+    if (expiresIn <= 0) return json({ error: "temporarily_unavailable" }, 503);
+    return json({ access_token: signed.accessToken, token_type: "Bearer", expires_in: expiresIn });
   } finally {
     releaseLocalReader(localBody, Boolean(snap.signal?.aborted));
   }
@@ -977,7 +1053,7 @@ async function guardedPayments(
   env: Record<string, unknown>,
   input: RequestInfo | URL,
   snap: RequestMeta,
-  options: { swapRealPass?: boolean; lockedLocalBody?: LocalBodySnapshot } = {},
+  options: { swapRealPass?: boolean; standInExp?: number; lockedLocalBody?: LocalBodySnapshot } = {},
 ): Promise<Response> {
   const unavailable = () => json({ error: { code: "UNAVAILABLE", message: "Playground checkout is unavailable." } }, 503);
   if (snap.signal?.aborted) {
@@ -1097,8 +1173,14 @@ async function guardedPayments(
   delete (outboundInit as RequestInitWithDuplex).duplex;
   if (options.swapRealPass) {
     if (snap.signal?.aborted) return unavailable();
+    if (options.standInExp !== undefined && Date.now() / 1000 >= options.standInExp) {
+      return json({ error: "invalid_token" }, 401);
+    }
     const realPass = await getStorePass(config);
     if (snap.signal?.aborted || !realPass) return unavailable();
+    if (options.standInExp !== undefined && Date.now() / 1000 >= options.standInExp) {
+      return json({ error: "invalid_token" }, 401);
+    }
     outboundHeaders.set("authorization", `Bearer ${realPass}`);
   }
   try {
@@ -1687,19 +1769,51 @@ function passThroughInitFrom(rawInit: RequestInitSnapshot, headers: Headers, for
   };
 }
 
+function cleanForwardedRequest(req: Request, rawInit: RequestInitSnapshot): Request {
+  // When caller passes a replacement body on an already-used Request, construct a fresh plain Request
+  // from native slots (without the used body) so `realFetch(cleanReq, forwardedInit)` accepts it.
+  if (rawInit.body !== undefined && readRequestBodyUsed(req)) {
+    const mode = readRequestMode(req);
+    const cache = readRequestCache(req);
+    return new Request(readRequestUrl(req), {
+      method: readRequestMethod(req),
+      headers: cloneHeadersFrom(undefined, req),
+      signal: readRequestSignal(req),
+      redirect: readRequestRedirect(req),
+      credentials: readRequestCredentials(req),
+      integrity: readRequestIntegrity(req),
+      referrer: readRequestReferrer(req),
+      referrerPolicy: readRequestReferrerPolicy(req),
+      keepalive: readRequestKeepalive(req),
+      ...(cache !== undefined ? { cache } : {}),
+      ...(mode !== undefined && mode !== "navigate" ? { mode } : {}),
+    });
+  }
+  // `new Request(req)` copies all native internal slots (including `mode: "navigate"` and undisturbed body stream)
+  // into a clean plain `Request` with an isolated `Headers` copy and zero subclass/shadowed own properties.
+  // Preserve `referrerPolicy` when set (Undici resets it to "" on 1-arg `new Request(req)`), unless `mode === "navigate"`.
+  const referrerPolicy = readRequestReferrerPolicy(req);
+  if (referrerPolicy && readRequestMode(req) !== "navigate") {
+    return new Request(req, { referrerPolicy });
+  }
+  return new Request(req);
+}
+
 function passThroughToRealFetch(realFetch: typeof fetch, input: RequestInfo | URL, snap: RequestMeta): Promise<Response> {
   if (!snap.hasEffectiveInit) {
-    return snap.isRequest ? realFetch(input) : realFetch(snap.href);
+    return snap.isRequest ? realFetch(cleanForwardedRequest(input as Request, snap.rawInit)) : realFetch(snap.href);
   }
   // When forwarding a non-empty init on a Request, include the frozen `snap.headers` snapshot so
   // nested getters inside `cf`/etc. cannot mutate `input.headers` after classification.
   const forwardedInit = passThroughInitFrom(snap.rawInit, snap.headers, snap.isRequest);
-  return snap.isRequest ? realFetch(input, forwardedInit) : realFetch(snap.href, forwardedInit);
+  return snap.isRequest
+    ? realFetch(cleanForwardedRequest(input as Request, snap.rawInit), forwardedInit)
+    : realFetch(snap.href, forwardedInit);
 }
 
 type CapturedRequest =
   | Readonly<{ kind: "parsed"; snap: RequestMeta }>
-  | Readonly<{ kind: "unparsed"; rawHref: string; headers: Headers; authInfo: AuthClassification; rawInit: RequestInitSnapshot; hasEffectiveInit: boolean; isRequest: boolean }>;
+  | Readonly<{ kind: "unparsed"; rawHref: string; headers: Headers; authInfo: AuthClassification; rawInit: RequestInitSnapshot; hasEffectiveInit: boolean; isRequest: boolean; isStringInput: boolean }>;
 
 function extractHeadersEntries(candidate: Headers): Array<[string, string]> | null {
   try {
@@ -1752,6 +1866,7 @@ function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined)
       rawHref = String(input);
     }
   }
+  const isStringInput = typeof input === "string";
   const isRequest = req !== null;
   const headers = cloneHeadersFrom(rawHeaders, req);
   const authorization = headers.get("authorization");
@@ -1760,7 +1875,7 @@ function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined)
   try {
     url = new URL(rawHref);
   } catch {
-    return { kind: "unparsed", rawHref, headers, authInfo, rawInit, hasEffectiveInit, isRequest };
+    return { kind: "unparsed", rawHref, headers, authInfo, rawInit, hasEffectiveInit, isRequest, isStringInput };
   }
   const hostname = canonicalHostname(url);
   const origin = canonicalOrigin(url);
@@ -1960,11 +2075,20 @@ export function playgroundDinkusKitFetch(
       if (captured.authInfo.hasStandInJwt || captured.authInfo.hasStandInKey) {
         return json({ error: "invalid_token" }, 401);
       }
+      // Fail closed on non-string, non-native inputs whose stringification is not a valid URL
+      // (such as a separately branded foreign Request stringifying to "[object Request]").
+      if (!captured.isStringInput && !captured.isRequest) {
+        throw new TypeError("Failed to parse URL from non-native fetch input");
+      }
       if (!captured.hasEffectiveInit) {
-        return captured.isRequest ? realFetch(input) : realFetch(captured.rawHref);
+        return captured.isRequest
+          ? realFetch(cleanForwardedRequest(input as Request, captured.rawInit))
+          : realFetch(captured.rawHref);
       }
       const forwardedInit = passThroughInitFrom(captured.rawInit, captured.headers, captured.isRequest);
-      return captured.isRequest ? realFetch(input, forwardedInit) : realFetch(captured.rawHref, forwardedInit);
+      return captured.isRequest
+        ? realFetch(cleanForwardedRequest(input as Request, captured.rawInit), forwardedInit)
+        : realFetch(captured.rawHref, forwardedInit);
     }
     const { snap } = captured;
     const { url, hostname, origin, canonicalHref, method, authInfo } = snap;
@@ -2068,7 +2192,11 @@ export function playgroundDinkusKitFetch(
               releaseLocalReader(localBody, false);
               return json({ error: "invalid_token" }, 401);
             }
-            return await guardedPayments(realFetch, env, input, snap, { swapRealPass: true, lockedLocalBody: localBody });
+            return await guardedPayments(realFetch, env, input, snap, {
+              swapRealPass: true,
+              standInExp: claims.exp as number,
+              lockedLocalBody: localBody,
+            });
           }
           if (origin !== PAYMENTS_ORIGIN) {
             releaseLocalReader(localBody, false);

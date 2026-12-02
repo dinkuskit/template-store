@@ -868,17 +868,31 @@ describe("slice B state-machine guards", () => {
     expect(syncSnapshots[2]?.auth).toBe("Bearer foreign.iter.token");
     expect(syncSnapshots[2]?.custom).toBe("preserved");
 
-    // Untouched Request (init === undefined OR empty {}) passes straight to realFetch(input) with NO second argument,
-    // preserving inherited referrerPolicy and navigation mode; Worker `cf` options pass through unchanged.
-    const navReq = new Request("https://example.com/page", { referrerPolicy: "strict-origin" });
-    Object.defineProperty(navReq, "mode", { value: "navigate" });
-    const navRes = await syncStandIn(navReq);
+    // Untouched Request (init === undefined OR empty {}) forwards a clean isolated plain Request with NO second argument,
+    // preserving inherited referrerPolicy and isolating Headers from post-call caller mutation; Worker `cf` passes through unchanged.
+    const navReq = new Request("https://example.com/page", {
+      referrerPolicy: "strict-origin",
+      headers: { authorization: "Bearer foreign.before.mut" },
+    });
+    const navPromise = syncStandIn(navReq);
+    // Post-call mutation of caller's original Request.headers must not affect the forwarded clean Request.
+    navReq.headers.set("authorization", `Bearer ${shipKey}`);
+    const navRes = await navPromise;
     expect(navRes.status).toBe(599);
-    expect(syncNetwork.mock.calls[3]).toEqual([navReq]);
+    expect(syncNetwork.mock.calls[3]).toHaveLength(1);
+    const forwardedNavReq = syncNetwork.mock.calls[3]![0] as Request;
+    expect(Object.getPrototypeOf(forwardedNavReq)).toBe(Request.prototype);
+    expect(forwardedNavReq.url).toBe("https://example.com/page");
+    expect(forwardedNavReq.referrerPolicy).toBe("strict-origin");
+    expect(forwardedNavReq.headers.get("authorization")).toBe("Bearer foreign.before.mut");
 
     const emptyInitReq = new Request("https://example.com/page-empty-init", { referrerPolicy: "strict-origin" });
     expect((await syncStandIn(emptyInitReq, {})).status).toBe(599);
-    expect(syncNetwork.mock.calls[4]).toEqual([emptyInitReq]);
+    expect(syncNetwork.mock.calls[4]).toHaveLength(1);
+    const forwardedEmptyInitReq = syncNetwork.mock.calls[4]![0] as Request;
+    expect(Object.getPrototypeOf(forwardedEmptyInitReq)).toBe(Request.prototype);
+    expect(forwardedEmptyInitReq.url).toBe("https://example.com/page-empty-init");
+    expect(forwardedEmptyInitReq.referrerPolicy).toBe("strict-origin");
 
     const cfOptions = { cacheTtl: 60, cacheEverything: true };
     let cfReads = 0;
@@ -939,8 +953,20 @@ describe("slice B state-machine guards", () => {
     expect(mutatingToStringCalls).toBe(1);
     expect(syncNetwork.mock.calls.at(-1)).toEqual(["https://example.com/first-string"]);
 
+    // A separately branded foreign Request whose String(input) is "[object Request]" fails closed with TypeError
+    // instead of downgrading to realFetch("[object Request]") as a GET string.
+    const foreignBrandedProto = {};
+    Object.defineProperty(foreignBrandedProto, Symbol.toStringTag, { value: "Request" });
+    Object.defineProperty(foreignBrandedProto, "url", { get: () => "https://example.com/foreign-post" });
+    Object.defineProperty(foreignBrandedProto, "method", { get: () => "POST" });
+    const foreignBrandedReq = Object.create(foreignBrandedProto) as Request;
+    const callsBeforeForeignBranded = syncNetwork.mock.calls.length;
+    await expect(syncStandIn(foreignBrandedReq)).rejects.toThrow(TypeError);
+    expect(syncNetwork.mock.calls.length).toBe(callsBeforeForeignBranded);
+
     // Genuine multi-level Request subclasses pass native brand checks, preserve POST/headers/body,
-    // and never invoke subclass prototype getters (e.g. overridden url/headers/cache) after classification.
+    // never invoke subclass prototype getters (url/headers/cache), AND forward a clean plain Request so
+    // property-reading transports never observe overridden subclass getters.
     let subclassGetterCalls = 0;
     class SubRequest extends Request {
       override get url(): string {
@@ -958,7 +984,18 @@ describe("slice B state-machine guards", () => {
         return new Headers({ authorization: "Bearer override.headers" });
       }
     }
-    const subclassNetwork = vi.fn(async () => new Response("ok", { status: 599 }));
+    const subclassObserved: { protoIsPlain: boolean; url: string; method: string; auth: string | null; body: string }[] = [];
+    const subclassNetwork = vi.fn(async (input: RequestInfo | URL) => {
+      const forwarded = input as Request;
+      subclassObserved.push({
+        protoIsPlain: Object.getPrototypeOf(forwarded) === Request.prototype,
+        url: forwarded.url,
+        method: forwarded.method,
+        auth: forwarded.headers.get("authorization"),
+        body: await forwarded.text(),
+      });
+      return new Response("ok", { status: 599 });
+    });
     const subclassStandIn = playgroundDinkusKitFetch(subclassNetwork as unknown as typeof fetch, {
       env: () => ENABLED_CHECKOUT_ENV,
       origin: () => "https://playground.dinkuskit.com",
@@ -971,7 +1008,13 @@ describe("slice B state-machine guards", () => {
     expect((await subclassStandIn(deepSubReq)).status).toBe(599);
     expect(subclassGetterCalls).toBe(0);
     expect(subclassNetwork).toHaveBeenCalledTimes(1);
-    expect(subclassNetwork).toHaveBeenLastCalledWith(deepSubReq);
+    expect(subclassObserved).toEqual([{
+      protoIsPlain: true,
+      url: "https://example.com/subclass-post",
+      method: "POST",
+      auth: "Bearer genuine.subclass",
+      body: JSON.stringify({ ok: true }),
+    }]);
 
     const deepSubPaymentsReq = new DeepSubRequest("https://payments.dinkuskit.com/v1/checkout/session", {
       method: "POST",
@@ -981,6 +1024,33 @@ describe("slice B state-machine guards", () => {
     expect((await subclassStandIn(deepSubPaymentsReq)).status).toBe(503);
     expect(subclassGetterCalls).toBe(0);
     expect(subclassNetwork).toHaveBeenCalledTimes(1);
+
+    // No-DB local pendingConnections enforces an O(1)-pruned 1024-entry cap (returning 503 when saturated,
+    // then accepting new Connects once expired entries are pruned).
+    const capStandIn = standInHarness(ENABLED_CHECKOUT_ENV).standIn;
+    const capBaseMs = Date.now();
+    const capClock = vi.spyOn(Date, "now").mockReturnValue(capBaseMs);
+    const capChallenge = pkcePair("cap_test").challenge;
+    for (let i = 0; i < 1024; i += 1) {
+      const res = await capStandIn("https://dinkuskit.com/api/store-connections", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: capChallenge }),
+      });
+      expect(res.status).toBe(200);
+    }
+    expect((await capStandIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: capChallenge }),
+    })).status).toBe(503);
+    capClock.mockReturnValue(capBaseMs + 6 * 60_000);
+    expect((await capStandIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: capChallenge }),
+    })).status).toBe(200);
+    capClock.mockRestore();
 
     // Shadowed Request.url and Request.headers accessors cannot bypass Payments or local-credential checks.
     const syncCallsBeforeHttp = syncNetwork.mock.calls.length;
@@ -1394,6 +1464,39 @@ describe("slice B state-machine guards", () => {
         duplex: "half",
       } as RequestInit), bindings);
     expect(disturbedRes.status).toBe(503);
+
+    // 3l) If a local checkout stand-in JWT expires while a slow body stream is being read,
+    //     guardedPayments rejects with 401 before exchanging or dispatching a real Payments pass.
+    const commerceKey = await standInStoreKey("dinkus-commerce-emdash");
+    const checkoutPassRes = await enabledStandIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${commerceKey}` },
+      body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "payments:checkout", audience: "dinkus-payments" }),
+    });
+    expect(checkoutPassRes.status).toBe(200);
+    const checkoutPass = await checkoutPassRes.json() as { access_token: string };
+    const slowBaseNow = Date.now();
+    let slowClockNow = slowBaseNow;
+    const slowClockSpy = vi.spyOn(Date, "now").mockImplementation(() => slowClockNow);
+    const expiringStream = new ReadableStream<Uint8Array>({
+      pull(streamController) {
+        // Advance clock past the 300s JWT exp while reading the body stream.
+        slowClockNow = slowBaseNow + 305_000;
+        streamController.enqueue(new TextEncoder().encode(JSON.stringify({ attemptId: "att_expired_mid_stream" })));
+        streamController.close();
+      },
+    });
+    const networkCallsBeforeSlowExp = enabledNetwork.mock.calls.length;
+    const slowExpiredRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${checkoutPass.access_token}` },
+        body: expiringStream,
+        duplex: "half",
+      } as RequestInit), bindings);
+    slowClockSpy.mockRestore();
+    expect(slowExpiredRes.status).toBe(401);
+    expect(enabledNetwork.mock.calls.length).toBe(networkCallsBeforeSlowExp);
 
     // 4) Already-aborted Request signal refuses before pulling a stalled body AND cancels the producer (including valid stand-in auth).
     const abortedValidController = new AbortController();

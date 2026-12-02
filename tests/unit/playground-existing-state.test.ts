@@ -12,7 +12,7 @@ import { ContentRepository, createSettingsAccess, OptionsRepository, PluginStora
 import { runMigrations } from "emdash/db";
 import { createDialect } from "emdash/db/sqlite";
 import { Kysely } from "kysely";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ORDERS_COLLECTION,
@@ -234,7 +234,17 @@ describe("playground visitor database state", () => {
     }));
     expect(deleteDownToken.status).toBe(503);
 
-    // Retry on healthy DB succeeds across the second wrapper, sweeps all 68 expired rows, and advertises exact expires_in.
+    // Signing failure BEFORE compareAndDelete returns 503 and leaves the pending connection intact and retryable.
+    const signFailSpy = vi.spyOn(crypto.subtle, "sign").mockRejectedValueOnce(new Error("subtle sign down"));
+    const signFailedToken = await runWithContext({ editMode: false, db } as never, () => secondWrapper("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started2.connection_id, code_verifier: verifier2 }),
+    }));
+    signFailSpy.mockRestore();
+    expect(signFailedToken.status).toBe(503);
+
+    // Retry on healthy DB succeeds across the second wrapper, sweeps all 68 expired rows, and advertises floored remaining expires_in.
+    const beforeExchangeMs = Date.now();
     const secondExchanged = await runWithContext({ editMode: false, db } as never, () => secondWrapper("https://dinkuskit.com/api/store-connections/token", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started2.connection_id, code_verifier: verifier2 }),
@@ -243,7 +253,7 @@ describe("playground visitor database state", () => {
     const exchangedBody = await secondExchanged.json() as { access_token: string; expires_in: number };
     const jwtPayload = JSON.parse(Buffer.from(exchangedBody.access_token.split(".")[1]!, "base64url").toString("utf8")) as { iat: number; exp: number };
     expect(exchangedBody.expires_in).toBeGreaterThan(0);
-    expect(exchangedBody.expires_in).toBeLessThanOrEqual(jwtPayload.exp - jwtPayload.iat);
+    expect(exchangedBody.expires_in).toBeLessThanOrEqual(Math.floor(jwtPayload.exp - beforeExchangeMs / 1000));
     // Replay on the first wrapper fails with 400 because compareAndDelete removed the pending record.
     const crossReplay = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST", headers: { "content-type": "application/json" },
@@ -252,6 +262,24 @@ describe("playground visitor database state", () => {
     expect(crossReplay.status).toBe(400);
     const remainingPending = await optionsRepo.getByPrefix("plugin:dinkuskit-playground:connect-pending:");
     expect([...remainingPending.keys()].sort()).toEqual([liveKey1, liveKey2].sort());
+
+    // If Connect resumes past expiresAt after D1 setIfAbsent, it cleans up the expired pending row and returns 503.
+    const realDateNow = Date.now.bind(Date);
+    let nowCalls = 0;
+    const baseMs = realDateNow();
+    const slowInsertNowSpy = vi.spyOn(Date, "now").mockImplementation(() => {
+      nowCalls += 1;
+      // Call 1: pruneDbPendingConnections, Call 2: expiresAt = now + 5m, Call 3+: jumped past expiresAt after insert
+      return nowCalls <= 2 ? baseMs : baseMs + 6 * 60_000;
+    });
+    const staleAfterInsert = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: challenge }),
+    }));
+    slowInsertNowSpy.mockRestore();
+    expect(staleAfterInsert.status).toBe(503);
+    const afterStaleCleanup = await optionsRepo.getByPrefix("plugin:dinkuskit-playground:connect-pending:");
+    expect([...afterStaleCleanup.keys()].sort()).toEqual([liveKey1, liveKey2].sort());
 
     // A DB outage during Connect or token read returns retryable 503 instead of rejecting fetch.
     const brokenDb = {
