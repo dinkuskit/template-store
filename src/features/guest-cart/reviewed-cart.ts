@@ -15,7 +15,7 @@ export const REVIEWED_CART_CHANGED_MESSAGE =
   "Your cart changed since this page was shown. Review the updated items below, then continue to place your order.";
 
 const UNIT_MINOR = /^(0|[1-9][0-9]{0,15})$/u;
-const TOKEN_SHAPE = /^review:[0-9a-f]{8}:\d+$/u;
+const TOKEN_SHAPE = /^review:[0-9a-f]{64}:\d+$/u;
 
 function unitOf(snapshot: GuestCartCatalogSnapshot | undefined): string {
   if (snapshot?.found && snapshot.price.listable) {
@@ -28,7 +28,9 @@ function unitOf(snapshot: GuestCartCatalogSnapshot | undefined): string {
 /** The canonical cart identity: revision, item ids, quantities, unit prices and total. */
 function canonicalReview(cart: ServerCart, snapshots: readonly GuestCartCatalogSnapshot[]): string {
   const byId = new Map(snapshots.map((snapshot) => [snapshot.id, snapshot]));
-  const sorted = [...cart.lines].sort((a, b) => a.catalogItemId.localeCompare(b.catalogItemId));
+  const sorted = [...cart.lines].sort((a, b) =>
+    a.catalogItemId < b.catalogItemId ? -1 : a.catalogItemId > b.catalogItemId ? 1 : 0,
+  );
   let subtotal = 0n;
   let priced = true;
   const lines = sorted.map((line) => {
@@ -37,21 +39,21 @@ function canonicalReview(cart: ServerCart, snapshots: readonly GuestCartCatalogS
     else subtotal += BigInt(unit) * BigInt(line.quantity);
     return `${line.catalogItemId}:${line.quantity}:${unit}`;
   });
-  return `v1|${cart.version}|USD|${lines.join("|")}|${priced ? subtotal.toString() : "unpriced"}`;
+  return `v2|${cart.version}|USD|${lines.join("|")}|${priced ? subtotal.toString() : "unpriced"}`;
 }
 
-/** The deterministic stamp for the cart as Commerce holds it now. */
-export function reviewedCartFingerprint(
+/** The deterministic SHA-256 stamp for the cart as Commerce holds it now. */
+export async function reviewedCartFingerprint(
   cart: ServerCart,
   snapshots: readonly GuestCartCatalogSnapshot[],
-): string {
+): Promise<string> {
   const canonical = canonicalReview(cart, snapshots);
-  let hash = 2166136261;
-  for (let index = 0; index < canonical.length; index += 1) {
-    hash ^= canonical.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `review:${(hash >>> 0).toString(16).padStart(8, "0")}:${cart.lines.length}`;
+  const bytes = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical)),
+  );
+  let hex = "";
+  for (let i = 0; i < bytes.length; i += 1) hex += bytes[i]!.toString(16).padStart(2, "0");
+  return `review:${hex}:${cart.lines.length}`;
 }
 
 /** The stamp the checkout form submitted, or null when the form or the stamp is missing or malformed. */

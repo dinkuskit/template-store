@@ -17,6 +17,7 @@ import {
   playgroundAttemptBelongsToVisitor,
   playgroundCheckoutBindingsFromLocals,
 } from "../playground-checkout/binding-auth.js";
+import { REVIEWED_CART_CHANGED_MESSAGE } from "./reviewed-cart.js";
 
 /**
  * The shopper's cart lives in Commerce (commerce-server-cart-20261113). The store site holds the cart's key in
@@ -67,6 +68,7 @@ export const CART_ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
   PRODUCT_UNAVAILABLE: "That item is sold out or no longer for sale.",
   CHECKOUT_FROZEN: "Your cart is held while a payment is open. Return to secure checkout to pay, or wait for it to expire.",
   CONTENTION: "Your cart changed in another tab. Check it and try again.",
+  REVIEWED_CART_MISMATCH: REVIEWED_CART_CHANGED_MESSAGE,
   INVALID_CART: "That cart change could not be made.",
   INVALID_INPUT: "That cart change could not be made.",
   CART_FULL: `A cart holds up to ${GUEST_CART_MAX_LINES} items and ${GUEST_CART_MAX_QUANTITY} of each.`,
@@ -437,6 +439,7 @@ export async function startServerCheckout(
   contact: GuestCheckoutContact,
   news = false,
   addons: readonly AddonAnswer[] = [],
+  reviewToken?: string,
 ): Promise<ServerCartResult> {
   const key = readCartKey(ctx.cookies);
   if (!key) return failure("NO_CART");
@@ -446,7 +449,13 @@ export async function startServerCheckout(
     if (await checkoutLimited(ctx.request, limiter)) return failure("RATE_LIMITED");
   }
   // news: the shopper ticked "Email me with news and offers" (commerce-abandoned-cart-email-20261122).
-  const body = { contact, ...(news ? { news: true } : {}), ...(addons.length ? { addons } : {}) };
+  // reviewToken: the reviewed-cart stamp Commerce checks atomically while freezing the attempt (#287).
+  const body = {
+    contact,
+    ...(news ? { news: true } : {}),
+    ...(addons.length ? { addons } : {}),
+    ...(reviewToken ? { reviewToken } : {}),
+  };
   // With a coupon's answer, checkout starts through Commerce's add-ons door, which checks every line's price again.
   const answer = await callCommerce(ctx, addons.length ? "addons" : "start", body, key);
   if (!answer.ok) {

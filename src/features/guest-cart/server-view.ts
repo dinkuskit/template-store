@@ -78,7 +78,7 @@ export async function loadServerCartPage(ctx: ServerCartContext, checkoutAdmitte
     result,
     view,
     snapshots,
-    reviewToken: reviewedCartFingerprint(
+    reviewToken: await reviewedCartFingerprint(
       result.cart ?? { lines: [], version: null, expiresAt: 0, itemCount: 0 },
       snapshots ?? [],
     ),
