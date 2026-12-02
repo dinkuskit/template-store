@@ -1,5 +1,5 @@
 import { visitorIp } from "../playground-checkout/index.js";
-import { cartKeyId, readCartKey, trustedStoreOrigin, type ServerCartContext } from "../guest-cart/server-cart.js";
+import { cartKeyId, readCartKey, trustedStoreOrigin, type ServerCartContext, type ServerCartResult } from "../guest-cart/server-cart.js";
 import type { ServerCartPage } from "../guest-cart/server-view.js";
 import { askCoupons, couponsInstalled, releaseCoupons, type AddonAnswer, type CouponResult } from "./index.js";
 import { couponLines } from "./lines.js";
@@ -69,4 +69,29 @@ export async function checkCoupons(
     // prices: anything less waits for the shopper rather than starting checkout without the discount shown.
     ok: asked.codes.length === codes.length && applied.length === codes.length && (!applied.length || asked.answer !== null),
   };
+}
+
+/**
+ * Gives this Pay's held uses back when the checkout it just started will never take payment. The only word for
+ * that is Commerce's own: its start answer for this attempt is `released-retry` naming the attempt as its retry
+ * fence (`retryAfter === attemptId`), which Commerce returns only after the attempt is durably released, as
+ * when Payments confirms no payment session was created. Every other answer keeps the hold: a payment page or
+ * a paid order needs it, `recoverable-failure` may still create its session, and a refused or unavailable
+ * start leaves this attempt's outcome unknown. The hold's `ref` goes along so only this attempt's hold is
+ * released, and a failed release is left to the hold's own lapse rather than failing checkout.
+ * The `ref` is required: without it the call would read as a cart-wide release and could delete a
+ * successor hold for this cart (or, with the wrong cart, another cart's). No `ref` releases nothing.
+ */
+export async function releaseCouponsAfterReleasedCheckout(
+  ctx: ServerCartContext,
+  page: ServerCartPage,
+  answer: AddonAnswer | null,
+  started: ServerCartResult,
+): Promise<void> {
+  if (!answer || typeof answer.ref !== "string" || !answer.ref || !started.ok) return;
+  const { state, attemptId, retryAfter } = started.checkout;
+  if (state !== "released-retry" || !attemptId || retryAfter !== attemptId) return;
+  const cart = page.result.ok ? cartKeyId(readCartKey(ctx.cookies)) : null;
+  if (!cart) return;
+  await releaseCoupons(trustedStoreOrigin(ctx), cart, answer.ref);
 }
