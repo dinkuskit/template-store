@@ -37,7 +37,8 @@ function publicShipBy(availability: Record<string, unknown>): { shipBy?: string 
 const MINOR = /^(0|[1-9][0-9]{0,15})$/u;
 
 function usdMinor(value: unknown): string | null {
-  return object(value) && value.currency === "USD" && typeof value.minor === "string" && MINOR.test(value.minor)
+  return object(value) && value.currency === "USD" && typeof value.minor === "string" &&
+    MINOR.test(value.minor) && Number.isSafeInteger(Number(value.minor))
     ? value.minor : null;
 }
 

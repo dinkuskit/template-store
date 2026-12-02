@@ -140,21 +140,28 @@ async function verifyStandInBearer(authorization: string | null, expected: Stand
   const payloadBytes = bytesFromBase64Url(parts[1]);
   const signature = bytesFromBase64Url(parts[2]);
   if (!headBytes || !payloadBytes || !signature) return "foreign";
+  let head: unknown;
   try {
-    const head: unknown = JSON.parse(new TextDecoder().decode(headBytes));
-    if (!isPlainObject(head) || head.alg !== "ES256" || head.kid !== STAND_IN_KID) return "foreign";
-    if (head.typ !== undefined && head.typ !== "JWT") return "foreign";
+    head = JSON.parse(new TextDecoder().decode(headBytes));
+  } catch {
+    return "foreign";
+  }
+  if (!isPlainObject(head) || head.kid !== STAND_IN_KID) return "foreign";
+  if (head.alg !== "ES256" || (head.typ !== undefined && head.typ !== "JWT")) return "foreign";
+  let verified: boolean;
+  try {
     const { publicKey } = await key();
-    const verified = await crypto.subtle.verify(
+    verified = await crypto.subtle.verify(
       { name: "ECDSA", hash: "SHA-256" },
       publicKey,
       arrayBufferOf(signature),
       arrayBufferOf(encoder.encode(`${parts[0]}.${parts[1]}`)),
     );
-    if (!verified) return "foreign";
   } catch {
-    return "foreign";
+    // Once this stand-in's kid is matched, a verifier failure must fail closed locally rather than leak to realFetch.
+    return "rejected";
   }
+  if (!verified) return "foreign";
   try {
     const claims: unknown = JSON.parse(new TextDecoder().decode(payloadBytes));
     if (!isPlainObject(claims)) return "rejected";
@@ -290,9 +297,47 @@ function hasBearerAuth(authorization: string | null): boolean {
   return authorization !== null && /^Bearer\s+\S+$/iu.test(authorization.trim());
 }
 
-async function readBoundedRequestText(request: Request, limit: number): Promise<string | null> {
-  const declared = request.headers.get("content-length");
-  if (declared !== null && (!/^\d+$/u.test(declared) || Number(declared) > limit)) {
+/** Checks whether the UTF-8 encoding of `value` exceeds `limit` bytes without allocating the encoded buffer. */
+function exceedsUtf8Bytes(value: string, limit: number): boolean {
+  if (value.length > limit) return true;
+  if (value.length * 3 <= limit) return false;
+  let bytes = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+    if (bytes > limit) return true;
+  }
+  return false;
+}
+
+function hasOversizedContentLength(headers: Headers, limit: number): boolean {
+  const declared = headers.get("content-length");
+  if (declared === null) return false;
+  const trimmed = declared.trim();
+  return !/^\d+$/u.test(trimmed) || Number(trimmed) > limit;
+}
+
+async function readBoundedRequestText(
+  request: Request,
+  effectiveHeaders: Headers,
+  limit: number,
+  signal: AbortSignal | null | undefined,
+): Promise<string | null> {
+  if (signal?.aborted || hasOversizedContentLength(effectiveHeaders, limit)) {
     request.body?.cancel().catch(() => {});
     return null;
   }
@@ -300,10 +345,32 @@ async function readBoundedRequestText(request: Request, limit: number): Promise<
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
+  let aborted = false;
+  let onAbort: (() => void) | undefined;
+  const abortPromise = signal
+    ? new Promise<null>((resolve) => {
+        onAbort = () => {
+          aborted = true;
+          reader.cancel().catch(() => {});
+          resolve(null);
+        };
+        if (signal.aborted) {
+          onAbort();
+        } else {
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+      })
+    : null;
   try {
     while (true) {
-      const next = await reader.read();
+      const readPromise = reader.read();
+      const next = abortPromise ? await Promise.race([readPromise, abortPromise]) : await readPromise;
+      if (next === null || aborted) {
+        readPromise.catch(() => {});
+        return null;
+      }
       if (next.done) break;
+      if (next.value.byteLength === 0) continue;
       size += next.value.byteLength;
       if (size > limit) {
         reader.cancel().catch(() => {});
@@ -312,7 +379,12 @@ async function readBoundedRequestText(request: Request, limit: number): Promise<
       chunks.push(next.value);
     }
   } finally {
-    reader.releaseLock();
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore if reader lock cannot be released while a cancelled read settles.
+    }
   }
   const bytes = new Uint8Array(size);
   let offset = 0;
@@ -346,6 +418,9 @@ async function guardedPayments(
   if (!hasBearerAuth(authorization)) return unavailable();
   const signal = init?.signal !== undefined ? init.signal : input instanceof Request ? input.signal : undefined;
   if (signal?.aborted) return unavailable();
+  const effectiveHeaders = new Headers(
+    init?.headers !== undefined ? init.headers : input instanceof Request ? input.headers : undefined,
+  );
 
   const isBinding = url.pathname === "/v1/checkout-binding" || url.pathname === "/v1/existing-binding";
   if (isBinding) {
@@ -353,7 +428,7 @@ async function guardedPayments(
     try {
       return await playgroundPaymentsFetch(env, { fetchImpl: realFetch })(
         url.href,
-        normalizePaymentsInit(input, init, undefined),
+        normalizePaymentsInit(input, init, effectiveHeaders, undefined),
       );
     } catch {
       return unavailable();
@@ -370,15 +445,16 @@ async function guardedPayments(
     if (body.byteLength > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
     body = new TextDecoder().decode(body);
   } else if (typeof body === "string") {
-    if (encoder.encode(body).byteLength > MAX_PAYMENTS_REQUEST_BYTES) return unavailable();
-  } else if (body === undefined && input instanceof Request) {
+    if (exceedsUtf8Bytes(body, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
+  } else if ((body === undefined || body === null) && input instanceof Request) {
+    if (hasOversizedContentLength(effectiveHeaders, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
     let cloned: Request;
     try {
       cloned = input.clone();
     } catch {
       return unavailable();
     }
-    const text = await readBoundedRequestText(cloned, MAX_PAYMENTS_REQUEST_BYTES).catch(() => null);
+    const text = await readBoundedRequestText(cloned, effectiveHeaders, MAX_PAYMENTS_REQUEST_BYTES, signal).catch(() => null);
     if (text === null) return unavailable();
     body = text;
   }
@@ -386,7 +462,7 @@ async function guardedPayments(
   try {
     return await playgroundPaymentsFetch(env, { fetchImpl: realFetch })(
       url.href,
-      normalizePaymentsInit(input, init, body),
+      normalizePaymentsInit(input, init, effectiveHeaders, body),
     );
   } catch {
     return unavailable();
@@ -589,25 +665,39 @@ function headerOf(input: RequestInfo | URL, init: RequestInit | undefined, name:
   return input instanceof Request ? input.headers.get(name) : null;
 }
 
-/** Normalizes a Request + RequestInit per Fetch semantics: init.headers replaces input.headers; signal/redirect/method are preserved. */
+/** Normalizes a Request + RequestInit per Fetch semantics: init.headers replaces input.headers; Request policies are preserved. */
 function normalizePaymentsInit(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
+  headers: Headers,
   body: BodyInit | null | undefined,
 ): RequestInit {
   if (!(input instanceof Request)) {
-    return { ...init, ...(body !== undefined ? { body } : {}) };
+    return { ...init, headers, ...(body !== undefined ? { body } : {}) };
   }
-  const headers = new Headers(init?.headers !== undefined ? init.headers : input.headers);
   const method = init?.method ?? input.method;
   const signal = init?.signal !== undefined ? init.signal : input.signal;
   const redirect = init?.redirect ?? input.redirect;
+  const credentials = init?.credentials ?? input.credentials;
+  const mode = init?.mode ?? input.mode;
+  const integrity = init?.integrity !== undefined ? init.integrity : input.integrity || undefined;
+  const referrer = init?.referrer !== undefined
+    ? init.referrer
+    : input.referrer && input.referrer !== "about:client" ? input.referrer : undefined;
+  const referrerPolicy = init?.referrerPolicy !== undefined ? init.referrerPolicy : input.referrerPolicy || undefined;
+  const keepalive = init?.keepalive !== undefined ? init.keepalive : input.keepalive ? true : undefined;
   const normalized: RequestInit = {
     ...init,
     method,
     headers,
     signal,
     redirect,
+    ...(credentials !== undefined ? { credentials } : {}),
+    ...(mode !== undefined ? { mode } : {}),
+    ...(integrity !== undefined ? { integrity } : {}),
+    ...(referrer !== undefined ? { referrer } : {}),
+    ...(referrerPolicy !== undefined ? { referrerPolicy } : {}),
+    ...(keepalive !== undefined ? { keepalive } : {}),
     ...(body !== undefined ? { body } : {}),
   };
   if (init?.cache !== undefined) {

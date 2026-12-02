@@ -335,6 +335,16 @@ describe("slice B state-machine guards", () => {
     expect(forgedShip.status).toBe(599);
     expect(network).toHaveBeenCalledTimes(1);
 
+    // Verifier exception on a recognized STAND_IN_KID must fail closed locally (401) and never leak to realFetch.
+    network.mockClear();
+    const verifySpy = vi.spyOn(crypto.subtle, "verify").mockRejectedValueOnce(new Error("crypto failure"));
+    const verifyErrorShip = await standIn("https://ship.dinkuskit.com/v1/admin/orders", {
+      headers: { authorization: `Bearer ${shipPass.access_token}` },
+    });
+    expect(verifyErrorShip.status).toBe(401);
+    expect(network).not.toHaveBeenCalled();
+    verifySpy.mockRestore();
+
     // Expired pass rejection: advancing the clock past exp causes genuine stand-in passes to be rejected.
     network.mockClear();
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301_000);
@@ -451,13 +461,17 @@ describe("slice B state-machine guards", () => {
     expect(badRouteRes.status).toBe(503);
     expect(badRouteBody.wasPulled()).toBe(false);
 
-    // 3) Valid guarded checkout Request with init.headers replacing input.headers preserves input.signal and drops input headers.
+    // 3) Valid guarded checkout Request with init.headers replacing input.headers preserves Request policies
+    //    (signal, integrity, credentials, mode) and drops discarded input headers (including an oversized Content-Length).
     const controller = new AbortController();
     const validReq = new Request("https://payments.dinkuskit.com/v1/checkout/session", {
       method: "POST",
-      headers: { authorization: "Bearer old.pass", "x-req-only": "must-not-leak" },
+      headers: { authorization: "Bearer old.pass", "x-req-only": "must-not-leak", "content-length": "9999999" },
       body: JSON.stringify({ attemptId: "att_hdr_replace" }),
       signal: controller.signal,
+      integrity: "sha256-test-integrity",
+      credentials: "omit",
+      mode: "same-origin",
     });
     const okRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
       enabledStandIn(validReq, { headers: { authorization: "Bearer new.pass", "x-init-only": "present" } }), bindings);
@@ -469,9 +483,69 @@ describe("slice B state-machine guards", () => {
     expect(forwardedHeaders.get("x-req-only")).toBeNull();
     expect(forwardedHeaders.get("x-dinkus-client-ip")).toBe("203.0.113.7");
     expect(capturedInits[0]!.signal).toBe(validReq.signal);
+    expect(capturedInits[0]!.integrity).toBe("sha256-test-integrity");
+    expect(capturedInits[0]!.credentials).toBe("omit");
+    expect(capturedInits[0]!.mode).toBe("same-origin");
     expect(capturedInits[0]!.signal?.aborted).toBe(false);
     controller.abort();
     expect(capturedInits[0]!.signal?.aborted).toBe(true);
+
+    // 3b) init.body === null inherits Request's body per Fetch semantics.
+    const nullBodyReq = new Request("https://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass" },
+      body: JSON.stringify({ attemptId: "att_null_init_body" }),
+    });
+    const nullBodyRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn(nullBodyReq, { body: null }), bindings);
+    expect(nullBodyRes.status).toBe(200);
+
+    // 3c) Oversized replacement Content-Length in init.headers refuses BEFORE pulling from a stalled stream.
+    const oversizedHdrBody = stalledStream();
+    const oversizedHdrReq = new Request("https://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass" },
+      body: oversizedHdrBody.stream,
+      duplex: "half",
+    } as RequestInit);
+    const oversizedHdrRes = await Promise.race([
+      withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+        enabledStandIn(oversizedHdrReq, {
+          headers: { authorization: "Bearer real.pass", "content-length": "999999" },
+        }), bindings),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("stalled on oversized replacement Content-Length")), 500)),
+    ]);
+    expect(oversizedHdrRes.status).toBe(503);
+    expect(oversizedHdrBody.wasPulled()).toBe(false);
+
+    // 3d) Aborting the Request signal WHILE a stream read is stalled cancels promptly without hanging.
+    const midReadController = new AbortController();
+    const midReadBody = stalledStream();
+    const midReadReq = new Request("https://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: "Bearer real.pass" },
+      body: midReadBody.stream,
+      duplex: "half",
+      signal: midReadController.signal,
+    } as RequestInit);
+    const midReadPromise = withCheckoutVisitor("203.0.113.7", "visitor-a", () => enabledStandIn(midReadReq), bindings);
+    setTimeout(() => midReadController.abort(), 15);
+    const midReadRes = await Promise.race([
+      midReadPromise,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("stalled after mid-read abort")), 500)),
+    ]);
+    expect(midReadRes.status).toBe(503);
+
+    // 3e) Oversized string body is refused cleanly without reaching upstream.
+    const callsBeforeBigString = enabledNetwork.mock.calls.length;
+    const bigStringRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass" },
+        body: "a".repeat(128 * 1024 + 1),
+      }), bindings);
+    expect(bigStringRes.status).toBe(503);
+    expect(enabledNetwork.mock.calls.length).toBe(callsBeforeBigString);
 
     // 4) Already-aborted Request signal refuses before buffering a stalled body.
     const abortedController = new AbortController();
@@ -511,6 +585,8 @@ describe("slice B state-machine guards", () => {
       "https://cdn.example/media/%2e%2e/secret.png",
       "https://cdn.example/media/%2e./secret.png",
       "https://cdn.example/media/%252e%252e/secret.png",
+      `https://cdn.example/media/${"%25".repeat(16)}2e${"%25".repeat(16)}2e/secret.png`,
+      "https://cdn.example/media/%25_%252e%252e/secret.png",
       "https://cdn.example/media/..%5csecret.png",
       "https://cdn.example/media/a%2fb.png",
       "https://cdn.example/media/./hat.png",
@@ -677,6 +753,13 @@ describe("slice B state-machine guards", () => {
                 sku: "HAT",
                 availability: { status: "in-stock", listable: true, sellable: true },
                 price: { currency: "USD", minor: "9".repeat(40) },
+              },
+              {
+                id: "unsafe_safe_int",
+                name: "Oversized Safe Int",
+                sku: "BIG",
+                availability: { status: "in-stock", listable: true, sellable: true },
+                price: { currency: "USD", minor: "9007199254740993" },
               },
               {
                 id: "mug",

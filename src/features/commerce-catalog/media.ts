@@ -114,19 +114,25 @@ function hasTraversalSegment(pathname: string): boolean {
   for (const rawSegment of pathname.split("/")) {
     if (rawSegment === "." || rawSegment === "..") return true;
     let current = rawSegment;
-    for (let round = 0; round < 16; round += 1) {
+    let stabilized = false;
+    for (let round = 0; round < 8; round += 1) {
       let decoded: string;
       try {
         decoded = decodeURIComponent(current);
       } catch {
-        if (round === 0) return true;
+        if (round === 0 || /%[0-9A-Fa-f]{2}/u.test(current)) return true;
+        stabilized = true;
         break;
       }
       if (/[/\\\u0000-\u001f\u007f]/u.test(decoded)) return true;
       if (decoded === "." || decoded === "..") return true;
-      if (decoded === current) break;
+      if (decoded === current) {
+        stabilized = true;
+        break;
+      }
       current = decoded;
     }
+    if (!stabilized) return true;
   }
   return false;
 }
