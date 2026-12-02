@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { runInNewContext } from "node:vm";
 import type { APIContext } from "astro";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CatalogIntegrityProbeRecord } from "@dinkuskit/commerce";
@@ -874,8 +875,28 @@ describe("slice B state-machine guards", () => {
     expect(syncNetwork.mock.calls[4]).toEqual([emptyInitReq]);
 
     const cfOptions = { cacheTtl: 60, cacheEverything: true };
-    expect((await syncStandIn("https://example.com/cf-opts", { cf: cfOptions } as RequestInit)).status).toBe(599);
+    let cfReads = 0;
+    const oneShotCfInit = {
+      get cf() {
+        cfReads += 1;
+        return cfReads === 1 ? cfOptions : undefined;
+      },
+    } as RequestInit;
+    expect((await syncStandIn("https://example.com/cf-opts", oneShotCfInit)).status).toBe(599);
+    expect(cfReads).toBe(1);
     expect((syncNetwork.mock.calls[5]![1] as RequestInit & { cf?: unknown })?.cf).toBe(cfOptions);
+
+    // An init getter mutating Request.headers runs BEFORE header classification so it cannot smuggle a local credential.
+    const callsBeforeGetterMut = syncNetwork.mock.calls.length;
+    const mutatedReq = new Request("https://evil.example/getter-mut");
+    const mutatingInit = {
+      get cf() {
+        mutatedReq.headers.set("authorization", `Bearer ${shipKey}`);
+        return { cacheTtl: 30 };
+      },
+    } as RequestInit;
+    expect((await syncStandIn(mutatedReq, mutatingInit)).status).toBe(401);
+    expect(syncNetwork.mock.calls.length).toBe(callsBeforeGetterMut);
 
     // Shadowed Request.url and Request.headers accessors cannot bypass Payments or local-credential checks.
     const syncCallsBeforeHttp = syncNetwork.mock.calls.length;
@@ -1431,6 +1452,50 @@ describe("slice B state-machine guards", () => {
         method: "POST",
         headers: { authorization: "Bearer real.pass" },
         body: oversizedSpoofedBlob,
+      }), bindings)).status).toBe(503);
+
+    // 8) Stream chunk with shadowed byteLength = 0 cannot bypass the 128 KiB stream cap.
+    const shadowedChunkStream = new ReadableStream<Uint8Array>({
+      start(c) {
+        const bigChunk = new Uint8Array(128 * 1024 + 64).fill(0x20);
+        Object.defineProperty(bigChunk, "byteLength", { get: () => 0 });
+        c.enqueue(bigChunk);
+        c.enqueue(new TextEncoder().encode(JSON.stringify({ attemptId: "att_after_big_chunk" })));
+        c.close();
+      },
+    });
+    expect((await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass" },
+        body: shadowedChunkStream,
+        duplex: "half",
+      } as RequestInit), bindings)).status).toBe(503);
+
+    // 9) Cross-realm DataView bodies are accepted when within 128 KiB and rejected when oversized.
+    const crossRealmSmall = runInNewContext(
+      `(() => {
+        const text = JSON.stringify({ attemptId: "att_cross_realm_dv" });
+        const bytes = new Uint8Array(text.length);
+        for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+        return new DataView(bytes.buffer);
+      })()`,
+    ) as DataView<ArrayBuffer>;
+    const crossRealmRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass" },
+        body: crossRealmSmall,
+      }), bindings);
+    expect(crossRealmRes.status).toBe(200);
+    expect((await crossRealmRes.json() as { attemptId: string }).attemptId).toBe("att_cross_realm_dv");
+
+    const crossRealmBig = runInNewContext(`new DataView(new ArrayBuffer(${128 * 1024 + 64}))`) as DataView<ArrayBuffer>;
+    expect((await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      enabledStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: "Bearer real.pass" },
+        body: crossRealmBig,
       }), bindings)).status).toBe(503);
   });
 

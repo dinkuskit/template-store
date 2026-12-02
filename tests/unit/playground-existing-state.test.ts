@@ -159,24 +159,44 @@ describe("playground visitor database state", () => {
     // Finish Payments' pretend Connect through the stand-in, inside the visitor's request.
     const network = async () => new Response("network", { status: 599 });
     const standIn = playgroundDinkusKitFetch(network as unknown as typeof fetch, { env: () => ({}), origin: () => "https://playground.dinkuskit.com" });
+    // Concurrent first Connects on a fresh DB agree on one atomic MAC secret (neither invalidates the other).
     const verifier = "existing-state-pkce-verifier-0123456789abcdef";
     const challenge = createHash("sha256").update(verifier).digest("base64url");
-    const started = await runWithContext({ editMode: false, db } as never, async () =>
-      (await standIn("https://dinkuskit.com/api/store-connections", {
+    const verifier2 = "existing-state-pkce-verifier-fedcba9876543210";
+    const challenge2 = createHash("sha256").update(verifier2).digest("base64url");
+    const [started, started2] = await Promise.all([
+      runWithContext({ editMode: false, db } as never, async () =>
+        (await standIn("https://dinkuskit.com/api/store-connections", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: challenge }),
+        })).json() as Promise<{ connection_id: string }>),
+      runWithContext({ editMode: false, db } as never, async () =>
+        (await standIn("https://dinkuskit.com/api/store-connections", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: challenge2 }),
+        })).json() as Promise<{ connection_id: string }>),
+    ]);
+    // Atomic DB single-use claim: two concurrent exchanges of the same connection_id yield strictly one 200 and one 400.
+    const [r1, r2] = await Promise.all([
+      runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments", code_challenge: challenge }),
-      })).json() as Promise<{ connection_id: string }>);
-    const exchanged = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+        body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started.connection_id, code_verifier: verifier }),
+      })),
+      runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started.connection_id, code_verifier: verifier }),
+      })),
+    ]);
+    expect([r1.status, r2.status].sort()).toEqual([200, 400]);
+    // Second concurrent Connect's ID also validates under the shared winning MAC secret, and an expired DB marker is pruned.
+    const optionsRepo = new OptionsRepository(db as never);
+    await optionsRepo.set("plugin:dinkuskit-playground:connect-redeemed:stale_marker", String(Date.now() - 1000));
+    const secondExchanged = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started.connection_id, code_verifier: verifier }),
+      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started2.connection_id, code_verifier: verifier2 }),
     }));
-    expect(exchanged.status).toBe(200);
-    // DB-persisted single-use redemption rejects a replay even across wrappers.
-    const replayed = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client_id: "dinkus-payments-emdash", connection_id: started.connection_id, code_verifier: verifier }),
-    }));
-    expect(replayed.status).toBe(400);
+    expect(secondExchanged.status).toBe(200);
+    expect(await optionsRepo.get("plugin:dinkuskit-playground:connect-redeemed:stale_marker")).toBeNull();
 
     // The visitor's own paid order and practice label.
     await new PluginStorageRepository<Record<string, unknown>>(db as never, COMMERCE_PLUGIN_ID, ORDERS_COLLECTION, [])

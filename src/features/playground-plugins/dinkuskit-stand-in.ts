@@ -442,15 +442,28 @@ const CLIENT_IDS: readonly ClientId[] = [
   "dinkus-commerce-emdash",
 ];
 
-/** Process-local CSPRNG fallback when neither PAYMENTS_STORE_KEY nor a request DB is present (never a hardcoded constant). */
-const PROCESS_CONNECT_MAC_KEY = crypto.getRandomValues(new Uint8Array(32));
+/** Lazily initialized CSPRNG fallback when neither PAYMENTS_STORE_KEY nor a request DB is present (zero global-scope randomness). */
+let lazyFallbackConnectMacKey: Uint8Array | null = null;
 const redeemedConnections = new Map<string, number>();
-const inFlightRedemptions = new Set<string>();
 
 function pruneRedeemedConnections(now: number): void {
   for (const [id, expiresAt] of redeemedConnections) {
     if (expiresAt <= now) redeemedConnections.delete(id);
   }
+}
+
+async function pruneDbRedeemedConnections(
+  options: OptionsRepository,
+  prefix: string,
+  now: number,
+): Promise<void> {
+  const existing = await options.getByPrefix(prefix, { limit: 64 });
+  const expired: string[] = [];
+  for (const [name, value] of existing) {
+    const expiresAt = Number(value);
+    if (!Number.isFinite(expiresAt) || expiresAt <= now) expired.push(name);
+  }
+  if (expired.length > 0) await options.deleteMany(expired);
 }
 
 async function resolveConnectMacKey(env: Record<string, unknown>, createIfMissing: boolean): Promise<Uint8Array | null> {
@@ -461,17 +474,24 @@ async function resolveConnectMacKey(env: Record<string, unknown>, createIfMissin
   if (db) {
     const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
     const optionKey = `plugin:${STAND_IN}:connect-mac-secret`;
-    const existing = await options.get(optionKey);
-    if (typeof existing === "string") {
-      const decoded = bytesFromBase64Url(existing);
-      if (decoded && decoded.byteLength === 32) return decoded;
-    }
+    const readSecret = async (): Promise<Uint8Array | null> => {
+      const value = await options.get(optionKey);
+      if (typeof value !== "string") return null;
+      const decoded = bytesFromBase64Url(value);
+      return decoded && decoded.byteLength === 32 ? decoded : null;
+    };
+    const existing = await readSecret();
+    if (existing) return existing;
     if (!createIfMissing) return null;
     const generated = crypto.getRandomValues(new Uint8Array(32));
-    await options.set(optionKey, base64url(generated));
-    return generated;
+    // Atomic INSERT OR IGNORE so concurrent first Connects agree on the single winning secret.
+    const inserted = await options.setIfAbsent(optionKey, base64url(generated));
+    return inserted ? generated : await readSecret();
   }
-  return PROCESS_CONNECT_MAC_KEY;
+  if (createIfMissing && lazyFallbackConnectMacKey === null) {
+    lazyFallbackConnectMacKey = crypto.getRandomValues(new Uint8Array(32));
+  }
+  return lazyFallbackConnectMacKey;
 }
 
 /**
@@ -573,7 +593,6 @@ async function connect(snap: RequestMeta, localBody: LocalBodySnapshot, env: Rec
 
 /** The business owner's Approve is pretend: the first check after Connect finds it approved. */
 async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot, env: Record<string, unknown>): Promise<Response> {
-  let claimedConnectionId: string | null = null;
   try {
     if (snap.signal?.aborted) {
       releaseLocalReader(localBody, true);
@@ -605,42 +624,42 @@ async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot, env
     if (!verified.ok) {
       return json({ error: verified.expired ? "expired_token" : "invalid_request" }, 400);
     }
-    const now = Date.now();
-    pruneRedeemedConnections(now);
-    if (redeemedConnections.has(connectionId) || inFlightRedemptions.has(connectionId)) {
-      return json({ error: "invalid_request" }, 400);
-    }
-    inFlightRedemptions.add(connectionId);
-    claimedConnectionId = connectionId;
-
-    const db = getRequestContext()?.db as Db | undefined;
-    const redeemedOptionKey = `plugin:${STAND_IN}:connect-redeemed:${base64url(sha256Sync(connectionId))}`;
-    if (db) {
-      const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
-      if ((await options.get(redeemedOptionKey)) !== null) {
-        return json({ error: "invalid_request" }, 400);
-      }
-      if (snap.signal?.aborted) {
-        return json({ error: "temporarily_unavailable" }, 503);
-      }
-    }
 
     const client = SERVICES[clientId];
-    // Sign the access token before committing state so an abort before commit leaves
-    // zero committed state and allows the caller to retry cleanly.
+    // Sign the access token BEFORE committing single-use redemption so a pre-commit abort
+    // or failed durable write leaves zero committed state and allows the caller to retry cleanly.
     const accessToken = await token(client.connectAudience, `${client.service}:admin`);
     if (snap.signal?.aborted) {
       return json({ error: "temporarily_unavailable" }, 503);
     }
 
-    // Commit single-use redemption and connected state; once committed, always return 200
-    // so committed state is never hidden behind a 503.
-    redeemedConnections.set(connectionId, verified.expiresAt);
+    const db = getRequestContext()?.db as Db | undefined;
     if (db) {
       const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
-      await options.set(redeemedOptionKey, String(verified.expiresAt));
+      const redeemedPrefix = `plugin:${STAND_IN}:connect-redeemed:`;
+      const redeemedOptionKey = `${redeemedPrefix}${base64url(sha256Sync(connectionId))}`;
+      // Atomic INSERT OR IGNORE: across concurrent isolates, strictly one exchange can claim the ID.
+      const claimed = await options.setIfAbsent(redeemedOptionKey, String(verified.expiresAt));
+      if (!claimed) {
+        return json({ error: "invalid_request" }, 400);
+      }
+      // Best-effort bounded cleanup of expired DB redemption markers.
+      await pruneDbRedeemedConnections(options, redeemedPrefix, Date.now()).catch(() => {});
+      // Best-effort tour progress tick: never throw or withhold credentials once redemption has committed.
+      try {
+        await recordConnected(client.service);
+      } catch {
+        // Ignore non-security tour tick failure after single-use redemption has committed.
+      }
+    } else {
+      // Synchronous check-and-set with zero awaits prevents concurrent double redemption without DB.
+      const now = Date.now();
+      pruneRedeemedConnections(now);
+      if (redeemedConnections.has(connectionId)) {
+        return json({ error: "invalid_request" }, 400);
+      }
+      redeemedConnections.set(connectionId, verified.expiresAt);
     }
-    await recordConnected(client.service);
     return json({
       access_token: accessToken,
       token_type: "Bearer",
@@ -649,7 +668,6 @@ async function connectToken(snap: RequestMeta, localBody: LocalBodySnapshot, env
       store_key: standInStoreKeySync(clientId),
     });
   } finally {
-    if (claimedConnectionId !== null) inFlightRedemptions.delete(claimedConnectionId);
     releaseLocalReader(localBody, Boolean(snap.signal?.aborted));
   }
 }
@@ -801,11 +819,21 @@ async function readBoundedReaderText(
       const next = await reader.read();
       if (aborted || signal?.aborted) return { ok: false, aborted: true };
       if (next.done) break;
-      if (!(next.value instanceof Uint8Array)) {
+      const isUint8Chunk =
+        next.value instanceof Uint8Array ||
+        (ArrayBuffer.isView(next.value) && Object.prototype.toString.call(next.value) === "[object Uint8Array]");
+      if (!isUint8Chunk) {
         reader.cancel().catch(() => {});
         return { ok: false, aborted: false };
       }
-      if (next.value.byteLength === 0) {
+      const chunkSlice = readTypedArraySlice(next.value);
+      if (!chunkSlice || chunkSlice.byteOffset < 0 || chunkSlice.byteLength < 0 ||
+          chunkSlice.byteOffset + chunkSlice.byteLength > backingBufferByteLength(chunkSlice.buffer)) {
+        reader.cancel().catch(() => {});
+        return { ok: false, aborted: false };
+      }
+      const chunkLen = chunkSlice.byteLength;
+      if (chunkLen === 0) {
         emptyChunks += 1;
         if (emptyChunks > MAX_EMPTY_STREAM_CHUNKS) {
           reader.cancel().catch(() => {});
@@ -813,7 +841,7 @@ async function readBoundedReaderText(
         }
         continue;
       }
-      const needed = size + next.value.byteLength;
+      const needed = size + chunkLen;
       if (needed > limit) {
         reader.cancel().catch(() => {});
         return { ok: false, aborted: false };
@@ -824,7 +852,7 @@ async function readBoundedReaderText(
         grown.set(buffer.subarray(0, size));
         buffer = grown;
       }
-      buffer.set(next.value, size);
+      buffer.set(new Uint8Array(chunkSlice.buffer, chunkSlice.byteOffset, chunkLen), size);
       size = needed;
     }
   } catch (error) {
@@ -968,7 +996,7 @@ async function guardedPayments(
     if (typeof rawBody === "string") {
       if (exceedsUtf8Bytes(rawBody, MAX_PAYMENTS_REQUEST_BYTES)) return unavailable();
       bodyText = rawBody;
-    } else if (rawBody instanceof ArrayBuffer || ArrayBuffer.isView(rawBody)) {
+    } else if (isNativeArrayBuffer(rawBody) || ArrayBuffer.isView(rawBody)) {
       const copied = copyBoundedBinaryView(rawBody, MAX_PAYMENTS_REQUEST_BYTES);
       if (!copied) return unavailable();
       try {
@@ -1058,7 +1086,7 @@ async function recordConnected(service: string): Promise<void> {
   const db = getRequestContext()?.db as Db | undefined;
   if (!db) return;
   const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
-  if ((await options.get(standInConnectedOption(service))) === null) await options.set(standInConnectedOption(service), new Date().toISOString());
+  await options.setIfAbsent(standInConnectedOption(service), new Date().toISOString());
 }
 const LABEL_WEIGHT_OZ = 8;
 export const BOXES = [
@@ -1336,39 +1364,85 @@ const readBlobSize = (blob: Blob): number => (blobSizeGetter ? blobSizeGetter(bl
 const openBlobReader = (blob: Blob): ReadableStreamDefaultReader<Uint8Array> =>
   readableStreamGetReader.call(blobStreamMethod.call(blob)) as ReadableStreamDefaultReader<Uint8Array>;
 
-function backingBufferByteLength(buffer: ArrayBufferLike): number {
-  if (buffer instanceof ArrayBuffer) {
-    return arrayBufferByteLengthGetter ? arrayBufferByteLengthGetter(buffer) : buffer.byteLength;
+function isNativeArrayBuffer(value: unknown): value is ArrayBuffer {
+  if (!arrayBufferByteLengthGetter) return value instanceof ArrayBuffer;
+  try {
+    arrayBufferByteLengthGetter(value as ArrayBuffer);
+    return true;
+  } catch {
+    return false;
   }
-  return sharedArrayBufferByteLengthGetter ? sharedArrayBufferByteLengthGetter(buffer) : buffer.byteLength;
+}
+
+function readDataViewSlice(
+  value: ArrayBufferView,
+): { buffer: ArrayBufferLike; byteOffset: number; byteLength: number } | null {
+  if (!dataViewBufferGetter || !dataViewByteOffsetGetter || !dataViewByteLengthGetter) {
+    return value instanceof DataView
+      ? { buffer: value.buffer, byteOffset: value.byteOffset, byteLength: value.byteLength }
+      : null;
+  }
+  try {
+    return {
+      buffer: dataViewBufferGetter(value as DataView),
+      byteOffset: dataViewByteOffsetGetter(value as DataView),
+      byteLength: dataViewByteLengthGetter(value as DataView),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readTypedArraySlice(
+  value: ArrayBufferView,
+): { buffer: ArrayBufferLike; byteOffset: number; byteLength: number } | null {
+  if (!typedArrayBufferGetter || !typedArrayByteOffsetGetter || !typedArrayByteLengthGetter) {
+    return { buffer: value.buffer, byteOffset: value.byteOffset, byteLength: value.byteLength };
+  }
+  try {
+    return {
+      buffer: typedArrayBufferGetter(value),
+      byteOffset: typedArrayByteOffsetGetter(value),
+      byteLength: typedArrayByteLengthGetter(value),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function backingBufferByteLength(buffer: ArrayBufferLike): number {
+  if (arrayBufferByteLengthGetter) {
+    try {
+      return arrayBufferByteLengthGetter(buffer as ArrayBuffer);
+    } catch {
+      // Not a standard ArrayBuffer; try SharedArrayBuffer below.
+    }
+  }
+  if (sharedArrayBufferByteLengthGetter) {
+    try {
+      return sharedArrayBufferByteLengthGetter(buffer as SharedArrayBuffer);
+    } catch {
+      // Fall through to own property when neither native getter applies.
+    }
+  }
+  return buffer.byteLength;
 }
 
 /**
- * Copies an ArrayBuffer, TypedArray, or DataView using native prototype getters so a shadowed
- * `byteLength`/`byteOffset`/`buffer` accessor cannot smuggle >limit bytes or force an oversized allocation.
+ * Copies a same-realm or cross-realm ArrayBuffer, TypedArray, or DataView using native prototype getters
+ * so a shadowed `byteLength`/`byteOffset`/`buffer` accessor cannot smuggle >limit bytes or force an oversized allocation.
  */
 function copyBoundedBinaryView(raw: ArrayBuffer | ArrayBufferView, limit: number): Uint8Array<ArrayBuffer> | null {
-  if (raw instanceof ArrayBuffer) {
+  if (isNativeArrayBuffer(raw)) {
     const byteLength = backingBufferByteLength(raw);
     if (byteLength < 0 || byteLength > limit) return null;
     const out = new Uint8Array(byteLength);
     out.set(new Uint8Array(raw, 0, byteLength));
     return out;
   }
-  if (raw instanceof DataView) {
-    const buffer = dataViewBufferGetter ? dataViewBufferGetter(raw) : raw.buffer;
-    const byteOffset = dataViewByteOffsetGetter ? dataViewByteOffsetGetter(raw) : raw.byteOffset;
-    const byteLength = dataViewByteLengthGetter ? dataViewByteLengthGetter(raw) : raw.byteLength;
-    if (byteLength < 0 || byteLength > limit || byteOffset < 0 || byteOffset + byteLength > backingBufferByteLength(buffer)) {
-      return null;
-    }
-    const out = new Uint8Array(byteLength);
-    out.set(new Uint8Array(buffer, byteOffset, byteLength));
-    return out;
-  }
-  const buffer = typedArrayBufferGetter ? typedArrayBufferGetter(raw) : raw.buffer;
-  const byteOffset = typedArrayByteOffsetGetter ? typedArrayByteOffsetGetter(raw) : raw.byteOffset;
-  const byteLength = typedArrayByteLengthGetter ? typedArrayByteLengthGetter(raw) : raw.byteLength;
+  const slice = readDataViewSlice(raw) ?? readTypedArraySlice(raw);
+  if (!slice) return null;
+  const { buffer, byteOffset, byteLength } = slice;
   if (byteLength < 0 || byteLength > limit || byteOffset < 0 || byteOffset + byteLength > backingBufferByteLength(buffer)) {
     return null;
   }
@@ -1460,7 +1534,9 @@ function canonicalOrigin(url: URL): string {
 
 function captureRawInit(init: RequestInit | undefined, hasHeaders: boolean): RequestInitSnapshot {
   const extras = init as RequestInitWithDuplex | undefined;
-  const hasCf = extras !== undefined && "cf" in extras && extras.cf !== undefined;
+  // Read `cf` ONCE (never twice) so one-shot getters forward their value intact.
+  const cf = extras?.cf;
+  const hasCf = cf !== undefined;
   return {
     hasHeaders,
     method: init?.method,
@@ -1474,7 +1550,7 @@ function captureRawInit(init: RequestInit | undefined, hasHeaders: boolean): Req
     keepalive: init?.keepalive,
     cache: init?.cache,
     duplex: extras?.duplex,
-    cf: hasCf ? extras.cf : undefined,
+    cf,
     hasCf,
     body: init?.body,
   };
@@ -1499,10 +1575,10 @@ function hasEffectiveInitFields(rawInit: RequestInitSnapshot): boolean {
   );
 }
 
-function passThroughInitFrom(rawInit: RequestInitSnapshot, headers: Headers): RequestInitWithDuplex {
+function passThroughInitFrom(rawInit: RequestInitSnapshot, headers: Headers, forceHeaders: boolean): RequestInitWithDuplex {
   return {
     ...(rawInit.method !== undefined ? { method: rawInit.method } : {}),
-    ...(rawInit.hasHeaders ? { headers } : {}),
+    ...(rawInit.hasHeaders || forceHeaders ? { headers } : {}),
     ...(rawInit.signal !== undefined ? { signal: rawInit.signal } : {}),
     ...(rawInit.redirect !== undefined ? { redirect: rawInit.redirect } : {}),
     ...(rawInit.credentials !== undefined ? { credentials: rawInit.credentials } : {}),
@@ -1522,7 +1598,9 @@ function passThroughToRealFetch(realFetch: typeof fetch, input: RequestInfo | UR
   if (!snap.hasEffectiveInit) {
     return input instanceof Request ? realFetch(input) : realFetch(snap.href);
   }
-  const forwardedInit = passThroughInitFrom(snap.rawInit, snap.headers);
+  // When forwarding a non-empty init on a Request, include the frozen `snap.headers` snapshot so
+  // nested getters inside `cf`/etc. cannot mutate `input.headers` after classification.
+  const forwardedInit = passThroughInitFrom(snap.rawInit, snap.headers, input instanceof Request);
   return input instanceof Request ? realFetch(input, forwardedInit) : realFetch(snap.href, forwardedInit);
 }
 
@@ -1544,18 +1622,18 @@ function cloneHeadersFrom(inputHeaders: HeadersInit | undefined, req: Request | 
 }
 
 /**
- * Reads caller-owned `input` URL (via native `Request.prototype`/`URL.prototype` getters) and `init`
- * properties ONCE synchronously (zero body allocation, preventing shadowed-accessor bypasses, getter
- * TOCTOU, and single-use header iterator loss).
+ * Reads EVERY caller-owned `init` property ONCE FIRST (before inspecting `input`'s native URL and headers!)
+ * so an `init` getter cannot mutate `Request.headers` between classification and `realFetch`, and prevents
+ * shadowed-accessor bypasses, getter TOCTOU, and single-use header iterator loss.
  */
 function captureRequest(input: RequestInfo | URL, init: RequestInit | undefined): CapturedRequest {
   const isRequest = input instanceof Request;
   const req = isRequest ? input : null;
-  const rawHref = typeof input === "string" ? input : input instanceof URL ? readUrlHref(input) : readRequestUrl(input);
   const rawHeaders = init?.headers;
-  const headers = cloneHeadersFrom(rawHeaders, req);
   const rawInit = captureRawInit(init, rawHeaders !== undefined);
   const hasEffectiveInit = hasEffectiveInitFields(rawInit);
+  const rawHref = typeof input === "string" ? input : input instanceof URL ? readUrlHref(input) : readRequestUrl(input);
+  const headers = cloneHeadersFrom(rawHeaders, req);
   const authorization = headers.get("authorization");
   const authInfo = classifyAuthorization(authorization);
   let url: URL;
@@ -1647,7 +1725,7 @@ function snapshotLocalBody(input: RequestInfo | URL, snap: RequestMeta, needsBod
       ? { body: undefined, oversized: true, unavailable: false, lockedReader: null }
       : { body: rawBody, oversized: false, unavailable: false, lockedReader: null };
   }
-  if (rawBody instanceof ArrayBuffer || ArrayBuffer.isView(rawBody)) {
+  if (isNativeArrayBuffer(rawBody) || ArrayBuffer.isView(rawBody)) {
     const copied = copyBoundedBinaryView(rawBody, MAX_PAYMENTS_REQUEST_BYTES);
     return copied === null
       ? { body: undefined, oversized: true, unavailable: false, lockedReader: null }
@@ -1761,7 +1839,7 @@ export function playgroundDinkusKitFetch(
       if (!captured.hasEffectiveInit) {
         return input instanceof Request ? realFetch(input) : realFetch(captured.rawHref);
       }
-      const forwardedInit = passThroughInitFrom(captured.rawInit, captured.headers);
+      const forwardedInit = passThroughInitFrom(captured.rawInit, captured.headers, input instanceof Request);
       return input instanceof Request ? realFetch(input, forwardedInit) : realFetch(captured.rawHref, forwardedInit);
     }
     const { snap } = captured;
