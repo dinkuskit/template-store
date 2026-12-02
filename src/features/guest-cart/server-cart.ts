@@ -28,7 +28,12 @@ export { CART_COUNT_COOKIE_NAME as CART_COUNT_COOKIE } from "./cart-cookie-name.
 import { CART_COUNT_COOKIE_NAME as CART_COUNT_COOKIE } from "./cart-cookie-name.js";
 /** Commerce keeps an untouched cart 30 days (commerce-cart-expiry-20261113); the cookie lasts as long. */
 export const CART_COOKIE_SECONDS = 30 * 86_400;
-const MAX_RESPONSE_BYTES = 64 * 1024;
+const MAX_PREPARE_RESPONSE_BYTES = 64 * 1024;
+// Pinned Commerce returns at most three choices per variant, with two 160-character labels and
+// two 160-character ASCII IDs per choice. Even at six JSON bytes per label code unit, the two
+// copies (checkout and paid order), names, prices and keys fit within 24 KiB per storefront line.
+// Cart reads and writes can also return that checkout (including retry/replay), unlike prepare.
+const MAX_CHECKOUT_RESPONSE_BYTES = MAX_PREPARE_RESPONSE_BYTES + GUEST_CART_MAX_LINES * 24 * 1024;
 const CAPABILITY = /^[A-Za-z0-9._~-]{1,256}\.[A-Za-z0-9._~-]{1,256}$/u;
 
 export type ServerCartLine = Readonly<{ catalogItemId: string; quantity: number }>;
@@ -205,7 +210,8 @@ async function callCommerce(
   try {
     raw = await visitorScope(ctx, dispatch);
     const text = JSON.stringify(raw);
-    if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > MAX_RESPONSE_BYTES) {
+    const maxBytes = route === "prepare" ? MAX_PREPARE_RESPONSE_BYTES : MAX_CHECKOUT_RESPONSE_BYTES;
+    if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > maxBytes) {
       return { ok: false, code: "UNAVAILABLE" };
     }
     raw = JSON.parse(text);
