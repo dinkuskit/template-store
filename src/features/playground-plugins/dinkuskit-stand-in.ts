@@ -204,10 +204,6 @@ function escapeSqlLikePrefix(prefix: string): string {
   return `${prefix.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`;
 }
 
-function legacySingleStoreKeyDbOption(clientId: ClientId): string {
-  return `plugin:${STAND_IN}:store-key:${clientId}`;
-}
-
 function storeKeyDbPrefix(clientId: ClientId): string {
   return `plugin:${STAND_IN}:store-key:${clientId}:`;
 }
@@ -223,11 +219,18 @@ let lastLocalStoreKeyOrderMs = 0;
 async function nextStoreKeyDbOption(db: Db, clientId: ClientId, nowMs: number, storeKey: string): Promise<string> {
   const prefix = storeKeyDbPrefix(clientId);
   const likePattern = escapeSqlLikePrefix(prefix);
-  const latest = await sql<{ name: string }>`
-    SELECT name FROM options
-    WHERE name LIKE ${likePattern} ESCAPE ${"\\"}
-    ORDER BY name DESC
-    LIMIT 1
+  const pendingLikePattern = escapeSqlLikePrefix(pendingDbPrefix());
+  const latest = await sql<{ name: string | null }>`
+    SELECT MAX(sort_key) AS name FROM (
+      SELECT name AS sort_key FROM options
+      WHERE name LIKE ${likePattern} ESCAPE ${"\\"}
+      UNION ALL
+      SELECT json_extract(value, '$.committedOrder') AS sort_key FROM options
+      WHERE name LIKE ${pendingLikePattern} ESCAPE ${"\\"}
+        AND json_extract(value, '$.status') = 'redeemed'
+        AND json_extract(value, '$.clientId') = ${clientId}
+        AND json_type(value, '$.committedOrder') = 'text'
+    )
   `.execute(db);
   let orderMs = Math.max(0, Math.trunc(nowMs), lastLocalStoreKeyOrderMs);
   let orderSeq = 0;
@@ -517,7 +520,9 @@ function classifyAuthorization(authorization: string | null): AuthClassification
   const hasLegacyStandInKey = hasStoreKeyPrefix &&
     LEGACY_STAND_IN_STORE_KEYS.some((legacyKey) => authorization.includes(legacyKey));
   let hasStandInJwt = false;
-  for (const part of authorization.split(/[^A-Za-z0-9_=-]+/u)) {
+  // Exclude `=` from token characters so unquoted parameters like `param=eyJ...` split cleanly
+  // while `decodeStandInHeaderPermissive` still decodes unpadded/non-canonical JWT headers in O(N).
+  for (const part of authorization.split(/[^A-Za-z0-9_-]+/u)) {
     if (!part) continue;
     if (decodeStandInHeaderPermissive(part)) {
       hasStandInJwt = true;
@@ -568,7 +573,8 @@ function extractStoreKeyCandidates(authorization: string): string[] {
 async function loadActiveDbStoreKeys(db: Db, clientId: ClientId): Promise<string[]> {
   const likePattern = escapeSqlLikePrefix(storeKeyDbPrefix(clientId));
   // Active keys are either plain committed strings (`json_type = 'text'`) or D1 candidate objects
-  // whose referenced pending row atomically transitioned to `status = 'redeemed'` with matching `winningKeyHash`.
+  // whose referenced pending row atomically transitioned to `status = 'redeemed'` with matching `winningKeyHash`,
+  // ordered strictly by COMMIT order (`committedOrder`, falling back to option name for plain committed rows).
   const result = await sql<{ value: unknown }>`
     SELECT o.value FROM options o
     WHERE o.name LIKE ${likePattern} ESCAPE ${"\\"}
@@ -579,9 +585,23 @@ async function loadActiveDbStoreKeys(db: Db, clientId: ClientId): Promise<string
           WHERE p.name = json_extract(o.value, '$.pendingKey')
             AND json_extract(p.value, '$.status') = 'redeemed'
             AND json_extract(p.value, '$.winningKeyHash') = json_extract(o.value, '$.keyHash')
+            AND NOT EXISTS (
+              SELECT 1 FROM options flat
+              WHERE flat.name = json_extract(p.value, '$.committedOrder')
+                AND json_type(flat.value) = 'text'
+            )
         )
       )
-    ORDER BY o.name DESC
+    ORDER BY COALESCE(
+      (
+        SELECT json_extract(p.value, '$.committedOrder') FROM options p
+        WHERE p.name = json_extract(o.value, '$.pendingKey')
+          AND json_extract(p.value, '$.status') = 'redeemed'
+          AND json_extract(p.value, '$.winningKeyHash') = json_extract(o.value, '$.keyHash')
+        LIMIT 1
+      ),
+      o.name
+    ) DESC
     LIMIT ${MAX_ACTIVE_STORE_KEYS_PER_CLIENT}
   `.execute(db);
   const keys: string[] = [];
@@ -603,8 +623,8 @@ async function loadActiveDbStoreKeys(db: Db, clientId: ClientId): Promise<string
 
 async function pruneDbActiveStoreKeys(db: Db, clientId: ClientId): Promise<void> {
   const likePattern = escapeSqlLikePrefix(storeKeyDbPrefix(clientId));
-  // Keep the newest MAX_ACTIVE_STORE_KEYS_PER_CLIENT committed keys and never delete still-pending
-  // in-flight candidates, while sweeping older committed keys and orphaned/losing candidate rows.
+  // Keep the newest MAX_ACTIVE_STORE_KEYS_PER_CLIENT committed keys by commit order and never delete
+  // still-pending in-flight candidates, while sweeping older committed keys and losing candidate rows.
   await sql`
     DELETE FROM options
     WHERE name LIKE ${likePattern} ESCAPE ${"\\"}
@@ -626,23 +646,38 @@ async function pruneDbActiveStoreKeys(db: Db, clientId: ClientId): Promise<void>
               WHERE p.name = json_extract(o.value, '$.pendingKey')
                 AND json_extract(p.value, '$.status') = 'redeemed'
                 AND json_extract(p.value, '$.winningKeyHash') = json_extract(o.value, '$.keyHash')
+                AND NOT EXISTS (
+                  SELECT 1 FROM options flat
+                  WHERE flat.name = json_extract(p.value, '$.committedOrder')
+                    AND json_type(flat.value) = 'text'
+                )
             )
           )
-        ORDER BY o.name DESC
+        ORDER BY COALESCE(
+          (
+            SELECT json_extract(p.value, '$.committedOrder') FROM options p
+            WHERE p.name = json_extract(o.value, '$.pendingKey')
+              AND json_extract(p.value, '$.status') = 'redeemed'
+              AND json_extract(p.value, '$.winningKeyHash') = json_extract(o.value, '$.keyHash')
+            LIMIT 1
+          ),
+          o.name
+        ) DESC
         LIMIT ${MAX_ACTIVE_STORE_KEYS_PER_CLIENT}
       )
   `.execute(db);
 }
 
 /**
- * Synchronous fast path for store-key classification: resolves immediately with zero microtask yield
- * on non-`dk_store_` headers, legacy deterministic keys, self-verifying hash-tagged stand-in keys
- * (covering active, rotated-out, cross-visitor, cross-isolate, and checkout-off keys), and no-DB wrappers.
+ * Fully synchronous O(1) store-key classification (zero DB I/O, zero microtask yields):
+ * recognizes exact pre-upgrade deterministic legacy keys and every self-verifying 128-bit
+ * hash-tagged stand-in key across all Worker isolates, visitor DBs, and secret rotations,
+ * while passing genuine external `dk_store_<43>` keys through synchronously without await windows.
  */
-function resolveStoreKeyAuthSync(
+function classifyStoreKeyAuthSync(
   authorization: string | null,
   authInfo: AuthClassification,
-): StoreKeyAuthState | null {
+): StoreKeyAuthState {
   if (!authorization || !authInfo.hasStoreKeyPrefix) {
     return { hasStandInKey: false, exactStandInKey: null };
   }
@@ -662,56 +697,6 @@ function resolveStoreKeyAuthSync(
           ? authInfo.singleToken
           : null;
       return { hasStandInKey: true, exactStandInKey };
-    }
-  }
-  const db = getRequestContext()?.db as Db | undefined;
-  if (!db) {
-    return { hasStandInKey: false, exactStandInKey: null };
-  }
-  return null;
-}
-
-/**
- * Classifies `dk_store_` tokens in `Authorization` with zero prefix overlap against genuine external
- * keys: recognizes exact pre-upgrade deterministic keys, every active/rotated-out/cross-visitor/cross-isolate
- * key minted by the stand-in (via self-verifying 128-bit hash tag), and retained pre-upgrade DB rows.
- */
-async function resolveStoreKeyAuth(
-  authorization: string | null,
-  authInfo: AuthClassification,
-): Promise<StoreKeyAuthState> {
-  const syncResult = resolveStoreKeyAuthSync(authorization, authInfo);
-  if (syncResult !== null) return syncResult;
-  const candidates = extractStoreKeyCandidates(authorization!);
-  const db = getRequestContext()?.db as Db | undefined;
-  if (db) {
-    const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
-    const clientIds = Object.keys(SERVICES) as ClientId[];
-    for (const clientId of clientIds) {
-      const retainedLegacy = await options.get(legacySingleStoreKeyDbOption(clientId));
-      if (typeof retainedLegacy === "string") {
-        const legacyBytes = encoder.encode(retainedLegacy);
-        for (const candidate of candidates) {
-          if (constantTimeEqual(legacyBytes, encoder.encode(candidate))) {
-            return { hasStandInKey: true, exactStandInKey: null };
-          }
-        }
-      }
-      const activeKeys = await loadActiveDbStoreKeys(db, clientId);
-      for (const activeKey of activeKeys) {
-        const activeBytes = encoder.encode(activeKey);
-        for (const candidate of candidates) {
-          if (constantTimeEqual(activeBytes, encoder.encode(candidate))) {
-            const exactStandInKey =
-              authInfo.exactSingleBearer &&
-              authInfo.singleToken !== null &&
-              constantTimeEqual(activeBytes, encoder.encode(authInfo.singleToken))
-                ? authInfo.singleToken
-                : null;
-            return { hasStandInKey: true, exactStandInKey };
-          }
-        }
-      }
     }
   }
   return { hasStandInKey: false, exactStandInKey: null };
@@ -867,6 +852,17 @@ type PendingConnection = Readonly<{
   expiresAt: number;
 }>;
 
+type RedeemedConnection = Readonly<{
+  status: "redeemed";
+  delivered: boolean;
+  clientId: ClientId;
+  challenge: string;
+  expiresAt: number;
+  winningKeyHash: string;
+  committedOrder: string;
+  candidateOption: string;
+}>;
+
 type LocalStandInState = {
   pendingConnections: Map<string, PendingConnection>;
   issuedStoreKeys: Map<ClientId, string[]>;
@@ -882,6 +878,25 @@ function isPendingConnection(value: unknown): value is PendingConnection {
     PKCE_S256_CHALLENGE.test(value.challenge) &&
     typeof value.expiresAt === "number" &&
     Number.isFinite(value.expiresAt)
+  );
+}
+
+function isRedeemedConnection(value: unknown): value is RedeemedConnection {
+  return (
+    isPlainObject(value) &&
+    value.status === "redeemed" &&
+    typeof value.delivered === "boolean" &&
+    isClientId(value.clientId) &&
+    typeof value.challenge === "string" &&
+    PKCE_S256_CHALLENGE.test(value.challenge) &&
+    typeof value.expiresAt === "number" &&
+    Number.isFinite(value.expiresAt) &&
+    typeof value.winningKeyHash === "string" &&
+    value.winningKeyHash.length > 0 &&
+    typeof value.committedOrder === "string" &&
+    value.committedOrder.startsWith(storeKeyDbPrefix(value.clientId)) &&
+    typeof value.candidateOption === "string" &&
+    value.candidateOption.startsWith(storeKeyDbPrefix(value.clientId))
   );
 }
 
@@ -913,29 +928,40 @@ function pruneLocalPendingConnections(
 }
 
 /**
- * Deletes expired DB pending-connection rows in ascending expiry order (oldest first because
- * option keys are prefixed with zero-padded `expiresAt` and `getByPrefix` orders by `name ASC`),
- * so live rows never hide expired rows behind the 64-row page limit.
+ * Deletes expired unredeemed DB pending-connection rows, plus redeemed markers that are no
+ * longer referenced by a live unflattened store-key candidate row. Redeemed markers whose
+ * candidate row still depends on them are NEVER deleted on expiry.
  */
-async function pruneDbPendingConnections(options: OptionsRepository, now: number): Promise<void> {
-  const prefix = pendingDbPrefix();
-  for (let page = 0; page < 16; page += 1) {
-    const existing = await options.getByPrefix(prefix, { limit: 64 });
-    if (existing.size === 0) break;
-    const expired: string[] = [];
-    for (const [name, value] of existing) {
-      const expiresAt = isPlainObject(value) && typeof value.expiresAt === "number" ? value.expiresAt : Number.NaN;
-      if (!Number.isFinite(expiresAt) || expiresAt <= now) expired.push(name);
-    }
-    if (expired.length === 0) break;
-    await options.deleteMany(expired);
-    if (expired.length < existing.size) break;
-  }
+async function pruneDbPendingConnections(db: Db, now: number): Promise<void> {
+  const pendingLikePattern = escapeSqlLikePrefix(pendingDbPrefix());
+  const storeKeyLikePattern = escapeSqlLikePrefix(`plugin:${STAND_IN}:store-key:`);
+  await sql`
+    DELETE FROM options
+    WHERE name LIKE ${pendingLikePattern} ESCAPE ${"\\"}
+      AND (
+        (
+          (json_extract(value, '$.status') IS NULL OR json_extract(value, '$.status') != 'redeemed')
+          AND (
+            json_type(value, '$.expiresAt') NOT IN ('integer', 'real')
+            OR json_extract(value, '$.expiresAt') <= ${now}
+          )
+        )
+        OR (
+          json_extract(value, '$.status') = 'redeemed'
+          AND NOT EXISTS (
+            SELECT 1 FROM options k
+            WHERE k.name LIKE ${storeKeyLikePattern} ESCAPE ${"\\"}
+              AND json_type(k.value) = 'object'
+              AND json_extract(k.value, '$.pendingKey') = options.name
+          )
+        )
+      )
+  `.execute(db);
 }
 
 /**
- * Atomically inserts a pending Connect row into `options` ONLY while fewer than `cap` pending rows exist,
- * eliminating the TOCTOU window between separate count and insert statements.
+ * Atomically inserts a pending Connect row into `options` ONLY while fewer than `cap` unredeemed
+ * pending rows exist, eliminating the TOCTOU window between separate count and insert statements.
  */
 async function insertPendingConnectionCapped(
   db: Db,
@@ -950,7 +976,11 @@ async function insertPendingConnectionCapped(
   const result = await sql`
     INSERT INTO options (name, value, revision)
     SELECT ${pendingKey}, ${serialized}, ${revision}
-    WHERE (SELECT COUNT(*) FROM options WHERE name LIKE ${likePattern} ESCAPE ${"\\"}) < ${cap}
+    WHERE (
+      SELECT COUNT(*) FROM options
+      WHERE name LIKE ${likePattern} ESCAPE ${"\\"}
+        AND (json_extract(value, '$.status') IS NULL OR json_extract(value, '$.status') != 'redeemed')
+    ) < ${cap}
     ON CONFLICT (name) DO NOTHING
   `.execute(db);
   return Number(result.numAffectedRows ?? 0n) > 0;
@@ -988,7 +1018,7 @@ async function connect(
     const db = getRequestContext()?.db as Db | undefined;
     if (db) {
       const options = new OptionsRepository(db as ConstructorParameters<typeof OptionsRepository>[0]);
-      await pruneDbPendingConnections(options, Date.now()).catch(() => {});
+      await pruneDbPendingConnections(db, Date.now()).catch(() => {});
       await pruneDbActiveStoreKeys(db, body.client_id).catch(() => {});
       if (snap.signal?.aborted) {
         return json({ error: "temporarily_unavailable" }, 503);
@@ -1148,16 +1178,21 @@ async function commitConnectRedemption(
       await opts.delete(candidateOption).catch(() => {});
       throw new RollbackRedemptionError("retry");
     }
-    // 3) Single atomic commit point: transition `pendingKey` from `status = 'pending'` to
-    //    `status = 'redeemed'` with this caller's unique `winningKeyHash`. Exactly ONE caller can win.
-    const redeemedRecord = {
-      status: "redeemed" as const,
+    // 3) Compute commit-time sort order right before the single atomic commit point so delayed
+    //    winners always sort ahead of earlier commits and enter the active 4 keys.
+    const committedOrder = await nextStoreKeyDbOption(execDb, params.clientId, midNow, params.storeKey);
+    const redeemedRecord: RedeemedConnection = {
+      status: "redeemed",
+      delivered: false,
       clientId: params.record.clientId,
       challenge: params.record.challenge,
       expiresAt: params.record.expiresAt,
       winningKeyHash: keyHash,
+      committedOrder,
+      candidateOption,
     };
     let committedRevision: string | null = null;
+    let effectiveRecord = redeemedRecord;
     try {
       const committed = await opts.compareAndSet(params.pendingKey, params.expectedRevision, redeemedRecord);
       if (!committed.applied) {
@@ -1169,16 +1204,28 @@ async function commitConnectRedemption(
       // Ambiguous ack: check whether THIS exact caller's unique `keyHash` won the commit.
       const after = await opts.getVersioned(params.pendingKey).catch(() => "unknown" as const);
       if (after === "unknown") {
-        // Readback also failed: do NOT wipe candidateOption (stays active if committed, invisible if not).
+        // Readback also failed: leave candidateOption and `delivered: false` marker intact so
+        // one PKCE-verified retry can recover the winning key after this caller receives 503.
         throw error;
       }
       if (
         after &&
-        isPlainObject(after.value) &&
-        after.value.status === "redeemed" &&
+        isRedeemedConnection(after.value) &&
         after.value.winningKeyHash === keyHash
       ) {
-        committedRevision = after.revision;
+        if (after.value.delivered) {
+          return { status: "conflict" };
+        }
+        // Atomically claim delivery so a concurrent retry cannot also deliver this key.
+        const claimed = await opts.compareAndSet(params.pendingKey, after.revision, {
+          ...after.value,
+          delivered: true,
+        });
+        if (!claimed.applied) {
+          return { status: "conflict" };
+        }
+        committedRevision = claimed.revision;
+        effectiveRecord = { ...after.value, delivered: true };
       } else {
         await opts.delete(candidateOption).catch(() => {});
         if (after && isPlainObject(after.value) && after.value.status === "redeemed") {
@@ -1187,11 +1234,37 @@ async function commitConnectRedemption(
         throw error;
       }
     }
-    // 4) Post-commit best-effort materialization & cleanup: flatten candidate to plain string
-    //    BEFORE deleting the redeemed marker, then record tour progress and prune excess active keys.
-    const flattened = await opts.set(candidateOption, params.storeKey).then(() => true, () => false);
+    // 4) Post-commit materialization & cleanup: write plain string under `committedOrder`
+    //    BEFORE deleting the candidate and redeemed marker. If flattening fails transiently,
+    //    keep the redeemed marker alive (with `delivered: true`) so the key remains active
+    //    across pending-expiry sweeps while blocking replays.
+    const flattened = await (
+      effectiveRecord.committedOrder === effectiveRecord.candidateOption
+        ? opts.set(effectiveRecord.committedOrder, params.storeKey).then(() => true, () => false)
+        : opts.setIfAbsent(effectiveRecord.committedOrder, params.storeKey).then(
+            async () => {
+              await opts.delete(effectiveRecord.candidateOption).catch(() => {});
+              return true;
+            },
+            () => false,
+          )
+    );
     if (flattened && committedRevision !== null) {
-      await opts.compareAndDelete(params.pendingKey, committedRevision).catch(() => {});
+      const deleted = await opts.compareAndDelete(params.pendingKey, committedRevision).then(
+        (res) => res.applied,
+        () => false,
+      );
+      if (!deleted && !effectiveRecord.delivered) {
+        await opts.compareAndSet(params.pendingKey, committedRevision, {
+          ...effectiveRecord,
+          delivered: true,
+        }).catch(() => {});
+      }
+    } else if (committedRevision !== null && !effectiveRecord.delivered) {
+      await opts.compareAndSet(params.pendingKey, committedRevision, {
+        ...effectiveRecord,
+        delivered: true,
+      }).catch(() => {});
     }
     await opts.setIfAbsent(standInConnectedOption(params.service), new Date().toISOString()).catch(() => {});
     await pruneDbActiveStoreKeys(execDb, params.clientId).catch(() => {});
@@ -1257,7 +1330,102 @@ async function connectToken(
       if (snap.signal?.aborted) {
         return json({ error: "temporarily_unavailable" }, 503);
       }
-      if (!found || !isPendingConnection(found.value)) {
+      if (!found) {
+        return json({ error: "invalid_request" }, 400);
+      }
+      if (isRedeemedConnection(found.value)) {
+        const redeemed = found.value;
+        if (
+          redeemed.delivered ||
+          redeemed.clientId !== clientId ||
+          redeemed.expiresAt !== parsedExpiresAt ||
+          !constantTimeEqual(encoder.encode(redeemed.challenge), verifierChallengeBytes)
+        ) {
+          return json({ error: "invalid_request" }, 400);
+        }
+        const now = Date.now();
+        if (now >= redeemed.expiresAt) {
+          await options.compareAndSet(pendingKey, found.revision, { ...redeemed, delivered: true }).catch(() => {});
+          return json({ error: "expired_token" }, 400);
+        }
+        if (redeemed.expiresAt > now + CONNECT_MS) {
+          return json({ error: "invalid_request" }, 400);
+        }
+        // Read and hash-verify the committed store key BEFORE atomically claiming single-use delivery.
+        let recoveredKey: string | null = null;
+        try {
+          const candRaw = await options.get(redeemed.candidateOption);
+          if (typeof candRaw === "string") {
+            recoveredKey = candRaw;
+          } else if (isPlainObject(candRaw) && typeof candRaw.key === "string") {
+            recoveredKey = candRaw.key;
+          }
+          if (!recoveredKey && redeemed.committedOrder !== redeemed.candidateOption) {
+            const ordRaw = await options.get(redeemed.committedOrder);
+            if (typeof ordRaw === "string") recoveredKey = ordRaw;
+          }
+        } catch {
+          return json({ error: "temporarily_unavailable" }, 503);
+        }
+        if (!recoveredKey || base64url(sha256Sync(recoveredKey)) !== redeemed.winningKeyHash) {
+          return json({ error: "invalid_request" }, 400);
+        }
+        let keyMaterial: SigningKeyMaterial;
+        try {
+          keyMaterial = await resolveSigningKey(localState);
+          signed = await signFreshAccessToken(keyMaterial, client.connectAudience, `${client.service}:admin`);
+        } catch {
+          return json({ error: "temporarily_unavailable" }, 503);
+        }
+        if (!signed || snap.signal?.aborted) {
+          return json({ error: "temporarily_unavailable" }, 503);
+        }
+        const beforeClaim = Date.now();
+        if (beforeClaim >= redeemed.expiresAt) {
+          await options.compareAndSet(pendingKey, found.revision, { ...redeemed, delivered: true }).catch(() => {});
+          return json({ error: "expired_token" }, 400);
+        }
+        if (redeemed.expiresAt > beforeClaim + CONNECT_MS) {
+          return json({ error: "invalid_request" }, 400);
+        }
+        if (remainingTokenSeconds(signed.exp) < 60) {
+          return json({ error: "temporarily_unavailable" }, 503);
+        }
+        let claimed: Awaited<ReturnType<typeof options.compareAndSet>>;
+        try {
+          claimed = await options.compareAndSet(pendingKey, found.revision, { ...redeemed, delivered: true });
+        } catch {
+          return json({ error: "temporarily_unavailable" }, 503);
+        }
+        if (!claimed.applied) {
+          return json({ error: "invalid_request" }, 400);
+        }
+        // Best-effort post-recovery materialization & cleanup.
+        const flattened = await (
+          redeemed.committedOrder === redeemed.candidateOption
+            ? options.set(redeemed.committedOrder, recoveredKey).then(() => true, () => false)
+            : options.setIfAbsent(redeemed.committedOrder, recoveredKey).then(
+                async () => {
+                  await options.delete(redeemed.candidateOption).catch(() => {});
+                  return true;
+                },
+                () => false,
+              )
+        );
+        if (flattened) {
+          await options.compareAndDelete(pendingKey, claimed.revision).catch(() => {});
+        }
+        await options.setIfAbsent(standInConnectedOption(client.service), new Date().toISOString()).catch(() => {});
+        await pruneDbActiveStoreKeys(db, clientId).catch(() => {});
+        return json({
+          access_token: signed.accessToken,
+          token_type: "Bearer",
+          expires_in: Math.max(0, remainingTokenSeconds(signed.exp)),
+          site_id: PLAYGROUND_SITE_ID,
+          store_key: recoveredKey,
+        });
+      }
+      if (!isPendingConnection(found.value)) {
         return json({ error: "invalid_request" }, 400);
       }
       const record = found.value;
@@ -2111,7 +2279,6 @@ type LocalBodySnapshot = Readonly<{
   oversized: boolean;
   unavailable: boolean;
   lockedReader: ReadableStreamDefaultReader<Uint8Array> | null;
-  isBlobReader?: boolean;
 }>;
 
 function nativeGetter<T, R>(proto: object, prop: string): ((target: T) => R) | null {
@@ -2456,17 +2623,6 @@ function hasNonCfInitFields(rawInit: RequestInitSnapshot): boolean {
   );
 }
 
-function headersEqual(live: Headers | undefined, snapshot: Headers): boolean {
-  if (!live) return false;
-  const liveEntries = extractHeadersEntries(live);
-  const snapEntries = extractHeadersEntries(snapshot);
-  if (!liveEntries || !snapEntries || liveEntries.length !== snapEntries.length) return false;
-  for (let i = 0; i < liveEntries.length; i += 1) {
-    if (liveEntries[i]![0] !== snapEntries[i]![0] || liveEntries[i]![1] !== snapEntries[i]![1]) return false;
-  }
-  return true;
-}
-
 /**
  * Produces a clean plain `Request` with isolated headers, preserved navigation mode + referrer/referrerPolicy
  * (including `referrer: ""`), zero subclass/shadowed own properties, and native Fetch body semantics.
@@ -2481,10 +2637,9 @@ function buildCleanForwardedRequest(
   const reqReferrerPolicy = readRequestReferrerPolicy(req);
   const reqMode = readRequestMode(req);
   if (!hasEffectiveInit || (!hasNonCfInitFields(rawInit) && reqMode === "navigate")) {
-    // Preserve genuine `mode: "navigate"` AND `referrerPolicy` via 1-arg `new Request(req)` whenever
-    // the caller did not mutate `req.headers` across an async classification await; otherwise rebuild
-    // with the synchronously captured `headers` snapshot and preserved `referrer` / `referrerPolicy`.
-    if (reqMode === "navigate" && headersEqual(readRequestHeaders(req), headers)) {
+    // Classification and forwarding are strictly synchronous (zero awaits), so `req` is untouched:
+    // 1-arg `new Request(req)` preserves genuine `mode: "navigate"` and `referrerPolicy` verbatim.
+    if (reqMode === "navigate") {
       return new Request(req);
     }
     return new Request(req, {
@@ -2729,7 +2884,7 @@ function snapshotLocalBody(input: RequestInfo | URL, snap: RequestMeta, needsBod
     if (readBlobSize(rawBody) > MAX_PAYMENTS_REQUEST_BYTES) {
       return { body: undefined, oversized: true, unavailable: false, lockedReader: null };
     }
-    return { body: undefined, oversized: false, unavailable: false, lockedReader: openBlobReader(rawBody), isBlobReader: true };
+    return { body: undefined, oversized: false, unavailable: false, lockedReader: openBlobReader(rawBody) };
   }
   return { body: undefined, oversized: false, unavailable: false, lockedReader: null };
 }
@@ -2825,20 +2980,9 @@ export function playgroundDinkusKitFetch(
       if (captured.authInfo.hasStandInJwt) {
         return json({ error: "invalid_token" }, 401);
       }
-      const unparsedAuth = captured.headers.get("authorization");
-      const syncUnparsedKey = resolveStoreKeyAuthSync(unparsedAuth, captured.authInfo);
-      if (syncUnparsedKey !== null) {
-        if (syncUnparsedKey.hasStandInKey) return json({ error: "invalid_token" }, 401);
-      } else {
-        let storeKeyAuth: StoreKeyAuthState;
-        try {
-          storeKeyAuth = await resolveStoreKeyAuth(unparsedAuth, captured.authInfo);
-        } catch {
-          return json({ error: "temporarily_unavailable" }, 503);
-        }
-        if (storeKeyAuth.hasStandInKey) {
-          return json({ error: "invalid_token" }, 401);
-        }
+      const unparsedKey = classifyStoreKeyAuthSync(captured.headers.get("authorization"), captured.authInfo);
+      if (unparsedKey.hasStandInKey) {
+        return json({ error: "invalid_token" }, 401);
       }
       // Fail closed on every unparseable fetch input (including foreign "[object Request]" or
       // relative/single-slash URLs without a valid baseOrigin) rather than forwarding raw strings.
@@ -2846,40 +2990,8 @@ export function playgroundDinkusKitFetch(
     }
     const { snap } = captured;
     const { url, hostname, origin, method, authInfo } = snap;
-    let storeKeyAuth = resolveStoreKeyAuthSync(snap.authorization, authInfo);
-    let preCapturedLocalBody: LocalBodySnapshot | null = null;
-    if (storeKeyAuth === null) {
-      // Lock/copy Connect and Store Pass POST bodies BEFORE awaiting cold-DB key classification
-      // so competing readers or mutable buffers cannot disturb or alter the body across the await.
-      if (
-        hostname === DINKUSKIT_HOST &&
-        origin === DINKUSKIT_ORIGIN &&
-        method === "POST" &&
-        (url.pathname === CONNECT_PATH ||
-          url.pathname === CONNECT_TOKEN_PATH ||
-          (url.pathname === STORE_PASSES_PATH && !authInfo.hasStandInJwt))
-      ) {
-        preCapturedLocalBody = snapshotLocalBody(input, snap, true);
-      }
-      try {
-        storeKeyAuth = await resolveStoreKeyAuth(snap.authorization, authInfo);
-      } catch {
-        if (preCapturedLocalBody) {
-          releaseLocalReader(preCapturedLocalBody, true);
-        } else {
-          cancelUndisturbedBodyStream(input, snap);
-        }
-        return json({ error: "temporarily_unavailable" }, 503);
-      }
-      if (snap.signal?.aborted) {
-        if (preCapturedLocalBody) {
-          releaseLocalReader(preCapturedLocalBody, true);
-        } else {
-          cancelUndisturbedBodyStream(input, snap);
-        }
-        return json({ error: "temporarily_unavailable" }, 503);
-      }
-    }
+    // Strictly synchronous O(1) store-key classification (zero awaits before pass-through or body lock).
+    const storeKeyAuth = classifyStoreKeyAuthSync(snap.authorization, authInfo);
     if (origin === DOH_ORIGIN && url.pathname === "/dns-query") {
       if (authInfo.hasStandInJwt || storeKeyAuth.hasStandInKey) {
         if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
@@ -2896,10 +3008,10 @@ export function playgroundDinkusKitFetch(
         return json({ error: "https_required" }, 403);
       }
       if (url.pathname === CONNECT_PATH && method === "POST") {
-        return connect(snap, preCapturedLocalBody ?? snapshotLocalBody(input, snap, true), localState);
+        return connect(snap, snapshotLocalBody(input, snap, true), localState);
       }
       if (url.pathname === CONNECT_TOKEN_PATH && method === "POST") {
-        return connectToken(snap, preCapturedLocalBody ?? snapshotLocalBody(input, snap, true), localState);
+        return connectToken(snap, snapshotLocalBody(input, snap, true), localState);
       }
       if (url.pathname === JWKS_PATH) {
         try {
@@ -2910,22 +3022,19 @@ export function playgroundDinkusKitFetch(
       }
       if (url.pathname === STORE_PASSES_PATH) {
         if (authInfo.hasStandInJwt) {
-          if (preCapturedLocalBody) releaseLocalReader(preCapturedLocalBody, Boolean(snap.signal?.aborted));
-          else if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
+          if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
           return json({ error: "invalid_token" }, 401);
         }
         if (storeKeyAuth.hasStandInKey) {
           if (method !== "POST") {
-            if (preCapturedLocalBody) releaseLocalReader(preCapturedLocalBody, Boolean(snap.signal?.aborted));
-            else if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
+            if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
             return json({ error: "method_not_allowed" }, 405);
           }
           if (storeKeyAuth.exactStandInKey === null) {
-            if (preCapturedLocalBody) releaseLocalReader(preCapturedLocalBody, Boolean(snap.signal?.aborted));
-            else if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
+            if (snap.signal?.aborted) cancelUndisturbedBodyStream(input, snap);
             return json({ error: "invalid_token" }, 401);
           }
-          const localBody = preCapturedLocalBody ?? snapshotLocalBody(input, snap, true);
+          const localBody = snapshotLocalBody(input, snap, true);
           try {
             let clientId: ClientId | null;
             try {
@@ -2945,20 +3054,6 @@ export function playgroundDinkusKitFetch(
             return await storePass(storeKeyAuth.exactStandInKey, clientId, snap, localBody, env, localState);
           } finally {
             releaseLocalReader(localBody, Boolean(snap.signal?.aborted));
-          }
-        }
-        if (preCapturedLocalBody) {
-          releaseLocalReader(preCapturedLocalBody, Boolean(preCapturedLocalBody.isBlobReader));
-          // Forward the immutable captured body copy (never the caller's original mutable buffer)
-          // when passing a genuine external Store Pass request through after cold-DB lookup.
-          if (preCapturedLocalBody.body !== undefined) {
-            const safeSnap: RequestMeta = {
-              ...snap,
-              rawBody: preCapturedLocalBody.body,
-              rawInit: { ...snap.rawInit, body: preCapturedLocalBody.body },
-              hasEffectiveInit: true,
-            };
-            return passThroughToRealFetch(realFetch, input, safeSnap);
           }
         }
         return passThroughToRealFetch(realFetch, input, snap);

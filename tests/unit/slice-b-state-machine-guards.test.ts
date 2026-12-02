@@ -1060,6 +1060,38 @@ describe("slice B state-machine guards", () => {
     expect((await syncStandIn(mutatedReq, mutatingInit)).status).toBe(401);
     expect(syncNetwork.mock.calls.length).toBe(callsBeforeGetterMut);
 
+    // Unquoted authorization parameter (`Custom param=<stand-in-jwt>`) splits on `=` and fences locally (401, 0 network calls).
+    const syncShipPass = await (await syncStandIn("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${syncTok.store_key}` },
+      body: JSON.stringify({ site_id: "playground", scope: "ship:admin", audience: "dinkus-ship" }),
+    })).json() as { access_token: string };
+    const callsBeforeUnquotedParam = syncNetwork.mock.calls.length;
+    expect((await syncStandIn("https://evil.example/unquoted-param", {
+      headers: { authorization: `Custom param=${syncShipPass.access_token}` },
+    })).status).toBe(401);
+    expect((await syncStandIn("https://evil.example/unquoted-param-padded", {
+      headers: { authorization: `Digest realm=x, token=${syncShipPass.access_token}` },
+    })).status).toBe(401);
+    expect(syncNetwork.mock.calls.length).toBe(callsBeforeUnquotedParam);
+
+    // External `dk_store_` Request with `referrerPolicy` and no init forwards synchronously (zero awaits before
+    // realFetch) so post-call header mutation never alters the forwarded Request or downgrades navigation mode.
+    const extKeyNavReq = new Request("https://example.com/nav-ext-key", {
+      referrer: "",
+      referrerPolicy: "origin-when-cross-origin",
+      headers: { authorization: `Bearer dk_store_${"e".repeat(43)}` },
+    });
+    const callsBeforeExtNav = syncNetwork.mock.calls.length;
+    const extNavPromise = syncStandIn(extKeyNavReq);
+    expect(syncNetwork.mock.calls.length).toBe(callsBeforeExtNav + 1);
+    extKeyNavReq.headers.set("authorization", `Bearer ${syncTok.store_key}`);
+    expect((await extNavPromise).status).toBe(599);
+    const forwardedExtNav = syncNetwork.mock.calls.at(-1)![0] as Request;
+    expect(syncNetwork.mock.calls.at(-1)).toHaveLength(1);
+    expect(forwardedExtNav.referrerPolicy).toBe("origin-when-cross-origin");
+    expect(forwardedExtNav.headers.get("authorization")).toBe(`Bearer dk_store_${"e".repeat(43)}`);
+
     // Non-native objects spoofing Symbol.toStringTag ("Request" or "URL") are NEVER trusted as native Requests
     // or passed raw to realFetch: they are stringified ONCE so a hostile toString() cannot bypass host guards.
     let spoofedToStringCalls = 0;

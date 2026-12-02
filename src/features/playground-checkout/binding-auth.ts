@@ -8,6 +8,7 @@ export type PlaygroundCheckoutBindingRecord = {
 export type PlaygroundCheckoutAttemptLease = {
   release(): Promise<void>;
   verify(nowFn?: () => number): Promise<boolean>;
+  commitOwnership?(expiresAt?: number): Promise<void>;
 };
 
 export type PlaygroundCheckoutBindingStore = {

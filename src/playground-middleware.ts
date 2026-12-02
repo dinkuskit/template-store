@@ -8,6 +8,11 @@ import {
   PLAYGROUND_GLOBAL_LIMITER_BINDING,
 } from "./features/playground/contract.js";
 import { PLAYGROUND_CHECKOUT_LIMITER_BINDING } from "./features/playground-checkout/index.js";
+import { publishPlaygroundCheckoutBindings } from "./features/playground-checkout/binding-auth.js";
+import {
+  resolveSharedPlaygroundCheckoutStore,
+  SHARED_CHECKOUT_DO_NAME,
+} from "./features/playground-checkout/binding-store.js";
 
 const PLAYGROUND_USER_CREATED_AT = "2026-10-22T00:00:00.000Z";
 
@@ -35,6 +40,24 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // applies it to checkout starts before the per-visitor database is touched.
   (context.locals as { __playgroundCheckoutLimiter?: unknown }).__playgroundCheckoutLimiter =
     runtimeEnv[PLAYGROUND_CHECKOUT_LIMITER_BINDING];
+  // Reject reserved internal DO session identifiers before EmDash resolves `PLAYGROUND_DB.idFromName(cookie)`.
+  const sessionCookie = context.cookies.get("emdash_playground")?.value;
+  if (
+    sessionCookie &&
+    (sessionCookie === SHARED_CHECKOUT_DO_NAME || sessionCookie.toLowerCase().startsWith("__dinkus_"))
+  ) {
+    context.cookies.delete("emdash_playground", { path: "/" });
+    return Response.json(
+      { error: { code: "INVALID_SESSION", message: "Invalid playground session" } },
+      { status: 400 },
+    );
+  }
+  // Publish the single host-scoped Durable Object checkout binding/reservation store so
+  // all visitors and Worker isolates serialize checkout attempts on one durable store.
+  const sharedCheckoutStore = resolveSharedPlaygroundCheckoutStore(runtimeEnv);
+  if (sharedCheckoutStore) {
+    publishPlaygroundCheckoutBindings(context.locals, sharedCheckoutStore);
+  }
   if (
     context.url.pathname === "/_playground/init" &&
     context.request.method === "POST"

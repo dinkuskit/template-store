@@ -23,15 +23,26 @@ import {
 import { applySeed } from "emdash/seed";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { ensurePlaygroundDemoCatalog, PLAYGROUND_COMMERCE_ID } from "../../src/features/playground/demo-commerce-seed.js";
 import { DEMO_PRODUCTS } from "../../scripts/demo-seed-policy.js";
 import { PLAYGROUND_SAMPLE_ORDER_IDS } from "../../src/features/playground/demo-orders.js";
 import { newlyDoneSteps, readTourState, recordShopVisit, tourSteps, visitorOrderCount } from "../../src/features/playground-tour/state.js";
 import { playgroundDinkusKitFetch } from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
 import { runWithContext } from "emdash/request-context";
-import { playgroundCheckoutBindingStore } from "../../src/features/playground-checkout/binding-store.js";
+import {
+  playgroundCheckoutBindingsFor,
+  playgroundCheckoutBindingStore,
+  SHARED_CHECKOUT_DO_NAME,
+  sharedPlaygroundCheckoutBindingStore,
+  type SharedCheckoutSqlStub,
+} from "../../src/features/playground-checkout/binding-store.js";
 import { playgroundAttemptBelongsToVisitor } from "../../src/features/playground-checkout/binding-auth.js";
-import { playgroundPaymentsFetch, withCheckoutVisitor } from "../../src/features/playground-checkout/payments-port.js";
+import {
+  playgroundPaymentsFetch,
+  reserveCheckoutAttempt,
+  withCheckoutVisitor,
+} from "../../src/features/playground-checkout/payments-port.js";
 
 let db: Kysely<never>;
 async function visitorDb(): Promise<Kysely<never>> {
@@ -365,49 +376,74 @@ describe("playground visitor database state", () => {
       await isolatedVisitorDb.destroy();
     }
 
-    // Header mutation during cold-DB key classification await NEVER leaks into forwarded Request.
+    // Store-key classification is 100% synchronous (zero DB await before pass-through):
+    // external Request headers, oversized mutable Uint8Array, and mutable FormData are forwarded
+    // synchronously before post-call caller mutation can execute.
     const externalKeyForMut = `dk_store_${"x".repeat(43)}`;
     const mutHeaderReq = new Request("https://external.example/cold-db-mut", {
       headers: { authorization: `Bearer ${externalKeyForMut}` },
     });
     const mutHeaderPromise = runWithContext({ editMode: false, db: coldDbHandle } as never, () => thirdWrapper(mutHeaderReq));
+    expect(network).toHaveBeenCalledTimes(1);
     mutHeaderReq.headers.set("authorization", `Bearer ${exchangedBody.store_key}`);
     expect((await mutHeaderPromise).status).toBe(599);
     const forwardedMutReq = network.mock.calls.at(-1)![0] as Request;
     expect(forwardedMutReq.headers.get("authorization")).toBe(`Bearer ${externalKeyForMut}`);
     network.mockClear();
 
-    // Cold-DB POST /api/store-passes locks the request stream BEFORE awaiting cold-DB key lookup,
-    // and for a mutable byte buffer forwards the immutable captured copy (not the caller's mutated bytes).
+    const syncSnapshots: Array<{ kind: string; firstByte?: number; formVal?: string | null }> = [];
+    const syncCaptureNet = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.body instanceof Uint8Array) {
+        syncSnapshots.push({ kind: "bytes", firstByte: init.body[0] });
+      } else if (init?.body instanceof FormData) {
+        syncSnapshots.push({ kind: "form", formVal: init.body.get("field") as string | null });
+      } else {
+        syncSnapshots.push({ kind: "other" });
+      }
+      return new Response("upstream", { status: 599 });
+    });
+    const syncCaptureWrapper = playgroundDinkusKitFetch(syncCaptureNet as unknown as typeof fetch, {
+      env: () => ({}),
+      origin: () => "https://playground.dinkuskit.com",
+    });
     const coldPassReq = new Request("https://dinkuskit.com/api/store-passes", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${externalKeyForMut}` },
       body: JSON.stringify({ site_id: "s", scope: "payments:checkout", audience: "dinkus-payments" }),
     });
-    const coldPassPromise = runWithContext({ editMode: false, db: coldDbHandle } as never, () => thirdWrapper(coldPassReq));
+    const coldPassPromise = runWithContext({ editMode: false, db: coldDbHandle } as never, () => syncCaptureWrapper(coldPassReq));
+    expect(syncCaptureNet).toHaveBeenCalledTimes(1);
     await expect(coldPassReq.text()).rejects.toThrow();
     expect((await coldPassPromise).status).toBe(599);
-    const mutableExtBytes = new TextEncoder().encode(JSON.stringify({ site_id: "before", scope: "payments:checkout", audience: "dinkus-payments" }));
-    const mutExtPromise = runWithContext({ editMode: false, db: coldDbHandle } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
+    const oversizedMutBytes = new Uint8Array(200 * 1024);
+    oversizedMutBytes[0] = 0x41;
+    const oversizedPromise = runWithContext({ editMode: false, db: coldDbHandle } as never, () => syncCaptureWrapper("https://dinkuskit.com/api/store-passes", {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${externalKeyForMut}` },
-      body: mutableExtBytes,
+      headers: { "content-type": "application/octet-stream", authorization: `Bearer ${externalKeyForMut}` },
+      body: oversizedMutBytes,
     }));
-    mutableExtBytes.set(new TextEncoder().encode(JSON.stringify({ site_id: "tamper", scope: "payments:checkout", audience: "dinkus-payments" })));
-    expect((await mutExtPromise).status).toBe(599);
-    const forwardedExtInit = network.mock.calls.at(-1)![1] as RequestInit;
-    expect(new TextDecoder().decode(forwardedExtInit.body as Uint8Array)).toContain("\"site_id\":\"before\"");
-    network.mockClear();
+    oversizedMutBytes[0] = 0xff;
+    expect((await oversizedPromise).status).toBe(599);
+    expect(syncSnapshots[1]).toEqual({ kind: "bytes", firstByte: 0x41 });
+    const mutForm = new FormData();
+    mutForm.set("field", "before-mutation");
+    const formPromise = runWithContext({ editMode: false, db: coldDbHandle } as never, () => syncCaptureWrapper("https://dinkuskit.com/api/store-passes", {
+      method: "POST",
+      headers: { authorization: `Bearer ${externalKeyForMut}` },
+      body: mutForm,
+    }));
+    mutForm.set("field", "tampered-after-call");
+    expect((await formPromise).status).toBe(599);
+    expect(syncSnapshots[2]).toEqual({ kind: "form", formVal: "before-mutation" });
 
-    // Retained pre-R18 single-key DB row (`dk_store_pg_...`) is fenced locally (401, never leaks to network).
-    const retainedPgKey = `dk_store_pg_${"r".repeat(40)}`;
-    await optionsRepo.set("plugin:dinkuskit-playground:store-key:dinkus-payments-emdash", retainedPgKey);
+    // Pre-upgrade deployed deterministic legacy key is fenced locally (401, never leaks to network) synchronously.
+    const legacyKey = `dk_store_${createHash("sha256").update("dinkuskit-playground-stand-in:key:dinkus-commerce-emdash").digest("base64url")}`;
     expect((await runWithContext({ editMode: false, db } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
-      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${retainedPgKey}` },
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${legacyKey}` },
       body: JSON.stringify({ site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" }),
     }))).status).toBe(401);
     expect((await runWithContext({ editMode: false, db } as never, () => thirdWrapper("https://evil.example/leak", {
-      headers: { authorization: `Bearer ${retainedPgKey}` },
+      headers: { authorization: `Bearer ${legacyKey}` },
     }))).status).toBe(401);
     expect(network).not.toHaveBeenCalled();
 
@@ -443,8 +479,29 @@ describe("playground visitor database state", () => {
     }));
     expect(d1KeyRetryRes.status).toBe(200);
 
+    // Recursive Kysely query-builder proxy wrapper so chained immutable builders keep the fault hook.
+    const wrapBuilder = <T extends object>(
+      builder: T,
+      onExec: (fn: () => Promise<unknown>) => Promise<unknown>,
+    ): T => new Proxy(builder, {
+      get(bTarget, bProp, bRecv) {
+        if (bProp === "executeTakeFirst" || bProp === "execute") {
+          return () => onExec(() => (bTarget as Record<string, () => Promise<unknown>>)[bProp]!());
+        }
+        const bv: unknown = Reflect.get(bTarget, bProp, bRecv);
+        if (typeof bv !== "function") return bv;
+        return (...args: unknown[]) => {
+          const res = (bv as (...a: unknown[]) => unknown).apply(bTarget, args);
+          if (typeof res === "object" && res !== null && !("then" in res)) {
+            return wrapBuilder(res as object, onExec);
+          }
+          return res;
+        };
+      },
+    });
+
     // D1 ambiguous commit CAS ack (compareAndSet committed `status = 'redeemed'` on D1 before throwing):
-    // returns 200 and preserves committed store_key!
+    // fault genuinely executes (`ambigThrowCount === 1`), readback recovers, returns 200, and replay fails 400!
     const d1AmbigVerifier = "d1-ambiguous-delete-ack-verifier-0123456789ab";
     const d1AmbigChallenge = createHash("sha256").update(d1AmbigVerifier).digest("base64url");
     const d1AmbigStart = await runWithContext({ editMode: false, db } as never, async () =>
@@ -453,6 +510,7 @@ describe("playground visitor database state", () => {
         body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship", code_challenge: d1AmbigChallenge }),
       })).json() as Promise<{ connection_id: string }>);
     let ambigUpdateOnce = false;
+    let ambigThrowCount = 0;
     const nonTxAmbigCommitDb: object = new Proxy(db as object, {
       get(target, prop, receiver) {
         if (prop === "transaction") {
@@ -461,22 +519,11 @@ describe("playground visitor database state", () => {
         if (prop === "updateTable" && !ambigUpdateOnce) {
           ambigUpdateOnce = true;
           return (table: string) => {
-            const origUpd = (target as { updateTable: (t: string) => Record<string, unknown> }).updateTable;
-            const builder = origUpd.call(target, table);
-            return new Proxy(builder, {
-              get(bTarget, bProp, bRecv) {
-                if (bProp === "executeTakeFirst") {
-                  return async () => {
-                    await (bTarget as { executeTakeFirst: () => Promise<unknown> }).executeTakeFirst();
-                    throw new Error("ambiguous D1 commit CAS ack lost");
-                  };
-                }
-                const bv: unknown = Reflect.get(bTarget, bProp, bRecv);
-                return typeof bv === "function" ? (...args: unknown[]) => {
-                  const res = (bv as (...a: unknown[]) => unknown).apply(bTarget, args);
-                  return res === bTarget ? bRecv : res;
-                } : bv;
-              },
+            const origUpd = (target as { updateTable: (t: string) => object }).updateTable;
+            return wrapBuilder(origUpd.call(target, table), async (exec) => {
+              await exec();
+              ambigThrowCount += 1;
+              throw new Error("ambiguous D1 commit CAS ack lost");
             });
           };
         }
@@ -488,12 +535,225 @@ describe("playground visitor database state", () => {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: d1AmbigStart.connection_id, code_verifier: d1AmbigVerifier }),
     }));
+    expect(ambigThrowCount).toBe(1);
     expect(d1AmbigRes.status).toBe(200);
     const d1AmbigKey = (await d1AmbigRes.json() as { store_key: string }).store_key;
     expect((await runWithContext({ editMode: false, db } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
       method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${d1AmbigKey}` },
       body: JSON.stringify({ site_id: "playground", scope: "ship:admin", audience: "dinkus-ship" }),
     }))).status).toBe(200);
+    expect((await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: d1AmbigStart.connection_id, code_verifier: d1AmbigVerifier }),
+    }))).status).toBe(400);
+
+    // D1 ambiguous commit CAS ack AND failed readback -> 503 on first call, then PKCE-verified retry
+    // recovers the exact committed store_key with 200 (and a second retry fails with 400).
+    const d1BothFailVerifier = "d1-ambig-cas-and-readback-fail-0123456789abcd";
+    const d1BothFailChallenge = createHash("sha256").update(d1BothFailVerifier).digest("base64url");
+    const d1BothFailStart = await runWithContext({ editMode: false, db } as never, async () =>
+      (await standIn("https://dinkuskit.com/api/store-connections", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship", code_challenge: d1BothFailChallenge }),
+      })).json() as Promise<{ connection_id: string }>);
+    let bothUpdateCount = 0;
+    let bothReadbackFailCount = 0;
+    let failNextSelect = false;
+    const nonTxBothFailDb: object = new Proxy(db as object, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return () => ({ execute: async () => { throw new Error("transactions are not supported"); } });
+        }
+        if (prop === "updateTable" && bothUpdateCount === 0) {
+          return (table: string) => {
+            const origUpd = (target as { updateTable: (t: string) => object }).updateTable;
+            return wrapBuilder(origUpd.call(target, table), async (exec) => {
+              await exec();
+              bothUpdateCount += 1;
+              failNextSelect = true;
+              throw new Error("ambiguous D1 commit CAS ack lost");
+            });
+          };
+        }
+        if (prop === "selectFrom" && failNextSelect) {
+          return (table: string) => {
+            const origSel = (target as { selectFrom: (t: string) => object }).selectFrom;
+            return wrapBuilder(origSel.call(target, table), async () => {
+              failNextSelect = false;
+              bothReadbackFailCount += 1;
+              throw new Error("D1 readback also failed");
+            });
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const d1BothRes1 = await runWithContext({ editMode: false, db: nonTxBothFailDb } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: d1BothFailStart.connection_id, code_verifier: d1BothFailVerifier }),
+    }));
+    expect(bothUpdateCount).toBe(1);
+    expect(bothReadbackFailCount).toBe(1);
+    expect(d1BothRes1.status).toBe(503);
+    // Wrong verifier cannot recover the committed key.
+    expect((await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: d1BothFailStart.connection_id, code_verifier: "wrong-verifier-cannot-recover-0123456789abcde" }),
+    }))).status).toBe(400);
+    // Valid PKCE retry recovers the exact winning key with 200, and a subsequent replay returns 400.
+    const d1BothRetryRes = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: d1BothFailStart.connection_id, code_verifier: d1BothFailVerifier }),
+    }));
+    expect(d1BothRetryRes.status).toBe(200);
+    const d1BothKey = (await d1BothRetryRes.json() as { store_key: string }).store_key;
+    expect((await runWithContext({ editMode: false, db } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${d1BothKey}` },
+      body: JSON.stringify({ site_id: "playground", scope: "ship:admin", audience: "dinkus-ship" }),
+    }))).status).toBe(200);
+    expect((await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: d1BothFailStart.connection_id, code_verifier: d1BothFailVerifier }),
+    }))).status).toBe(400);
+
+    // D1 delayed winner: Candidate A writes its candidate row and pauses BEFORE commit CAS;
+    // 4 newer D1 redemptions commit first; delayed Candidate A then commits and enters the active 4!
+    const delayedVerifier = "d1-delayed-winner-sort-order-0123456789abcdef";
+    const delayedChallenge = createHash("sha256").update(delayedVerifier).digest("base64url");
+    const delayedStart = await runWithContext({ editMode: false, db } as never, async () =>
+      (await standIn("https://dinkuskit.com/api/store-connections", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship", code_challenge: delayedChallenge }),
+      })).json() as Promise<{ connection_id: string }>);
+    let candidateInserted!: () => void;
+    const candidateInsertedReady = new Promise<void>((resolve) => { candidateInserted = resolve; });
+    let releaseDelayedCommit!: () => void;
+    const delayedCommitGate = new Promise<void>((resolve) => { releaseDelayedCommit = resolve; });
+    let delayedInsertCount = 0;
+    const nonTxDelayedDb: object = new Proxy(db as object, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return () => ({ execute: async () => { throw new Error("transactions are not supported"); } });
+        }
+        if (prop === "insertInto" && delayedInsertCount === 0) {
+          return (table: string) => {
+            const origIns = (target as { insertInto: (t: string) => object }).insertInto;
+            return wrapBuilder(origIns.call(target, table), async (exec) => {
+              delayedInsertCount += 1;
+              const r = await exec();
+              candidateInserted();
+              await delayedCommitGate;
+              return r;
+            });
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const delayedPromise = runWithContext({ editMode: false, db: nonTxDelayedDb } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: delayedStart.connection_id, code_verifier: delayedVerifier }),
+    }));
+    await candidateInsertedReady;
+    for (let i = 0; i < 4; i += 1) {
+      const fastV = `d1-fast-commit-ahead-of-delayed-${String(i).padStart(2, "0")}-0123456789`;
+      const fastC = createHash("sha256").update(fastV).digest("base64url");
+      const fastS = await runWithContext({ editMode: false, db } as never, async () =>
+        (await standIn("https://dinkuskit.com/api/store-connections", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship", code_challenge: fastC }),
+        })).json() as Promise<{ connection_id: string }>);
+      const fastT = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: fastS.connection_id, code_verifier: fastV }),
+      }));
+      expect(fastT.status).toBe(200);
+    }
+    releaseDelayedCommit();
+    const delayedRes = await delayedPromise;
+    expect(delayedRes.status).toBe(200);
+    const delayedKey = (await delayedRes.json() as { store_key: string }).store_key;
+    expect((await runWithContext({ editMode: false, db } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${delayedKey}` },
+      body: JSON.stringify({ site_id: "playground", scope: "ship:admin", audience: "dinkus-ship" }),
+    }))).status).toBe(200);
+
+    // D1 failed flatten: key stays active even after the 5-minute pending-connection expiry sweep runs!
+    const flattenFailDb = await visitorDb();
+    try {
+      const ffV = "d1-failed-flatten-survives-expiry-0123456789a";
+      const ffC = createHash("sha256").update(ffV).digest("base64url");
+      const ffStart = await runWithContext({ editMode: false, db: flattenFailDb } as never, async () =>
+        (await standIn("https://dinkuskit.com/api/store-connections", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship", code_challenge: ffC }),
+        })).json() as Promise<{ connection_id: string }>);
+      let ffCommitted = false;
+      let ffFlattenFailed = 0;
+      const nonTxFlattenFailDb: object = new Proxy(flattenFailDb as object, {
+        get(target, prop, receiver) {
+          if (prop === "transaction") {
+            return () => ({ execute: async () => { throw new Error("transactions are not supported"); } });
+          }
+          if (prop === "updateTable") {
+            return (table: string) => {
+              const origUpd = (target as { updateTable: (t: string) => object }).updateTable;
+              return wrapBuilder(origUpd.call(target, table), async (exec) => {
+                const res = await exec();
+                ffCommitted = true;
+                return res;
+              });
+            };
+          }
+          if (prop === "insertInto") {
+            return (table: string) => {
+              const origIns = (target as { insertInto: (t: string) => object }).insertInto;
+              return wrapBuilder(origIns.call(target, table), async (exec) => {
+                if (ffCommitted && ffFlattenFailed === 0) {
+                  ffFlattenFailed += 1;
+                  throw new Error("D1 post-commit flatten write failed");
+                }
+                return await exec();
+              });
+            };
+          }
+          const value: unknown = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+        },
+      });
+      const ffRes = await runWithContext({ editMode: false, db: nonTxFlattenFailDb } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: ffStart.connection_id, code_verifier: ffV }),
+      }));
+      expect(ffFlattenFailed).toBe(1);
+      expect(ffRes.status).toBe(200);
+      const ffKey = (await ffRes.json() as { store_key: string }).store_key;
+      // Replay is blocked with 400 (delivered: true).
+      expect((await runWithContext({ editMode: false, db: flattenFailDb } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: "dinkus-ship-emdash", connection_id: ffStart.connection_id, code_verifier: ffV }),
+      }))).status).toBe(400);
+      // Advance wall clock > 5 minutes and trigger pruneDbPendingConnections via a new Connect request.
+      const ffRealNow = Date.now.bind(Date);
+      const ffNowSpy = vi.spyOn(Date, "now").mockImplementation(() => ffRealNow() + 10 * 60_000);
+      try {
+        expect((await runWithContext({ editMode: false, db: flattenFailDb } as never, () => standIn("https://dinkuskit.com/api/store-connections", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ protocol_version: 2, client_id: "dinkus-ship-emdash", service: "ship", code_challenge: ffC }),
+        }))).status).toBe(200);
+      } finally {
+        ffNowSpy.mockRestore();
+      }
+      // Unflattened key STILL returns 200 on /api/store-passes after expiry sweep!
+      expect((await runWithContext({ editMode: false, db: flattenFailDb } as never, () => thirdWrapper("https://dinkuskit.com/api/store-passes", {
+        method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${ffKey}` },
+        body: JSON.stringify({ site_id: "playground", scope: "ship:admin", audience: "dinkus-ship" }),
+      }))).status).toBe(200);
+    } finally {
+      await flattenFailDb.destroy();
+    }
 
     // Pre-commit abort inside commitConnectRedemption returns structured 503 (never rejects fetch).
     const preAbortVerifier = "pre-commit-abort-structured-503-0123456789abc";
@@ -826,6 +1086,164 @@ describe("playground visitor database state", () => {
         body: JSON.stringify({ attemptId: "att_put_failed" }),
       }), failPutStore)).rejects.toThrow(/binding put down/);
     expect(await baseFailPutStore.reserve("att_put_failed", "visitor-b", Date.now())).toBeNull();
+    // Even after >60s, if owner visitor-a retries and its retry fails at the broker (`release()`),
+    // the committed durable ownership record is NEVER deleted and visitor-b stays blocked.
+    const retryAfterPutFail = await baseFailPutStore.reserve("att_put_failed", "visitor-a", Date.now() + 120_000);
+    expect(retryAfterPutFail).not.toBeNull();
+    await retryAfterPutFail!.release();
+    expect(await baseFailPutStore.reserve("att_put_failed", "visitor-b", Date.now() + 240_000)).toBeNull();
+
+    // Shared host-scoped Durable Object checkout binding store (`PLAYGROUND_DB` singleton):
+    // `playgroundCheckoutBindingsFor` never falls back to per-visitor `__playgroundDb`, resolves the
+    // singleton DO via a non-cookie-spoofable name, serializes two separate isolate instances on one
+    // durable SQLite store, and keeps `committed = 1` locks intact across >60s + retry failures.
+    expect(playgroundCheckoutBindingsFor({ __playgroundDb: db })).toBeUndefined();
+    expect(SHARED_CHECKOUT_DO_NAME).toContain(";");
+    const sharedSqlite = new DatabaseSync(":memory:");
+    try {
+      const makeSqlStub = (): SharedCheckoutSqlStub => ({
+        query(querySql, params = []) {
+          const stmt = sharedSqlite.prepare(querySql);
+          const isRead = /^\s*(SELECT|PRAGMA|EXPLAIN|WITH)\b/iu.test(querySql);
+          if (isRead) {
+            return { rows: stmt.all(...(params as (string | number | null)[])) as Record<string, unknown>[] };
+          }
+          const runRes = stmt.run(...(params as (string | number | null)[]));
+          return { rows: [], changes: Number(runRes.changes) };
+        },
+      });
+      const sharedDoNs = {
+        idFromName: (name: string) => ({ name }),
+        get: () => makeSqlStub(),
+      };
+      const doLocals: Record<string, unknown> = { __playgroundDb: db, __playgroundEnv: { PLAYGROUND_DB: sharedDoNs } };
+      expect(playgroundCheckoutBindingsFor(doLocals)).toBeDefined();
+      const isolateStore1 = sharedPlaygroundCheckoutBindingStore(makeSqlStub());
+      const isolateStore2 = sharedPlaygroundCheckoutBindingStore(makeSqlStub());
+      const isoNow = Date.now();
+      const isoLease1 = await isolateStore1.reserve("att_shared_do_iso", "visitor-iso-1", isoNow);
+      expect(isoLease1).not.toBeNull();
+      expect(await isolateStore2.reserve("att_shared_do_iso", "visitor-iso-2", isoNow + 10)).toBeNull();
+      await isoLease1!.commitOwnership!(isoNow + 86_400_000);
+      await isoLease1!.release();
+      const isoRetry = await isolateStore2.reserve("att_shared_do_iso", "visitor-iso-1", isoNow + 120_000);
+      expect(isoRetry).not.toBeNull();
+      await isoRetry!.release();
+      expect(await isolateStore2.reserve("att_shared_do_iso", "visitor-iso-2", isoNow + 240_000)).toBeNull();
+    } finally {
+      sharedSqlite.close();
+    }
+
+    // `playgroundPaymentsFetch` security invariants:
+    // 1) Supplied `attemptLease` mismatch (attemptId / visitor / route / tenant) is rejected before fetch.
+    const mismatchNet = vi.fn(async () => Response.json({ attemptId: "att_lease_orig", session: { expiresAt: Math.floor(Date.now() / 1000) + 1800 } }));
+    const leaseOrig = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      reserveCheckoutAttempt(dbCheckoutEnv, "/v1/checkout/session", JSON.stringify({ attemptId: "att_lease_orig" })),
+      baseFailPutStore);
+    expect(leaseOrig).not.toBeNull();
+    try {
+      const mismatchPort = playgroundPaymentsFetch(dbCheckoutEnv, {
+        fetchImpl: mismatchNet as unknown as typeof fetch,
+        attemptLease: leaseOrig!,
+      });
+      await expect(withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+        mismatchPort("https://payments.dinkuskit.com/v1/checkout/session", {
+          method: "POST",
+          body: JSON.stringify({ attemptId: "att_lease_DIFFERENT" }),
+        }), baseFailPutStore)).rejects.toThrow(/Checkout lease mismatch/);
+      await expect(withCheckoutVisitor("203.0.113.7", "visitor-b", () =>
+        mismatchPort("https://payments.dinkuskit.com/v1/checkout/session", {
+          method: "POST",
+          body: JSON.stringify({ attemptId: "att_lease_orig" }),
+        }), baseFailPutStore)).rejects.toThrow(/Checkout lease mismatch/);
+      await expect(withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+        mismatchPort("https://payments.dinkuskit.com/v1/checkout/lookup", {
+          method: "POST",
+          body: JSON.stringify({ attemptId: "att_lease_orig" }),
+        }), baseFailPutStore)).rejects.toThrow(/Checkout lease mismatch/);
+      expect(mismatchNet).not.toHaveBeenCalled();
+    } finally {
+      await leaseOrig!.release();
+    }
+
+    // 2) Direct caller mutating `init.body` while `reserve` awaits cannot change the dispatched body.
+    const directMutInit: RequestInit = {
+      method: "POST",
+      body: JSON.stringify({ attemptId: "att_direct_snap" }),
+    };
+    const mutatingReserveStore = {
+      get: baseFailPutStore.get,
+      put: baseFailPutStore.put,
+      reserve: async (id: string, sid: string, nowMs: number) => {
+        const lease = await baseFailPutStore.reserve(id, sid, nowMs);
+        directMutInit.body = JSON.stringify({ attemptId: "att_tampered_after_reserve" });
+        return lease;
+      },
+    };
+    let dispatchedDirectBody: unknown;
+    const directSnapNet = vi.fn(async (_u: RequestInfo | URL, init?: RequestInit) => {
+      dispatchedDirectBody = init?.body;
+      return Response.json({ attemptId: "att_direct_snap", session: { expiresAt: Math.floor(Date.now() / 1000) + 1800 } });
+    });
+    const directSnapPort = playgroundPaymentsFetch(dbCheckoutEnv, { fetchImpl: directSnapNet as unknown as typeof fetch });
+    const directSnapRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      directSnapPort("https://payments.dinkuskit.com/v1/checkout/session", directMutInit), mutatingReserveStore);
+    expect(directSnapRes.status).toBe(200);
+    expect(dispatchedDirectBody).toBe(JSON.stringify({ attemptId: "att_direct_snap" }));
+
+    // 3) Truncated/unreadable 2xx response permanently locks durable ownership so visitor-b cannot claim it.
+    const truncNet = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+      start(ctrl) {
+        ctrl.enqueue(new TextEncoder().encode("{\"attemptId\":\"att_trunc_2xx\""));
+        ctrl.error(new Error("stream truncated mid-2xx"));
+      },
+    }), { status: 200 }));
+    const truncPort = playgroundPaymentsFetch(dbCheckoutEnv, { fetchImpl: truncNet as unknown as typeof fetch });
+    await expect(withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      truncPort("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        body: JSON.stringify({ attemptId: "att_trunc_2xx" }),
+      }), baseFailPutStore)).rejects.toThrow(/stream truncated mid-2xx/);
+    expect(await baseFailPutStore.reserve("att_trunc_2xx", "visitor-b", Date.now() + 120_000)).toBeNull();
+
+    // 4) Existing binding expiring during awaited `activeLease.verify()` is rejected before dispatch.
+    const expNow = Date.now();
+    let clockNow = expNow;
+    const expEnv = {
+      ...dbCheckoutEnv,
+      DINKUS_LOCAL_PROOF: "1",
+      get DINKUS_LOCAL_PROOF_NOW() { return String(clockNow); },
+    };
+    await baseFailPutStore.put("att_expire_during_verify", {
+      recordKind: "playground-checkout-binding",
+      attemptId: "att_expire_during_verify",
+      sessionId: "visitor-a",
+      expiresAt: expNow + 1000,
+    });
+    const expNet = vi.fn(async () => Response.json({ attemptId: "att_expire_during_verify", session: { expiresAt: Math.floor(expNow / 1000) + 1800 } }));
+    const expLease = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      reserveCheckoutAttempt(expEnv, "/v1/checkout/session", JSON.stringify({ attemptId: "att_expire_during_verify" })),
+      baseFailPutStore);
+    expect(expLease).not.toBeNull();
+    const wrappedExpLease = {
+      ...expLease!,
+      async verify(nowFn?: () => number) {
+        const ok = await expLease!.verify(nowFn);
+        clockNow = expNow + 5000;
+        return ok;
+      },
+    };
+    const expPort = playgroundPaymentsFetch(expEnv, { fetchImpl: expNet as unknown as typeof fetch, attemptLease: wrappedExpLease });
+    try {
+      await expect(withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+        expPort("https://payments.dinkuskit.com/v1/checkout/session", {
+          method: "POST",
+          body: JSON.stringify({ attemptId: "att_expire_during_verify" }),
+        }), baseFailPutStore)).rejects.toThrow(/Checkout attempt expired/);
+      expect(expNet).not.toHaveBeenCalled();
+    } finally {
+      await expLease!.release();
+    }
     // Replay on the first wrapper fails with 400 because compareAndDelete removed the pending record.
     const crossReplay = await runWithContext({ editMode: false, db } as never, () => standIn("https://dinkuskit.com/api/store-connections/token", {
       method: "POST", headers: { "content-type": "application/json" },
