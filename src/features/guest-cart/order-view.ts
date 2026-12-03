@@ -33,12 +33,27 @@ export function formatConfirmedDeliveryAddress(delivery: GuestCheckoutDelivery):
 }
 
 export function formatCheckoutMoneyValue(value: { currency: string; minor: string }): string | null {
+  if (!/^-?\d+$/u.test(value.minor) || !/^[A-Za-z]{3}$/u.test(value.currency)) return null;
   const minor = Number(value.minor);
   if (!Number.isSafeInteger(minor)) return null;
   try {
-    return new Intl.NumberFormat("en-US", { style: "currency", currency: value.currency }).format(minor / 100);
+    const formatter = new Intl.NumberFormat("en-US", { style: "currency", currency: value.currency });
+    const fractionDigits = formatter.resolvedOptions().maximumFractionDigits ?? 2;
+    const exact = BigInt(value.minor);
+    const negative = exact < 0n;
+    const absolute = negative ? -exact : exact;
+    let decimal: string;
+    if (fractionDigits === 0) {
+      decimal = `${negative ? "-" : ""}${absolute}`;
+    } else {
+      const divisor = 10n ** BigInt(fractionDigits);
+      const whole = absolute / divisor;
+      const frac = (absolute % divisor).toString().padStart(fractionDigits, "0");
+      decimal = `${negative ? "-" : ""}${whole}.${frac}`;
+    }
+    return formatter.format(decimal as `${number}`);
   } catch {
-    return `${value.currency} ${(minor / 100).toFixed(2)}`;
+    return null;
   }
 }
 
@@ -76,9 +91,12 @@ export function confirmedOrderView(checkout: GuestCheckoutProjection): Confirmed
       : null);
   // What discount codes took off, as /track-order shows it (template-checkout-coupon-box-20261124).
   const discount = record(pricing?.couponDiscount)?.minor;
+  const discountAmount = typeof discount === "string" && /^\d+$/u.test(discount) && discount !== "0"
+    ? money(pricing?.couponDiscount)
+    : null;
   const totals = ([
     ["Subtotal", money(pricing?.merchandiseSubtotal)],
-    ["Discount", typeof discount === "string" && /^\d+$/u.test(discount) && discount !== "0" ? `-${money(pricing?.couponDiscount)}` : null],
+    ["Discount", discountAmount === null ? null : `-${discountAmount}`],
     ["Shipping", money(shipping?.charge, true)],
     ["Tax", money(pricing?.tax ?? pricing?.taxTotal)],
     ["Total", money(order.total ?? checkout.total)],

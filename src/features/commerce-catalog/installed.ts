@@ -33,10 +33,12 @@ function publicShipBy(availability: Record<string, unknown>): { shipBy?: string 
     ? { shipBy: availability.shipBy } : {};
 }
 
-const MINOR = /^(0|[1-9][0-9]*)$/u;
+/** Same 16-digit ceiling the cart uses for a unit price. Longer minors are not listable. */
+const MINOR = /^(0|[1-9][0-9]{0,15})$/u;
 
 function usdMinor(value: unknown): string | null {
-  return object(value) && value.currency === "USD" && typeof value.minor === "string" && MINOR.test(value.minor)
+  return object(value) && value.currency === "USD" && typeof value.minor === "string" &&
+    MINOR.test(value.minor) && Number.isSafeInteger(Number(value.minor))
     ? value.minor : null;
 }
 

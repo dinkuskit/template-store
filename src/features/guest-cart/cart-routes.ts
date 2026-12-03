@@ -21,6 +21,7 @@ import {
   type ServerCartLineInput,
   type ServerCartResult,
 } from "./server-cart.js";
+import { GUEST_CART_MAX_LINES, GUEST_CART_MAX_QUANTITY, isSafeGuestCartProductId } from "./intent.js";
 
 const MAX_BODY_BYTES = 8 * 1024;
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -138,19 +139,51 @@ export const postUpdateForm: APIRoute = async (context) => {
   return redirect(read.checkout ? "/checkout" : "/cart");
 };
 
+function canonicalOptionSelection(
+  productId: string,
+  rawOptions: Readonly<Record<string, unknown>>,
+): Readonly<{ key: string; options: Record<string, string> }> | null {
+  const entries = Object.entries(rawOptions);
+  if (entries.length === 0 || entries.length > 8) return null;
+  const normalized: [string, string][] = [];
+  const seenLabels = new Set<string>();
+  for (const [rawLabel, rawChoice] of entries) {
+    if (typeof rawChoice !== "string") return null;
+    const label = rawLabel.trim();
+    const choice = rawChoice.trim();
+    if (!label || label.length > 80 || !choice || choice.length > 120 || seenLabels.has(label)) return null;
+    seenLabels.add(label);
+    normalized.push([label, choice]);
+  }
+  normalized.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return {
+    key: JSON.stringify([productId, normalized]),
+    options: Object.fromEntries(normalized),
+  };
+}
+
 function agentLines(value: unknown): ServerCartLineInput[] | null {
-  if (!Array.isArray(value) || value.length > 100) return null;
+  if (!Array.isArray(value) || value.length > GUEST_CART_MAX_LINES) return null;
   const lines: ServerCartLineInput[] = [];
+  const seenIds = new Set<string>();
+  const seenOptions = new Set<string>();
   for (const raw of value) {
     if (!raw || typeof raw !== "object") return null;
     const line = raw as { catalogItemId?: unknown; id?: unknown; productId?: unknown; options?: unknown; quantity?: unknown };
     const quantity = line.quantity;
-    if (typeof quantity !== "number" || !Number.isSafeInteger(quantity) || quantity < 1) return null;
+    if (typeof quantity !== "number" || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > GUEST_CART_MAX_QUANTITY) return null;
     const id = line.catalogItemId ?? line.id;
-    if (typeof id === "string" && id) lines.push({ catalogItemId: id, quantity });
-    else if (typeof line.productId === "string" && line.productId && line.options && typeof line.options === "object" &&
-        !Array.isArray(line.options) && Object.values(line.options).every((choice) => typeof choice === "string")) {
-      lines.push({ productId: line.productId, options: line.options as Record<string, string>, quantity });
+    if (id !== undefined) {
+      if (line.productId !== undefined || line.options !== undefined) return null;
+      if (typeof id !== "string" || !isSafeGuestCartProductId(id) || seenIds.has(id)) return null;
+      seenIds.add(id);
+      lines.push({ catalogItemId: id, quantity });
+    } else if (typeof line.productId === "string" && isSafeGuestCartProductId(line.productId) && line.options &&
+        typeof line.options === "object" && !Array.isArray(line.options)) {
+      const selection = canonicalOptionSelection(line.productId, line.options as Record<string, unknown>);
+      if (!selection || seenOptions.has(selection.key)) return null;
+      seenOptions.add(selection.key);
+      lines.push({ productId: line.productId, options: selection.options, quantity });
     } else return null;
   }
   return lines;

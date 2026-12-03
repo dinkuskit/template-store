@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -5,7 +6,7 @@ import {
   playgroundRegistryPlugins,
   retargetPlaygroundPluginLinks,
 } from "../../src/features/playground-plugins/registry-plugins.mjs";
-import { playgroundDinkusKitFetch, playgroundPluginSettingsKey, standInStoreKey } from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
+import { playgroundDinkusKitFetch, playgroundPluginSettingsKey } from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
 import { PLAYGROUND_TOUR_PAGE_ENTRY, readTourCopy, TOUR_COPY_DEFAULTS } from "../../src/features/playground-tour/copy.js";
 import { EMPTY_TOUR_STATE, nextTourStep, tourSteps, type TourState } from "../../src/features/playground-tour/state.js";
 import { tourBlocks } from "../../src/features/playground-tour/tour-plugin.js";
@@ -43,41 +44,83 @@ describe("Playground Payments, Ship and tour", () => {
     const post = (url: string, body: unknown, headers: Record<string, string> = {}) =>
       standIn(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 
-    it("approves Connect at once and hands Payments a store key and a signed pass", async () => {
+    const connectClient = async (clientId: string, service: string) => {
+      const verifier = `playground-connect-pkce-verifier-${service}-0123456789abcdef`;
+      const challenge = createHash("sha256").update(verifier).digest("base64url");
       const started = await (await post("https://dinkuskit.com/api/store-connections", {
-        protocol_version: 2, client_id: "dinkus-payments-emdash", service: "payments",
-        site_origin: "https://playground.dinkuskit.com", callback_uri: "https://playground.dinkuskit.com/cb", code_challenge: "x",
+        protocol_version: 2, client_id: clientId, service,
+        site_origin: "https://playground.dinkuskit.com", callback_uri: "https://playground.dinkuskit.com/cb",
+        code_challenge: challenge, code_challenge_method: "S256",
       })).json() as Record<string, unknown>;
       expect(started.verification_uri).toBe(`https://dinkuskit.com/account/connect?connection_id=${started.connection_id}`);
-      const approved = await (await post("https://dinkuskit.com/api/store-connections/token", {
-        client_id: "dinkus-payments-emdash", connection_id: started.connection_id, code_verifier: "v",
+      return await (await post("https://dinkuskit.com/api/store-connections/token", {
+        client_id: clientId, connection_id: started.connection_id, code_verifier: verifier,
       })).json() as Record<string, string>;
-      expect(approved.store_key).toBe(await standInStoreKey("dinkus-payments-emdash"));
+    };
+
+    it("approves Connect at once and hands Payments a CSPRNG store key and a signed pass", async () => {
+      const approved = await connectClient("dinkus-payments-emdash", "payments");
       expect(approved.store_key).toMatch(/^dk_store_[A-Za-z0-9_-]{43}$/);
       expect(approved.token_type).toBe("Bearer");
 
       const status = await standIn("https://payments.dinkuskit.com/v1/status", { headers: { authorization: `Bearer ${approved.access_token}` } });
       expect(await status.json()).toMatchObject({ state: "ready", mode: "test", connectionEvidence: { provider: "stripe", result: "verified" } });
       const jwks = await (await standIn("https://dinkuskit.com/account/.well-known/jwks.json")).json() as { keys: { kid: string }[] };
-      expect(jwks.keys.map((k) => k.kid)).toEqual(["dinkuskit-playground-stand-in"]);
+      expect(jwks.keys).toHaveLength(1);
+      expect(jwks.keys[0]!.kid).toMatch(/^dinkuskit-playground-stand-in:[A-Za-z0-9_-]+$/u);
       expect(network).not.toHaveBeenCalled();
     });
 
     it("keeps everything it hands out inside the playground", async () => {
       network.mockClear();
-      const storeKey = await standInStoreKey("dinkus-ship-emdash");
+      // Legacy pre-upgrade deterministic stand-in key is fenced locally (401) and never forwarded upstream.
+      const legacyDeterministicKey = `dk_store_${createHash("sha256").update("dinkuskit-playground-stand-in:key:dinkus-ship-emdash").digest("base64url")}`;
+      const legacyRefused = await post("https://dinkuskit.com/api/store-passes",
+        { site_id: "playground", scope: "ship:admin", audience: "dinkus-ship" },
+        { authorization: `Bearer ${legacyDeterministicKey}` });
+      expect(legacyRefused.status).toBe(401);
+      expect(network).not.toHaveBeenCalled();
+      // Genuine external keys whose random suffix happens to start with `playground__` or `pg_` are NOT intercepted locally.
+      const externalPlaygroundPrefixKey = `dk_store_playground__${"a".repeat(31)}`;
+      expect((await post("https://dinkuskit.com/api/store-passes",
+        { site_id: "s", scope: "ship:admin", audience: "dinkus-ship" },
+        { authorization: `Bearer ${externalPlaygroundPrefixKey}` })).status).toBe(599);
+      const externalPgKey = `dk_store_pg_${"a".repeat(40)}`;
+      expect((await post("https://dinkuskit.com/api/store-passes",
+        { site_id: "s", scope: "ship:admin", audience: "dinkus-ship" },
+        { authorization: `Bearer ${externalPgKey}` })).status).toBe(599);
+      expect(network).toHaveBeenCalledTimes(2);
+      network.mockClear();
+      const { store_key: storeKey } = await connectClient("dinkus-ship-emdash", "ship");
+      // Evicted/rotated stand-in key (after 4 subsequent Connect redemptions) stays fenced locally (401, never leaks).
+      for (let i = 0; i < 4; i += 1) {
+        await connectClient("dinkus-ship-emdash", "ship");
+      }
+      expect((await post("https://dinkuskit.com/api/store-passes",
+        { site_id: "playground", scope: "ship:admin", audience: "dinkus-ship" },
+        { authorization: `Bearer ${storeKey}` })).status).toBe(401);
+      expect((await standIn("https://evil.example/leak", { headers: { authorization: `Bearer ${storeKey}` } })).status).toBe(401);
+      expect(network).not.toHaveBeenCalled();
+      const { store_key: activeShipKey } = await connectClient("dinkus-ship-emdash", "ship");
       const refused = await post("https://dinkuskit.com/api/store-passes", { site_id: "someone-else", scope: "ship:admin", audience: "dinkus-ship" },
-        { authorization: `Bearer ${storeKey}` });
+        { authorization: `Bearer ${activeShipKey}` });
       expect(refused.status).toBe(403);
       const wrongService = await post("https://dinkuskit.com/api/store-passes", { site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" },
-        { authorization: `Bearer ${storeKey}` });
+        { authorization: `Bearer ${activeShipKey}` });
       expect(wrongService.status).toBe(403);
       const pass = await (await post("https://dinkuskit.com/api/store-passes", { site_id: "playground", scope: "ship:admin", audience: "dinkus-ship" },
-        { authorization: `Bearer ${storeKey}` })).json() as { access_token: string };
+        { authorization: `Bearer ${activeShipKey}` })).json() as { access_token: string };
       // A pretend pass answers here even for a page the pretend Ship doesn't have; it never reaches the real Ship or Payments.
       const unknown = await standIn("https://ship.dinkuskit.com/v1/admin/refunds", { headers: { authorization: `Bearer ${pass.access_token}` } });
       expect(unknown.ok).toBe(false);
-      const payments = await standIn("https://payments.dinkuskit.com/v1/checkout", { method: "POST", headers: { authorization: `Bearer ${pass.access_token}` } });
+      // A Ship pass is rejected at Payments (audience/scope mismatch) and never reaches real Payments.
+      const wrongAudience = await standIn("https://payments.dinkuskit.com/v1/checkout", { method: "POST", headers: { authorization: `Bearer ${pass.access_token}` } });
+      expect(wrongAudience.status).toBe(401);
+      // A pretend Payments pass answers locally even for an unknown Payments route.
+      const { store_key: paymentsKey } = await connectClient("dinkus-payments-emdash", "payments");
+      const paymentsPass = await (await post("https://dinkuskit.com/api/store-passes", { site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" },
+        { authorization: `Bearer ${paymentsKey}` })).json() as { access_token: string };
+      const payments = await standIn("https://payments.dinkuskit.com/v1/checkout", { method: "POST", headers: { authorization: `Bearer ${paymentsPass.access_token}` } });
       expect(payments.status).toBe(404);
       expect(network).not.toHaveBeenCalled();
     });

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { admitRegistryCheckoutConfig } from "@dinkuskit/commerce/features/checkout";
@@ -11,7 +12,7 @@ import type {
   PlaygroundCheckoutBindingRecord,
   PlaygroundCheckoutBindingStore,
 } from "../../src/features/playground-checkout/binding-auth.js";
-import { playgroundDinkusKitFetch, standInStoreKey } from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
+import { playgroundDinkusKitFetch } from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
 import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../../src/features/playground/flat-rate-shipping.js";
 
 const env = {
@@ -26,10 +27,36 @@ const STORE = "https://playground.dinkuskit.com";
 function createMemoryBindingStore(): PlaygroundCheckoutBindingStore {
   let seq = 0;
   const entries = new Map<string, { value: PlaygroundCheckoutBindingRecord; revision: string }>();
+  const locks = new Map<string, { sessionId: string; leaseId: string; committed: boolean }>();
   const nextRev = () => `rev-${++seq}`;
   return {
     get: async (id) => entries.get(id)?.value ?? null,
     put: async (id, value) => { entries.set(id, { value, revision: nextRev() }); },
+    reserve: async (id, sessionId) => {
+      const existing = locks.get(id);
+      if (existing) {
+        if (existing.sessionId !== sessionId || !existing.committed) return null;
+        return {
+          release: async () => {},
+          verify: async () => locks.get(id)?.sessionId === sessionId,
+          commitOwnership: async () => { existing.committed = true; },
+        };
+      }
+      const leaseId = crypto.randomUUID();
+      const record = { sessionId, leaseId, committed: false };
+      locks.set(id, record);
+      return {
+        release: async () => {
+          const current = locks.get(id);
+          if (current && !current.committed && current.leaseId === leaseId) locks.delete(id);
+        },
+        verify: async () => {
+          const current = locks.get(id);
+          return Boolean(current && current.sessionId === sessionId && (current.committed || current.leaseId === leaseId));
+        },
+        commitOwnership: async () => { record.committed = true; },
+      };
+    },
     getVersioned: async (id) => {
       const entry = entries.get(id);
       return entry ? { value: entry.value, revision: entry.revision } : null;
@@ -74,8 +101,25 @@ const post = (body: unknown, key?: string): RequestInit => ({
 describe("the pretend DinkusKit sets up the visitor's Commerce (template-one-build-registry-20261031)", () => {
   const standIn = (environment: Record<string, unknown>, network = vi.fn(async () => new Response("network", { status: 599 }))) =>
     ({ network, fetch: playgroundDinkusKitFetch(network as never, { env: () => environment, origin: () => STORE }) });
+  const connectCommerceKey = async (fetchImpl: typeof globalThis.fetch): Promise<string> => {
+    const verifier = "commerce-port-pkce-verifier-0123456789abcdef";
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const started = await (await fetchImpl("https://dinkuskit.com/api/store-connections", post({
+      protocol_version: 2,
+      client_id: "dinkus-commerce-emdash",
+      service: "commerce",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+    }))).json() as { connection_id: string };
+    const approved = await (await fetchImpl("https://dinkuskit.com/api/store-connections/token", post({
+      client_id: "dinkus-commerce-emdash",
+      connection_id: started.connection_id,
+      code_verifier: verifier,
+    }))).json() as { store_key: string };
+    return approved.store_key;
+  };
   const settingsPass = async (fetch: typeof globalThis.fetch) => {
-    const key = await standInStoreKey("dinkus-commerce-emdash");
+    const key = await connectCommerceKey(fetch);
     const pass = await (await fetch("https://dinkuskit.com/api/store-passes",
       post({ site_id: "playground", scope: "commerce:settings", audience: "dinkuskit" }, key))).json() as { access_token: string };
     return pass.access_token;
@@ -103,7 +147,7 @@ describe("the pretend DinkusKit sets up the visitor's Commerce (template-one-bui
     }
   });
 
-  it("gives Commerce's checkout pass from the playground's real key, and none when checkout is off", async () => {
+  it("mints a local stand-in checkout pass from Commerce's key and swaps in the real playground pass only inside guarded visitor checkout", async () => {
     const pass = realPass();
     const passes = vi.fn(async (_url: string, init: RequestInit) => {
       expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${env.PAYMENTS_STORE_KEY}`);
@@ -111,23 +155,65 @@ describe("the pretend DinkusKit sets up the visitor's Commerce (template-one-bui
       return Response.json({ access_token: pass, token_type: "Bearer", expires_in: 300 });
     });
     vi.stubGlobal("fetch", passes);
-    const key = await standInStoreKey("dinkus-commerce-emdash");
+    const expiresAt = Math.floor(Date.now() / 1000) + 1800;
+    const network = vi.fn(async (_url: string, init: RequestInit) =>
+      Response.json({
+        outcome: "open",
+        attemptId: (JSON.parse(init.body as string) as { attemptId?: string }).attemptId,
+        session: { sessionId: "cs_test_1", expiresAt },
+      }));
+    const { fetch } = standIn(env, network as never);
+    const key = await connectCommerceKey(fetch);
     const ask = post({ site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" }, key);
-    const answer = await (await standIn(env).fetch("https://dinkuskit.com/api/store-passes", ask)).json() as { access_token: string; expires_in: number };
-    expect(answer.access_token).toBe(pass);
+    const answer = await (await fetch("https://dinkuskit.com/api/store-passes", ask)).json() as { access_token: string; expires_in: number };
+    // Never hands the raw real playground Payments JWT back to storePass callers.
+    expect(answer.access_token).not.toBe(pass);
     expect(answer.expires_in).toBeGreaterThan(250);
+    expect(passes).not.toHaveBeenCalled();
+
+    // Outside a visitor checkout request, the stand-in checkout pass is refused without touching PAYMENTS_STORE_KEY.
+    expect((await fetch("https://payments.dinkuskit.com/v1/checkout/session", {
+      method: "POST",
+      headers: { authorization: `Bearer ${answer.access_token}` },
+      body: JSON.stringify({ attemptId: "att_no_visitor" }),
+    })).status).toBe(503);
+    expect(passes).not.toHaveBeenCalled();
+
+    // Inside an active visitor checkout session, guardedPayments swaps in the real playground pass.
+    const session = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      fetch("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${answer.access_token}` },
+        body: JSON.stringify({ attemptId: "att_swapped" }),
+      }), bindings);
+    expect(session.status).toBe(200);
     expect(passes).toHaveBeenCalledTimes(1);
-    const off = await standIn({ ...env, DINKUS_CHECKOUT_ENABLED: "0" }).fetch("https://dinkuskit.com/api/store-passes", ask);
+    expect(new Headers((network.mock.calls[0] as unknown as [string, RequestInit])[1].headers).get("authorization")).toBe(`Bearer ${pass}`);
+
+    const offStandIn = standIn({ ...env, DINKUS_CHECKOUT_ENABLED: "0" });
+    const offKey = await connectCommerceKey(offStandIn.fetch);
+    const off = await offStandIn.fetch("https://dinkuskit.com/api/store-passes",
+      post({ site_id: "playground", scope: "payments:checkout", audience: "dinkus-payments" }, offKey));
     expect(off.status).toBe(403);
     resetStorePassCache();
     vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 401 })));
-    expect((await standIn(env).fetch("https://dinkuskit.com/api/store-passes", ask)).status).toBe(503);
+    const failedSwap = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
+      fetch("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        headers: { authorization: `Bearer ${answer.access_token}` },
+        body: JSON.stringify({ attemptId: "att_swap_fail" }),
+      }), bindings);
+    expect(failedSwap.status).toBe(503);
   });
 
   it("puts Commerce's real-pass Payments calls through the playground's checkout guard", async () => {
     const expiresAt = Math.floor(Date.now() / 1000) + 1800;
     const network = vi.fn(async (_url: string, init: RequestInit) =>
-      Response.json({ outcome: "open", attemptId: JSON.parse(init.body as string).attemptId, session: { sessionId: "cs_test_1", expiresAt } }));
+      Response.json({
+        outcome: "open",
+        attemptId: (JSON.parse(init.body as string) as { attemptId?: string }).attemptId,
+        session: { sessionId: "cs_test_1", expiresAt },
+      }));
     const { fetch } = standIn(env, network as never);
     const binding = await fetch("https://payments.dinkuskit.com/v1/checkout-binding?bindingRef=playground", { method: "GET", headers: { authorization: `Bearer ${realPass()}` } });
     expect(await binding.json()).toEqual({ bindingRef: "playground", providerId: "stripe", stripeAccountId: "acct_TEST1", mode: "test", ready: true });
@@ -177,7 +263,7 @@ describe("the playground's checkout guard", () => {
 
   it("binds payment attempts to the playground session before lookup, and refuses expired ones", async () => {
     const upstream = vi.fn(async (_url: string, init: RequestInit) => Response.json({
-      outcome: "open", attemptId: JSON.parse(init.body as string).attemptId,
+      outcome: "open", attemptId: (JSON.parse(init.body as string) as { attemptId?: string }).attemptId,
       session: { sessionId: "cs_isolated", expiresAt: Math.floor(Date.now() / 1000) + 1800 },
     }));
     const scoped = playgroundPaymentsFetch(env, { fetchImpl: upstream as never });
@@ -224,10 +310,11 @@ describe("playground checkout binding guards", () => {
     const scoped = playgroundPaymentsFetch(env, { fetchImpl: upstream as never });
     const first = session(scoped, "att_race", "visitor-a");
     const second = session(scoped, "att_race", "visitor-b");
+    const resultsPromise = Promise.allSettled([first, second]);
     await vi.waitFor(() => expect(started).toBeGreaterThan(0));
     await new Promise((resolve) => setTimeout(resolve, 30));
     release();
-    const results = await Promise.allSettled([first, second]);
+    const results = await resultsPromise;
     expect(upstream).toHaveBeenCalledTimes(1);
     expect(await bindings.get("att_race")).toMatchObject({ sessionId: "visitor-a" });
     expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);

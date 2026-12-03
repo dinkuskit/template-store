@@ -7,6 +7,12 @@ export type PlaygroundCheckoutBindingRecord = {
   provisional?: true;
 };
 
+export type PlaygroundCheckoutAttemptLease = {
+  release(): Promise<void>;
+  verify(nowFn?: () => number): Promise<boolean>;
+  commitOwnership?(expiresAt?: number): Promise<void>;
+};
+
 export type PlaygroundCheckoutBindingRevision = {
   value: PlaygroundCheckoutBindingRecord;
   revision: string;
@@ -19,6 +25,7 @@ export type PlaygroundCheckoutBindingWrite =
 export type PlaygroundCheckoutBindingStore = {
   get(attemptId: string): Promise<PlaygroundCheckoutBindingRecord | null>;
   put(attemptId: string, value: PlaygroundCheckoutBindingRecord): Promise<void>;
+  reserve(attemptId: string, sessionId: string, nowMs: number): Promise<PlaygroundCheckoutAttemptLease | null>;
   /** Required for atomic claim and monotonic update across Workers. */
   getVersioned(attemptId: string): Promise<PlaygroundCheckoutBindingRevision | null>;
   compareAndSet(
@@ -40,6 +47,7 @@ export function playgroundCheckoutBindingsFromLocals(locals: unknown): Playgroun
   return store
     && typeof store.get === "function"
     && typeof store.put === "function"
+    && typeof store.reserve === "function"
     && typeof store.getVersioned === "function"
     && typeof store.compareAndSet === "function"
     && typeof store.compareAndDelete === "function"
