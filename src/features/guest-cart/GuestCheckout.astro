@@ -5,6 +5,7 @@ import type { ServerCartPage } from "./server-view.js";
 import { resolveCheckoutPhoneField, type ContactFieldError, type ContactFormValues } from "./server-cart.js";
 import { formatUsdMinor } from "../store-shell/price.js";
 import type { CouponBox } from "../coupons/checkout.js";
+import type { CouponResult } from "../coupons/index.js";
 
 interface Props {
   checkoutAdmission?: GuestCheckoutAdmission | null;
@@ -46,7 +47,7 @@ const phoneField = resolveCheckoutPhoneField({
   phoneValue: value("phone"),
 });
 const applied = coupons?.results.filter((result) => result.ok) ?? [];
-const refused = coupons?.results.filter((result) => !result.ok) ?? [];
+const refused = (coupons?.results ?? []).filter((result): result is Extract<CouponResult, { ok: false }> => !result.ok);
 // Codes the form keeps that Coupons could not check (it did not answer): each still gets a Remove button.
 const unchecked = coupons?.codes.filter((code) => !coupons.results.some((result) => result.code === code)) ?? [];
 const { view } = page;
@@ -186,7 +187,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
           {(coupons!.message || refused.length > 0) && (
             <div id="guest-cart-coupon-note" role="alert" data-guest-cart-coupon-error>
               {coupons!.message && <p>{coupons!.message}</p>}
-              {refused.map((result) => <p><strong>{result.code}</strong>: {result.ok ? "" : result.message}</p>)}
+              {refused.map((result) => <p data-guest-cart-coupon-reason={result.reason}><strong>{result.code}</strong>{coupons!.message === result.message ? "" : `: ${result.message}`}</p>)}
             </div>
           )}
           {(applied.length > 0 || unchecked.length > 0) && (
