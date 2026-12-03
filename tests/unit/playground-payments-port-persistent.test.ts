@@ -283,4 +283,80 @@ describe("persistent CAS bindings across independent Workers", () => {
     await expect(call(a, "visitor-b", "/v1/checkout/lookup", attemptId)).rejects.toThrow(/visitor mismatch/);
     expect(upstream).toHaveBeenCalledTimes(2);
   });
+
+  it("preserves monotonic expiresAt across out-of-order concurrent Workers", async () => {
+    const attemptId = "att_concurrent_monotonic";
+    let releaseSlow: () => void = () => {};
+    const slowGate = new Promise<void>((resolve) => { releaseSlow = resolve; });
+    let startedSlow = false;
+    const slowExpiry = nowMs + 1_200_000;
+    const fastExpiry = nowMs + 2_400_000;
+    const slowUpstream = vi.fn(async (_url: string, init: RequestInit) => {
+      startedSlow = true;
+      await slowGate;
+      return okSession(attemptOf(init), slowExpiry);
+    });
+    const fastUpstream = vi.fn(async (_url: string, init: RequestInit) => okSession(attemptOf(init), fastExpiry));
+    const a = makeWorker(workerA, storeA, slowUpstream);
+    const b = makeWorker(workerB, storeB, fastUpstream);
+
+    const slow = call(a, "visitor-a", "/v1/checkout/session", attemptId);
+    await vi.waitFor(() => expect(startedSlow).toBe(true));
+
+    // Worker B finalizes the same visitor's attempt with a later deadline first.
+    expect((await call(b, "visitor-a", "/v1/checkout/session", attemptId)).status).toBe(200);
+    const finalized = await storeB.getVersioned(attemptId);
+    expect(finalized?.value).toEqual({
+      recordKind: "playground-checkout-binding", attemptId, sessionId: "visitor-a", expiresAt: fastExpiry,
+    });
+
+    // Worker A finishes out of order with an earlier deadline; it must not downgrade expiresAt.
+    releaseSlow();
+    expect((await slow).status).toBe(200);
+    expect(await storeA.getVersioned(attemptId)).toEqual(finalized);
+  });
+
+  it("releases a fresh claim lease on definitive 4xx refusal without deleting a concurrently finalized binding", async () => {
+    const releasedId = "att_4xx_released";
+    let refuse = true;
+    const upstreamA = vi.fn(async (_url: string, init: RequestInit) =>
+      refuse ? new Response("invalid request", { status: 422 }) : okSession(attemptOf(init), nowMs + 1_800_000));
+    const a = makeWorker(workerA, storeA, upstreamA);
+    const b = makeWorker(workerB, storeB, upstreamA);
+
+    expect((await call(a, "visitor-a", "/v1/checkout/session", releasedId)).status).toBe(422);
+    expect(await storeB.get(releasedId)).toBeNull();
+    // Because the 31-minute provisional claim was released, a retry starts cleanly.
+    refuse = false;
+    expect((await call(b, "visitor-b", "/v1/checkout/session", releasedId)).status).toBe(200);
+    expect(await storeA.get(releasedId)).toEqual({
+      recordKind: "playground-checkout-binding", attemptId: releasedId, sessionId: "visitor-b", expiresAt: nowMs + 1_800_000,
+    });
+
+    // If another Worker finalizes the claim before the creator receives 4xx, CAS protects the finalized binding.
+    const racedId = "att_4xx_raced_finalized";
+    let releaseRefusal: () => void = () => {};
+    const refusalGate = new Promise<void>((resolve) => { releaseRefusal = resolve; });
+    let startedRefusal = false;
+    const creatorUpstream = vi.fn(async () => {
+      startedRefusal = true;
+      await refusalGate;
+      return new Response("stale refusal", { status: 400 });
+    });
+    const finalizerUpstream = vi.fn(async (_url: string, init: RequestInit) => okSession(attemptOf(init), nowMs + 1_800_000));
+    const creator = makeWorker(workerA, storeA, creatorUpstream);
+    const finalizer = makeWorker(workerB, storeB, finalizerUpstream);
+
+    const pendingRefusal = call(creator, "visitor-a", "/v1/checkout/session", racedId);
+    await vi.waitFor(() => expect(startedRefusal).toBe(true));
+    expect((await call(finalizer, "visitor-a", "/v1/checkout/session", racedId)).status).toBe(200);
+    const finalized = await storeB.getVersioned(racedId);
+    expect(finalized?.value).toEqual({
+      recordKind: "playground-checkout-binding", attemptId: racedId, sessionId: "visitor-a", expiresAt: nowMs + 1_800_000,
+    });
+
+    releaseRefusal();
+    expect((await pendingRefusal).status).toBe(400);
+    expect(await storeA.getVersioned(racedId)).toEqual(finalized);
+  });
 });

@@ -3,6 +3,8 @@ export type PlaygroundCheckoutBindingRecord = {
   attemptId: string;
   sessionId: string;
   expiresAt: number;
+  /** True while held by a pre-Payments claim lease before Payments confirms a deadline. */
+  provisional?: true;
 };
 
 export type PlaygroundCheckoutBindingRevision = {
@@ -17,14 +19,14 @@ export type PlaygroundCheckoutBindingWrite =
 export type PlaygroundCheckoutBindingStore = {
   get(attemptId: string): Promise<PlaygroundCheckoutBindingRecord | null>;
   put(attemptId: string, value: PlaygroundCheckoutBindingRecord): Promise<void>;
-  /** Present when the store can insert or replace one binding without a lost update. */
-  getVersioned?(attemptId: string): Promise<PlaygroundCheckoutBindingRevision | null>;
-  compareAndSet?(
+  /** Required for atomic claim, monotonic update, and lease release across Workers. */
+  getVersioned(attemptId: string): Promise<PlaygroundCheckoutBindingRevision | null>;
+  compareAndSet(
     attemptId: string,
     expectedRevision: string | null,
     value: PlaygroundCheckoutBindingRecord,
   ): Promise<PlaygroundCheckoutBindingWrite>;
-  compareAndDelete?(attemptId: string, expectedRevision: string): Promise<boolean>;
+  compareAndDelete(attemptId: string, expectedRevision: string): Promise<boolean>;
 };
 
 const BINDINGS_LOCAL = "__playgroundCheckoutBindings";
@@ -35,7 +37,12 @@ export function playgroundCheckoutBindingsFromLocals(locals: unknown): Playgroun
   const scoped = locals as Record<string, unknown>;
   if (!scoped.__playgroundDb) return undefined;
   const store = scoped[BINDINGS_LOCAL] as Partial<PlaygroundCheckoutBindingStore> | undefined;
-  return store && typeof store.get === "function" && typeof store.put === "function"
+  return store
+    && typeof store.get === "function"
+    && typeof store.put === "function"
+    && typeof store.getVersioned === "function"
+    && typeof store.compareAndSet === "function"
+    && typeof store.compareAndDelete === "function"
     ? store as PlaygroundCheckoutBindingStore
     : undefined;
 }
