@@ -1,4 +1,4 @@
-import { getEmDashEntry } from "emdash";
+import { getEmDashReferences } from "emdash";
 import type { PublicCommerceProduct } from "../commerce-catalog/index.js";
 import { readInstalledCommerceProduct, type InstalledCatalogContext } from "../commerce-catalog/installed.js";
 import { offersCheckout, type CheckoutGateInput } from "../playground-checkout/index.js";
@@ -35,14 +35,21 @@ export async function hydrateProductCollectionMembership(
   entries: readonly { id: string; data: Record<string, unknown> }[],
 ): Promise<readonly { id: string; data: Record<string, unknown> }[]> {
   return Promise.all(entries.map(async (entry) => {
-    const result = await getEmDashEntry("products", entry.id, {
-      references: { categories: true },
-    });
-    const memberships = result.entry?.references?.categories?.entries
-      .map((collection) => collection.id) ?? [];
+    const memberships = new Set<string>();
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await getEmDashReferences("products", entry.id, "categories", { cursor });
+      if (page.error) break;
+      for (const category of page.entries) memberships.add(category.id);
+      // A page can be empty after EmDash hides draft references and still have a next cursor.
+      cursor = page.nextCursor;
+      if (!cursor || seenCursors.has(cursor)) break;
+      seenCursors.add(cursor);
+    } while (cursor);
     return {
       ...entry,
-      data: { ...entry.data, categories: memberships },
+      data: { ...entry.data, categories: [...memberships] },
     };
   }));
 }
