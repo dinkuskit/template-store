@@ -4,22 +4,32 @@
  * Derive the store's Cloudflare Access exceptions from plugin route code.
  *
  * This deliberately does not maintain a second hand-written path list. The
- * pinned Commerce source is prepared by `pnpm prepare:sources`; Payments can
- * supply its exported manifest with --payments-manifest when that artifact is
- * installed. Missing route declarations fail closed.
+ * pinned Commerce source is prepared by `pnpm prepare:sources`, or an
+ * installed Commerce artifact can supply its route manifest with
+ * --commerce-manifest; Payments supplies its exported manifest with
+ * --payments-manifest. Missing route declarations fail closed.
+ *
+ * Modes: --checkout=off always emits zero bypasses (the
+ * PAYMENTS_UNAVAILABLE=1 shipping default). --checkout=on emits only the
+ * exact public routes from the manifests. With no --checkout flag the JSON
+ * carries both modes, and the effective mode follows PAYMENTS_UNAVAILABLE.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { extractCommerceRoutes } from "./access-route-extractor.mjs";
+import { assessSuppliedCommerceManifest, deriveBypasses, normalizeManifestRoutes, readInstalledCommerce } from "./lib/access-policy.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const commerceRoot = process.env.ACCESS_ROUTES_COMMERCE_ROOT
   ? resolve(process.env.ACCESS_ROUTES_COMMERCE_ROOT)
   : resolve(root, ".artifacts/source-deps/commerce");
 const commercePlugin = resolve(commerceRoot, "src/plugin.ts");
+const commerceManifestArg = process.argv.find((value) => value.startsWith("--commerce-manifest="));
 const paymentsManifestArg = process.argv.find((value) => value.startsWith("--payments-manifest="));
-const format = process.argv.includes("--format=markdown") ? "markdown" : "json";
+const checkoutArg = process.argv.find((value) => value.startsWith("--checkout="));
+const formatArg = process.argv.find((value) => value.startsWith("--format="))?.slice("--format=".length);
+const format = formatArg ?? "json";
 const check = process.argv.includes("--check");
 
 function fail(message) {
@@ -27,63 +37,26 @@ function fail(message) {
   process.exitCode = 1;
 }
 
-function deriveCommerceRoutes() {
-  return extractCommerceRoutes(commercePlugin);
+if (!["json", "markdown", "checklist"].includes(format)) {
+  fail(`unknown --format=${format}; expected json, markdown, or checklist`);
+  process.exit();
 }
 
-function paymentsRoutes() {
-  if (!paymentsManifestArg) return [];
-  const path = paymentsManifestArg.slice("--payments-manifest=".length);
-  const manifest = JSON.parse(readFileSync(resolve(root, path), "utf8"));
-  if (!Array.isArray(manifest.routes)) throw new Error("Payments manifest must contain routes[]");
-  return manifest.routes.map((route) => ({
-    name: route.name ?? route.path,
-    path: route.path,
-    public: typeof route.public === "boolean" ? route.public : null,
-    methods: route.method ? [route.method] : route.methods ?? [],
-    surface: route.surface ?? "registry",
-    auth: route.auth ?? null,
-    source: "payments",
-  }));
+let checkout = null;
+if (checkoutArg) {
+  checkout = checkoutArg.slice("--checkout=".length);
+  if (checkout !== "on" && checkout !== "off") {
+    fail(`unknown --checkout=${checkout}; expected on or off`);
+    process.exit();
+  }
 }
+const mode = checkout === "off" || (checkout === null && process.env.PAYMENTS_UNAVAILABLE === "1")
+  ? "checkout-off"
+  : "checkout-on";
 
-const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
-
-// Every bypass must be one exact, literal path. Manifest input is untrusted:
-// a wildcard, placeholder or plugin-wide path must never reach Access.
-function bypassProblem(route) {
-  const { path, methods, surface } = route;
-  if (typeof path !== "string" || !/^\/[A-Za-z0-9._~\/-]+$/u.test(path)) {
-    return "path is not an exact literal path (wildcards, placeholders, queries and spaces are refused)";
-  }
-  if (path.includes("//") || path.endsWith("/") || path.split("/").some((part) => part === "." || part === "..")) {
-    return "path is not a canonical exact path";
-  }
-  if (!Array.isArray(methods) || methods.length === 0 || methods.some((method) => !HTTP_METHODS.has(method))) {
-    return "route must declare explicit HTTP methods";
-  }
-  if (surface === "registry") {
-    if (!/^\/_emdash\/api\/plugins\/[a-z0-9_-]+\/[^/]/u.test(path)) {
-      return "registry route must be one exact route under a named plugin";
-    }
-    if (route.source === "payments" && !/^\/_emdash\/api\/plugins\/dinkus-payments\/[^/]/u.test(path)) {
-      return "Payments registry route must belong to dinkus-payments";
-    }
-  } else if (surface === "hosted") {
-    if (path.startsWith("/_emdash")) return "hosted route must not be an /_emdash path";
-    if (route.source === "payments" && !(
-      path === "/webhooks/stripe" ||
-      /^\/webhooks\/authorize-net\/[A-Za-z0-9._~-]+$/u.test(path)
-    )) {
-      return "Payments hosted route is outside the documented provider webhook paths";
-    }
-  } else {
-    return `unknown surface ${JSON.stringify(surface)}`;
-  }
-  if (route.source === "payments" && route.auth !== "provider-signature") {
-    return "public Payments route must declare auth exactly as provider-signature";
-  }
-  return null;
+function readManifest(arg) {
+  const path = arg.slice(arg.indexOf("=") + 1);
+  return JSON.parse(readFileSync(resolve(root, path), "utf8"));
 }
 
 function wildcardBypassExists() {
@@ -104,16 +77,26 @@ function wildcardBypassExists() {
   });
 }
 
-let commerce;
-let payments;
+let commerce = [];
+let payments = [];
 let extractionUnsupported = [];
 let unresolvedRouteIds = [];
+let manifestDecision = null;
 try {
-  const extracted = deriveCommerceRoutes();
-  commerce = extracted.routes;
-  extractionUnsupported = extracted.unsupported;
-  unresolvedRouteIds = extracted.unresolved.map((constant) => ({ constant }));
-  payments = paymentsRoutes();
+  if (commerceManifestArg) {
+    const supplied = readManifest(commerceManifestArg);
+    const installed = readInstalledCommerce(root, process.env);
+    manifestDecision = assessSuppliedCommerceManifest(supplied, installed);
+    commerce = manifestDecision.deploymentReady
+      ? manifestDecision.routes
+      : (supplied && Array.isArray(supplied.routes) ? normalizeManifestRoutes({ routes: supplied.routes }, "commerce") : []);
+  } else {
+    const extracted = extractCommerceRoutes(commercePlugin);
+    commerce = extracted.routes;
+    extractionUnsupported = extracted.unsupported;
+    unresolvedRouteIds = extracted.unresolved.map((constant) => ({ constant }));
+  }
+  payments = paymentsManifestArg ? normalizeManifestRoutes(readManifest(paymentsManifestArg), "payments") : [];
 } catch (error) {
   fail(error.message);
   process.exit();
@@ -121,31 +104,49 @@ try {
 
 const all = [...commerce, ...payments];
 const unresolved = unresolvedRouteIds;
-const undeclared = all.filter((route) => route.path !== null && route.public === null);
-const invalid = all
-  .filter((route) => route.public === true)
-  .map((route) => ({ route, problem: bypassProblem({ surface: "registry", ...route }) }))
-  .filter(({ problem }) => problem !== null);
-const publicRoutes = all.filter((route) => route.public === true && !invalid.some(({ route: bad }) => bad === route));
+const on = deriveBypasses(all, { checkout: "on" });
+const { invalid, publicRoutes, undeclared } = on;
 const wildcard = wildcardBypassExists();
 function commerceSourceCommit() {
+  if (commerceManifestArg) return null;
   const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: commerceRoot, encoding: "utf8" });
   return head.status === 0 ? head.stdout.trim() : null;
 }
 
-// The Commerce side comes from a source checkout, never the artifact a store
-// has installed, so this output is a review preview and not Access authority.
+// A supplied file is deployment authority only when it matches the installed
+// Commerce artifact's identity, digest, and routes. Anything else stays a preview.
+const sourceCommit = commerceSourceCommit();
+const manifestReady = manifestDecision?.deploymentReady === true;
 const policy = {
-  authority: {
-    kind: "source-pin",
-    commerceSourceCommit: commerceSourceCommit(),
-    deploymentReady: false,
-    reason: "Commerce routes come from a source checkout; live Access rules need the installed Commerce route manifest with artifact identity (dinkuskit/commerce#79).",
-  },
+  authority: manifestReady
+    ? {
+      kind: "installed-manifest",
+      commerceSourceCommit: null,
+      deploymentReady: true,
+      package: manifestDecision.identity.package,
+      version: manifestDecision.identity.version,
+      plugin: manifestDecision.identity.plugin,
+      runtimeId: manifestDecision.identity.runtimeId,
+      sha256: manifestDecision.identity.sha256,
+      reason: "Commerce route manifest matches the installed artifact identity, digest, and routes.",
+    }
+    : commerceManifestArg
+      ? {
+        kind: "unbound-manifest",
+        commerceSourceCommit: null,
+        deploymentReady: false,
+        reason: `Commerce manifest is not deployment authority: ${(manifestDecision?.problems ?? ["manifest was not checked"]).join("; ")}.`,
+      }
+      : {
+        kind: "source-pin",
+        commerceSourceCommit: sourceCommit,
+        deploymentReady: false,
+        reason: "Commerce routes come from a source checkout; live Access rules need the installed Commerce route manifest with artifact identity (dinkuskit/commerce#79).",
+      },
+  mode,
+  bypasses: mode === "checkout-off" ? [] : on.bypasses,
   checkoutDisabled: { bypasses: [] },
-  checkoutEnabled: {
-    bypasses: publicRoutes.map(({ path, methods, surface = "registry", auth }) => ({ path, methods, surface, ...(auth ? { auth } : {}) })),
-  },
+  checkoutEnabled: { bypasses: on.bypasses },
   commerce: { routes: commerce, publicRoutes: publicRoutes.filter((route) => route.source !== "payments").map((route) => route.path) },
   payments: { routes: payments, publicRoutes: publicRoutes.filter((route) => route.source === "payments").map((route) => route.path) },
   invalidPublicRoutes: invalid.map(({ route, problem }) => ({ path: route.path, problem })),
@@ -156,9 +157,15 @@ const policy = {
 };
 
 if (format === "markdown") {
-  console.log("# Access route policy preview (source pin, not deployment authority)\n");
-  console.log(`Commerce source commit: \`${policy.authority.commerceSourceCommit ?? "unknown"}\`. Do not apply these rows as live Access rules; checkout-on exceptions need the installed Commerce route manifest (dinkuskit/commerce#79).\n`);
-  console.log("Checkout off: no `/_emdash` exceptions.\n\nCheckout on (preview): exact public routes derived from plugin source:\n");
+  console.log(manifestReady
+    ? "# Access route policy (installed manifest)\n"
+    : "# Access route policy preview (not deployment authority)\n");
+  console.log(manifestReady
+    ? `Installed ${policy.authority.package}@${policy.authority.version} (${policy.authority.runtimeId}, sha256 \`${policy.authority.sha256}\`).\n`
+    : `Commerce source commit: \`${policy.authority.commerceSourceCommit ?? "unknown"}\`. Do not apply these rows as live Access rules; checkout-on exceptions need the installed Commerce route manifest (dinkuskit/commerce#79).\n`);
+  console.log(manifestReady
+    ? "Checkout off: no `/_emdash` exceptions.\n\nCheckout on: exact public routes from the installed artifact, under its Registry runtime id:\n"
+    : "Checkout off: no `/_emdash` exceptions.\n\nCheckout on (preview): exact public routes derived from plugin source:\n");
   console.log("| Surface | Method | Exact path | Authentication declaration |\n| --- | --- | --- | --- |");
   for (const route of publicRoutes) console.log(`| ${route.surface ?? "registry"} | ${route.methods.join(", ")} | \`${route.path}\` | ${route.auth ? `public, ${route.auth}` : "public"} |`);
   for (const { route, problem } of invalid) console.log(`| blocked | ${(route.methods ?? []).join(", ") || "unknown"} | \`${String(route.path)}\` | **refused: ${problem}** |`);
@@ -167,8 +174,27 @@ if (format === "markdown") {
   for (const declaration of extractionUnsupported) console.log(`| blocked | unknown | \`${declaration.path ?? declaration.name ?? "unknown"}\` | **unsupported: ${declaration.diagnostic}** |`);
 }
 
+if (format === "checklist") {
+  console.log("Cloudflare Access bypass checklist (exact paths only; never a plugin-wide wildcard)");
+  console.log(`Authority: ${policy.authority.kind}${policy.authority.deploymentReady ? "" : " (preview only, not deployment authority)"}`);
+  console.log("");
+  console.log("Checkout off (PAYMENTS_UNAVAILABLE=1): keep all of /_emdash behind Access.");
+  console.log("  bypasses: []");
+  console.log("");
+  console.log("Checkout on: create one Access bypass per exact path below, nothing else.");
+  if (on.bypasses.length === 0) console.log("  (no exact public routes derived)");
+  for (const bypass of on.bypasses) {
+    console.log(`  [ ] ${bypass.methods.join(", ")} ${bypass.path}${bypass.auth ? ` (${bypass.auth})` : ""}`);
+  }
+  for (const { route, problem } of invalid) console.log(`  [x] REFUSED ${String(route.path)}: ${problem}`);
+  for (const route of undeclared) console.log(`  [x] REFUSED ${route.path}: missing public/admin declaration`);
+  console.log("");
+  console.log(`Effective mode for this run: ${mode} (${policy.bypasses.length} bypass(es))`);
+}
+
 if (format === "json") console.log(JSON.stringify(policy, null, 2));
-if (check && (wildcard || undeclared.length > 0 || unresolved.length > 0 || invalid.length > 0 || extractionUnsupported.length > 0)) {
+if (check && (wildcard || undeclared.length > 0 || unresolved.length > 0 || invalid.length > 0 || extractionUnsupported.length > 0 || (commerceManifestArg && !manifestReady))) {
+  if (commerceManifestArg && !manifestReady) fail(policy.authority.reason);
   if (wildcard) fail("a wildcard plugin bypass is present");
   for (const { route, problem } of invalid) fail(`refused public route ${JSON.stringify(route.path)}: ${problem}`);
   if (unresolved.length) fail(`route id(s) could not be resolved: ${unresolved.map((route) => route.constant).join(", ")}`);
