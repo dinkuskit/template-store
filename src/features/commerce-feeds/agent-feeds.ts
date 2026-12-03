@@ -1,5 +1,6 @@
 import { formatMinorUnitsAsDecimal } from "@dinkuskit/commerce/features/structured-data";
 import type { ProductFeedFacts } from "@dinkuskit/commerce/features/feeds";
+import { getSiteSettings } from "emdash";
 import { readInstalledCatalogListing } from "../commerce-catalog/installed.js";
 import { COMMERCE_REGISTRY_RUNTIME_ID } from "../guest-cart/checkout-protocol.js";
 import { readPublishedProductRatings, type PublishedProductRating } from "../product-reviews/index.js";
@@ -462,7 +463,10 @@ export function buildStorefrontAgentsMd(options: StorefrontAgentFeedOptions): st
 export async function buildInstalledStorefrontAgentFeedOptions(
   context: CommerceFeedContext,
 ): Promise<StorefrontAgentFeedOptions> {
-  const facts = await buildInstalledCommerceFeedFacts(context);
+  const [facts, settings] = await Promise.all([
+    buildInstalledCommerceFeedFacts(context),
+    getSiteSettings().catch(() => null),
+  ]);
   const pluginId = COMMERCE_REGISTRY_RUNTIME_ID;
   const origin = context.site?.origin ?? new URL(context.request.url).origin;
   // A store's policies are its EmDash pages; Commerce keeps no policy records (GrillTrack
@@ -493,7 +497,7 @@ export async function buildInstalledStorefrontAgentFeedOptions(
   ];
 
   return {
-    storeName: STORE_TITLE,
+    storeName: settings?.title?.trim() || STORE_TITLE,
     siteOrigin: origin,
     pluginId,
     checkoutBreakdownSelector: "[data-checkout-breakdown]",
