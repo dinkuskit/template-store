@@ -1,8 +1,8 @@
 ---
 import { GUEST_CHECKOUT_LABEL, GUEST_CHECKOUT_REASON, GUEST_CHECKOUT_READY_LABEL } from "./index.js";
-import type { GuestCheckoutAdmission } from "./index.js";
+import type { GuestCheckoutAdmission, GuestCheckoutPhoneMode } from "./index.js";
 import type { ServerCartPage } from "./server-view.js";
-import type { ContactFieldError, ContactFormValues } from "./server-cart.js";
+import { resolveCheckoutPhoneField, type ContactFieldError, type ContactFormValues } from "./server-cart.js";
 import { formatUsdMinor } from "../store-shell/price.js";
 import type { CouponBox } from "../coupons/checkout.js";
 
@@ -10,6 +10,10 @@ interface Props {
   checkoutAdmission?: GuestCheckoutAdmission | null;
   shippingMode?: "free" | "flat" | null;
   shippingMinor?: string | null;
+  /** Commerce's checkout phone policy: hidden, optional, or required. */
+  phoneMode?: GuestCheckoutPhoneMode;
+  /** Whether Commerce requires a phone number at checkout (boolean fallback). */
+  requirePhoneNumber?: boolean;
   /** The cart the server read for this page. */
   page: ServerCartPage;
   /** What the shopper posted, kept when checkout refused it. */
@@ -25,6 +29,8 @@ const {
   checkoutAdmission = null,
   shippingMode = null,
   shippingMinor = null,
+  phoneMode,
+  requirePhoneNumber = false,
   page,
   values = null,
   error = null,
@@ -32,6 +38,13 @@ const {
   couponDraft = "",
 } = Astro.props;
 const couponsOn = Boolean(coupons?.on);
+const value = (name: string) => values?.[name] ?? "";
+const phoneField = resolveCheckoutPhoneField({
+  phoneMode,
+  requirePhoneNumber,
+  errorField: error?.field ?? null,
+  phoneValue: value("phone"),
+});
 const applied = coupons?.results.filter((result) => result.ok) ?? [];
 const refused = coupons?.results.filter((result) => !result.ok) ?? [];
 // Codes the form keeps that Coupons could not check (it did not answer): each still gets a Remove button.
@@ -48,7 +61,6 @@ const BILLING_COUNTRIES = Array.from({ length: 26 * 26 }, (_, i) => String.fromC
     return name && name !== code ? [{ code, name }] : [];
   })
   .sort((a, b) => a.name.localeCompare(b.name, "en"));
-const value = (name: string) => values?.[name] ?? "";
 // "Same as delivery" starts ticked (billing-address-v1); a refused post keeps the shopper's choice.
 const billingSame = values ? values.billingSame === "on" : true;
 const fieldError = (name: string) => error && error.field === name ? error.message : null;
@@ -107,6 +119,13 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
         <label for="guest-cart-email">Email</label>
         <input id="guest-cart-email" name="email" data-guest-cart-email type="email" maxlength="254" autocomplete="email" value={value("email")} {...invalidAttrs("email")} />
         {fieldError("email") && <p id={errorId("email")} data-guest-cart-contact-error="email" role="alert">{fieldError("email")}</p>}
+        {phoneField.visible && (
+          <>
+            <label for="guest-cart-phone">Phone number{!phoneField.required && <span> (optional)</span>}</label>
+            <input id="guest-cart-phone" name="phone" data-guest-cart-phone type="tel" maxlength="64" autocomplete="tel" inputmode="tel" required={phoneField.required} value={value("phone")} {...invalidAttrs("phone")} />
+            {fieldError("phone") && <p id={errorId("phone")} data-guest-cart-contact-error="phone" role="alert">{fieldError("phone")}</p>}
+          </>
+        )}
         {/* Starts unticked (commerce-abandoned-cart-email-20261122); a refused post keeps the shopper's choice. */}
         <label class="guest-cart-news" data-guest-cart-news-row>
           <input type="checkbox" name="news" data-guest-cart-news checked={value("news") === "on"} />

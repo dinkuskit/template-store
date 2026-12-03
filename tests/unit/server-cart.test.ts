@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   COMMERCE_REGISTRY_RUNTIME_ID,
@@ -7,6 +7,7 @@ import {
   GUEST_CHECKOUT_CAPABILITY_HEADER,
   GUEST_CHECKOUT_PROJECTION_SCHEMA,
   SUPPORTED_GUEST_CHECKOUT_ROUTES,
+  parseGuestCheckoutWireResult,
 } from "../../src/features/guest-cart/index.js";
 import {
   CART_COOKIE,
@@ -17,8 +18,10 @@ import {
   readBoundedForm,
   readAddForm,
   readContactForm,
+  readContactRequirements,
   readServerCart,
   readUpdatesForm,
+  resetContactRequirementsCacheForTest,
   sameStoreRequest,
   setServerCartQuantity,
   startServerCheckout,
@@ -32,7 +35,7 @@ type Line = { catalogItemId: string; quantity: number };
 type Attempt = { attemptId: string; state: "pending" | "paid" | "recoverable-failure" | "released-retry"; redirectUrl: string | null; order?: Record<string, unknown> };
 
 /** A stand-in for Commerce's public guest routes: prepare, cart (read or versioned replace) and start. */
-function fakeCommerce() {
+function fakeCommerce(options: { requirePhoneNumber?: boolean } = {}) {
   const carts = new Map<string, { lines: Line[]; version: string | null; writes: number; attempt?: Attempt }>();
   const calls: { route: string; body: Record<string, unknown>; key: string | null }[] = [];
   let next = 0;
@@ -76,7 +79,10 @@ function fakeCommerce() {
     if (route === "prepare") {
       const id = `cap${++next}`;
       carts.set(id, { lines: [], version: null, writes: 0 });
-      return ok(id, { capability: { capabilityId: id, capability: `${id}.secret`, retention: "json-body", header: GUEST_CHECKOUT_CAPABILITY_HEADER } });
+      return ok(id, {
+        capability: { capabilityId: id, capability: `${id}.secret`, retention: "json-body", header: GUEST_CHECKOUT_CAPABILITY_HEADER },
+        contactRequirements: { requirePhoneNumber: options.requirePhoneNumber ?? false },
+      });
     }
     const id = presented?.split(".")[0] ?? "";
     const cart = carts.get(id);
@@ -135,6 +141,10 @@ function context(commerce: ReturnType<typeof fakeCommerce>, jar = fakeCookies(),
     jar,
   };
 }
+
+afterEach(() => {
+  resetContactRequirementsCacheForTest();
+});
 
 describe("server cart", () => {
   it("makes a cart on the first add and keeps its key only in an HttpOnly cookie", async () => {
@@ -312,6 +322,94 @@ describe("store forms", () => {
     expect(sameStoreRequest(context(commerce, fakeCookies(), { headers: { "sec-fetch-site": "same-origin", origin: "https://shop.test" } }))).toBe(true);
     expect(sameStoreRequest(context(commerce, fakeCookies(), { headers: { "sec-fetch-site": "cross-site" } }))).toBe(false);
     expect(sameStoreRequest(context(commerce, fakeCookies(), { headers: { origin: "https://evil.test" } }))).toBe(false);
+  });
+});
+
+describe("phone number at checkout", () => {
+  it("reads Commerce's phone requirement from prepare and defaults to not required when absent", async () => {
+    expect(await readContactRequirements(context(fakeCommerce({ requirePhoneNumber: true })))).toEqual({
+      phoneMode: "required",
+      requirePhoneNumber: true,
+    });
+    resetContactRequirementsCacheForTest();
+    expect(await readContactRequirements(context(fakeCommerce({ requirePhoneNumber: false })))).toEqual({
+      phoneMode: "hidden",
+      requirePhoneNumber: false,
+    });
+    resetContactRequirementsCacheForTest();
+    expect(await readContactRequirements(context(fakeCommerce()))).toEqual({
+      phoneMode: "hidden",
+      requirePhoneNumber: false,
+    });
+  });
+
+  it("parses contactRequirements and a phone contact from the wire result", () => {
+    const parsed = parseGuestCheckoutWireResult({
+      success: true,
+      data: {
+        ok: true,
+        capabilityId: "cap1",
+        contactRequirements: { requirePhoneNumber: true },
+        checkout: {
+          schema: GUEST_CHECKOUT_PROJECTION_SCHEMA,
+          state: "pending",
+          attemptId: null,
+          redirectUrl: null,
+          retryAfter: null,
+          order: null,
+          contact: { email: "a@example.test", phone: "555-0100" },
+        },
+      },
+    });
+    expect(parsed?.ok && parsed.contactRequirements).toEqual({ phoneMode: "required", requirePhoneNumber: true });
+    expect(parsed?.ok && parsed.checkout.contact).toEqual({ email: "a@example.test", phone: "555-0100" });
+    expect(parseGuestCheckoutWireResult({
+      success: true,
+      data: {
+        ok: true, capabilityId: "cap1",
+        checkout: { schema: GUEST_CHECKOUT_PROJECTION_SCHEMA, state: "pending", attemptId: null, redirectUrl: null, retryAfter: null, order: null },
+      },
+    })?.ok).toBe(true);
+  });
+
+  it("requires a phone number only when Commerce requires one and keeps the typed value on refusal", () => {
+    const form = new FormData();
+    form.set("email", "a@example.test");
+    for (const [field, value] of Object.entries({ name: "Bill", line1: "9 Way", city: "Billtown", postalCode: "00009", country: "US" })) form.set(`billing[${field}]`, value);
+    const missing = readContactForm(form, false, true);
+    expect(missing).toMatchObject({ contact: null, error: { field: "phone" }, values: { email: "a@example.test", phone: "" } });
+    // Without the requirement, the same form starts checkout with no phone.
+    expect(readContactForm(form, false, false)).toMatchObject({ error: null, values: { phone: "" } });
+    expect(readContactForm(form, false)).toMatchObject({ error: null });
+  });
+
+  it("submits the phone number to Commerce and keeps it on a refused post", async () => {
+    const form = new FormData();
+    form.set("email", "a@example.test");
+    form.set("phone", "555-0100");
+    for (const [field, value] of Object.entries({ name: "Bill", line1: "9 Way", city: "Billtown", postalCode: "00009", country: "US" })) form.set(`billing[${field}]`, value);
+    const read = readContactForm(form, false, true);
+    expect(read.error).toBeNull();
+    expect(read.contact).toEqual({ email: "a@example.test", phone: "555-0100", billing: { name: "Bill", line1: "9 Way", city: "Billtown", postalCode: "00009", country: "US" } });
+    const commerce = fakeCommerce({ requirePhoneNumber: true });
+    const jar = fakeCookies();
+    await addToServerCart(context(commerce, jar), { catalogItemId: "item_hat", quantity: 1 });
+    const started = await startServerCheckout(context(commerce, jar), read.contact!, false, []);
+    expect(started).toMatchObject({ ok: true });
+    expect(commerce.calls.find((call) => call.route === "start")?.body).toEqual({
+      contact: { email: "a@example.test", phone: "555-0100", billing: { name: "Bill", line1: "9 Way", city: "Billtown", postalCode: "00009", country: "US" } },
+    });
+    // A refused post keeps the typed phone alongside the other fields.
+    form.set("email", "");
+    expect(readContactForm(form, false, true)).toMatchObject({ error: { field: "email" }, values: { phone: "555-0100" } });
+  });
+
+  it("refuses control characters in a phone number as a phone field error", () => {
+    const form = new FormData();
+    form.set("email", "a@example.test");
+    form.set("phone", "555\u0000" + "0100");
+    for (const [field, value] of Object.entries({ name: "Bill", line1: "9 Way", city: "Billtown", postalCode: "00009", country: "US" })) form.set(`billing[${field}]`, value);
+    expect(readContactForm(form, false, true)).toMatchObject({ contact: null, error: { field: "phone" } });
   });
 });
 

@@ -1,4 +1,8 @@
-import { COMMERCE_REGISTRY_RUNTIME_ID } from "./checkout-protocol.js";
+import {
+  COMMERCE_REGISTRY_RUNTIME_ID,
+  parseContactRequirements,
+  type GuestCheckoutContactRequirements,
+} from "./checkout-protocol.js";
 
 export const SUPPORTED_GUEST_CHECKOUT_ROUTES = [
   "checkout/guest/prepare",
@@ -30,6 +34,7 @@ export type GuestCheckoutAdmission =
       pluginId: typeof COMMERCE_REGISTRY_RUNTIME_ID;
       routes: typeof SUPPORTED_GUEST_CHECKOUT_ROUTES;
       catalog: SupportedCatalogCheckoutAuthority;
+      contactRequirements?: GuestCheckoutContactRequirements;
     }>
   | null;
 
@@ -38,10 +43,12 @@ export type CheckoutReadinessResponse =
       readonly schema: typeof CHECKOUT_READINESS_SCHEMA;
       readonly status: "supported";
       readonly mode: "test";
+      readonly contactRequirements?: GuestCheckoutContactRequirements;
     }
   | {
       readonly schema: typeof CHECKOUT_READINESS_SCHEMA;
       readonly status: "unavailable";
+      readonly contactRequirements?: GuestCheckoutContactRequirements;
     };
 
 export interface InstalledCheckoutRuntime extends RuntimeGuestCheckoutMetadata {
@@ -74,9 +81,20 @@ export function parseCheckoutReadiness(data: unknown): CheckoutReadinessResponse
   }
 
   if (record.status === "supported") {
-    // Exact response: schema, status, mode: "test" (strictly 3 keys)
-    if (keys !== "mode,schema,status" || record.mode !== "test") {
+    // Exact response: schema, status, mode: "test", plus optional contactRequirements
+    const allowed = keys === "mode,schema,status" || keys === "contactRequirements,mode,schema,status";
+    if (!allowed || record.mode !== "test") {
       return null;
+    }
+    if (record.contactRequirements !== undefined) {
+      const contactRequirements = parseContactRequirements(record.contactRequirements);
+      if (!contactRequirements) return null;
+      return {
+        schema: CHECKOUT_READINESS_SCHEMA,
+        status: "supported",
+        mode: "test",
+        contactRequirements,
+      };
     }
     return {
       schema: CHECKOUT_READINESS_SCHEMA,
@@ -86,9 +104,19 @@ export function parseCheckoutReadiness(data: unknown): CheckoutReadinessResponse
   }
 
   if (record.status === "unavailable") {
-    // Exact response: schema, status (strictly 2 keys)
-    if (keys !== "schema,status") {
+    // Exact response: schema, status, plus optional contactRequirements
+    const allowed = keys === "schema,status" || keys === "contactRequirements,schema,status";
+    if (!allowed) {
       return null;
+    }
+    if (record.contactRequirements !== undefined) {
+      const contactRequirements = parseContactRequirements(record.contactRequirements);
+      if (!contactRequirements) return null;
+      return {
+        schema: CHECKOUT_READINESS_SCHEMA,
+        status: "unavailable",
+        contactRequirements,
+      };
     }
     return {
       schema: CHECKOUT_READINESS_SCHEMA,
@@ -211,7 +239,11 @@ export async function acquireGuestCheckoutAdmission(
   };
 
   try {
-    return resolveGuestCheckoutAdmission({ runtime: context.runtime, catalog });
+    const admission = resolveGuestCheckoutAdmission({ runtime: context.runtime, catalog });
+    if (!admission) return null;
+    return readiness.contactRequirements
+      ? { ...admission, contactRequirements: readiness.contactRequirements }
+      : admission;
   } catch {
     return null;
   }
