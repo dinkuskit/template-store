@@ -1,13 +1,57 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { pairedCommercePin, pairedCommerceProfile, pairedCommerceRuntimeId } from "../../scripts/lib/paired-commerce.mjs";
 
 const execFileAsync = promisify(execFile);
 const root = new URL("../..", import.meta.url);
+const repo = fileURLToPath(root);
+
+function boundCommerceRoutes() {
+  return [
+    { name: "catalog/public", path: "/_emdash/api/plugins/dinkus-commerce/catalog/public", public: true, methods: ["GET"], surface: "registry", auth: "public" },
+    { name: "checkout/guest/cart", path: "/_emdash/api/plugins/dinkus-commerce/checkout/guest/cart", public: true, methods: ["POST"], surface: "registry", auth: "public" },
+    { name: "admin", path: "/_emdash/api/plugins/dinkus-commerce/admin", public: false, methods: ["POST"], surface: "registry", auth: "emdash", permission: "content:edit_any" },
+    { name: "catalog", path: "/_emdash/api/plugins/dinkus-commerce/catalog", public: false, methods: ["POST"], surface: "registry", auth: "emdash", permission: "content:edit_any" },
+  ];
+}
+
+async function writeInstalledCommerce(dir, { version, sha256, routes = boundCommerceRoutes(), backend = "installed-commerce-backend" } = {}) {
+  const bytes = Buffer.from(backend);
+  const routesWithPaths = routes;
+  const manifest = {
+    schema: "dinkus-commerce/route-manifest@1",
+    plugin: "dinkus-commerce",
+    artifact: {
+      package: "@dinkuskit/commerce",
+      version: version ?? pairedCommercePin(repo).tag.slice(1),
+      file: "backend.js",
+      bytes: bytes.length,
+      sha256: sha256 ?? createHash("sha256").update(bytes).digest("hex"),
+    },
+    routes: routesWithPaths,
+    publicRoutes: routesWithPaths.filter((route) => route.public).map((route) => route.path),
+  };
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "backend.js"), bytes);
+  await writeFile(join(dir, "route-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  return manifest;
+}
+
+function installedCommerceEnv(dir) {
+  const pin = pairedCommercePin(repo);
+  return {
+    ...process.env,
+    DINKUS_COMMERCE_PROFILE: pairedCommerceProfile(pin),
+    ACCESS_ROUTES_INSTALLED_ROOT: dir,
+  };
+}
 
 test("generated Access policy has no plugin wildcard and exposes only declared public Commerce routes", async () => {
   const result = await execFileAsync(process.execPath, ["scripts/verify-access-routes.mjs"], {
@@ -428,6 +472,191 @@ test("unsupported static declarations are reported and fail check without emitti
 });
 
 
+test("checkout-off CLI outputs zero bypasses even with public manifest routes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "access-checkout-off-"));
+  try {
+    const commerceManifest = join(dir, "commerce-route-manifest.json");
+    await writeFile(commerceManifest, JSON.stringify({
+      routes: [
+        { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", public: true, method: "POST", surface: "registry" },
+        { path: "/_emdash/api/plugins/example-commerce/catalog/public", public: true, method: "GET", surface: "registry" },
+      ],
+    }));
+    const args = ["scripts/verify-access-routes.mjs", `--commerce-manifest=${commerceManifest}`];
+    const off = await execFileAsync(process.execPath, [...args, "--checkout=off"], { cwd: root, encoding: "utf8" });
+    const offPolicy = JSON.parse(off.stdout);
+    assert.equal(offPolicy.mode, "checkout-off");
+    assert.equal(offPolicy.authority.deploymentReady, false);
+    assert.equal(offPolicy.authority.kind, "unbound-manifest");
+    assert.deepEqual(offPolicy.bypasses, []);
+    assert.deepEqual(offPolicy.checkoutDisabled.bypasses, []);
+    const on = await execFileAsync(process.execPath, [...args, "--checkout=on"], { cwd: root, encoding: "utf8" });
+    const onPolicy = JSON.parse(on.stdout);
+    assert.equal(onPolicy.authority.deploymentReady, false);
+    assert.equal(onPolicy.mode, "checkout-on");
+    assert.deepEqual(onPolicy.bypasses.map(({ path }) => path), [
+      "/_emdash/api/plugins/example-commerce/catalog/public",
+      "/_emdash/api/plugins/example-commerce/checkout/guest/cart",
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("manifest derivation keeps only exact public routes and refuses wildcards and admin routes", async () => {
+  const { deriveBypasses, normalizeManifestRoutes } = await import("../../scripts/lib/access-policy.mjs");
+  const routes = [
+    ...normalizeManifestRoutes({ routes: [
+      { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", public: true, method: "POST", surface: "registry" },
+      { path: "/_emdash/api/plugins/example-commerce/checkout/guest/prepare", public: true, method: "POST", surface: "registry" },
+      { path: "/_emdash/api/plugins/example-commerce/orders/lookup", public: true, method: "POST", surface: "registry" },
+      { path: "/_emdash/api/plugins/example-commerce/admin", public: true, method: "POST", surface: "registry" },
+      { path: "/_emdash/api/plugins/example-commerce/admin/orders", public: true, method: "POST", surface: "registry" },
+      { path: "/_emdash/api/plugins/example-commerce/catalog/public", public: false, method: "GET", surface: "registry" },
+      { path: "/_emdash/api/plugins/" + "*", public: true, method: "POST", surface: "registry" },
+      { path: "/_emdash/api/plugins/example-commerce/" + "*", public: true, method: "POST", surface: "registry" },
+    ] }, "commerce"),
+    ...normalizeManifestRoutes({ routes: [
+      { path: "/webhooks/stripe", public: true, method: "POST", surface: "hosted", auth: "provider-signature" },
+      { path: "/_emdash/api/plugins/dinkus-payments/admin", public: true, method: "POST", surface: "registry", auth: "provider-signature" },
+    ] }, "payments"),
+  ];
+  const off = deriveBypasses(routes, { checkout: "off" });
+  assert.deepEqual(off.bypasses, []);
+  const on = deriveBypasses(routes, { checkout: "on" });
+  assert.deepEqual(on.bypasses.map(({ path }) => path), [
+    "/_emdash/api/plugins/example-commerce/checkout/guest/cart",
+    "/_emdash/api/plugins/example-commerce/checkout/guest/prepare",
+    "/_emdash/api/plugins/example-commerce/orders/lookup",
+    "/webhooks/stripe",
+  ]);
+  assert.equal(on.bypasses.some(({ path }) => path.includes("*") || path.split("/").includes("admin")), false);
+  assert.deepEqual(on.invalid.map(({ route }) => route.path), [
+    "/_emdash/api/plugins/example-commerce/admin",
+    "/_emdash/api/plugins/example-commerce/admin/orders",
+    "/_emdash/api/plugins/" + "*",
+    "/_emdash/api/plugins/example-commerce/" + "*",
+    "/_emdash/api/plugins/dinkus-payments/admin",
+  ]);
+});
+
+test("Access probe evaluation passes protected probes and fails closed on worker-reached probes", async () => {
+  const { accessCheckFailures, isAccessProtected, pinnedPaymentsProbeRoutes, planAccessProbes } = await import("../../scripts/lib/access-policy.mjs");
+  assert.equal(isAccessProtected({ status: 302, location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" }), true);
+  assert.equal(isAccessProtected({ status: 302, location: "https://cloudflareaccess.com/cdn-cgi/access/login" }), true);
+  assert.equal(isAccessProtected({ status: 302, location: "http://example.cloudflareaccess.com/cdn-cgi/access/login" }), false);
+  assert.equal(isAccessProtected({ status: 403, cfAccessDomain: "example.cloudflareaccess.com" }), true);
+  assert.equal(isAccessProtected({ status: 403, cfMitigated: "challenge" }), false);
+  assert.equal(isAccessProtected({ status: 403, cfMitigated: "challenge", contentType: "text/html", server: "cloudflare", body: "<html>Just a moment...</html>" }), false);
+  assert.equal(isAccessProtected({
+    status: 403,
+    contentType: "text/html; charset=utf-8",
+    server: "cloudflare",
+    body: "<!doctype html><title>Access Denied - Cloudflare Access</title>",
+  }), true);
+  assert.equal(isAccessProtected({ status: 403, location: null }), false);
+  assert.equal(isAccessProtected({ status: 403, contentType: "application/json", server: "cloudflare" }), false);
+  assert.equal(isAccessProtected({ status: 403, contentType: "application/json; charset=utf-8", server: "cloudflare", body: '{"error":"Forbidden"}' }), false);
+  assert.equal(isAccessProtected({ status: 403, contentType: "text/html; charset=utf-8", server: "cloudflare", body: "<html><body>Forbidden</body></html>" }), false);
+  assert.equal(isAccessProtected({ status: 403, contentType: "text/html; charset=utf-8", server: "cloudflare" }), false);
+  assert.equal(isAccessProtected({ status: 403, contentType: "text/html; charset=utf-8", server: "nginx", body: "<title>Cloudflare Access</title>" }), false);
+  assert.equal(isAccessProtected({ status: 302, location: "https://example.com/" }), false);
+  assert.equal(isAccessProtected({ status: 200, location: null }), false);
+  assert.equal(isAccessProtected({ status: 404, location: null }), false);
+  const pinnedPayments = pinnedPaymentsProbeRoutes();
+  assert.ok(pinnedPayments.some(({ path }) => path === "/_emdash/api/plugins/dinkus-payments/admin"));
+  assert.ok(pinnedPayments.some(({ path }) => path === "/_emdash/api/plugins/r_3brsc2on3bu673rn/admin"));
+  const bypasses = [
+    { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", methods: ["POST"], surface: "registry" },
+    { path: "/webhooks/stripe", methods: ["POST"], surface: "hosted", auth: "provider-signature" },
+  ];
+  const plan = planAccessProbes(bypasses);
+  assert.deepEqual(plan.allowed, [
+    { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", method: "GET", kind: "allowed" },
+    { path: "/webhooks/stripe", method: "GET", kind: "allowed" },
+  ]);
+  assert.deepEqual(plan.protected.map(({ path }) => path), [
+    "/_emdash/api/plugins/__probe__",
+    "/_emdash/api/plugins/example-commerce/admin",
+  ]);
+  assert.throws(() => planAccessProbes([]), /coverage cannot be established/u);
+  assert.deepEqual(planAccessProbes([], {
+    pinnedRoutes: [{ path: "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/admin", methods: ["GET"] }],
+  }).protected.map(({ path }) => path), [
+    "/_emdash/api/plugins/__probe__",
+    "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/admin",
+  ]);
+  const installedId = "r_gshdrqaldna3r7sn";
+  const checkoutOff = planAccessProbes([], {
+    installedRoutes: [
+      { path: `/_emdash/api/plugins/${installedId}/catalog/public`, methods: ["GET"] },
+      { path: `/_emdash/api/plugins/${installedId}/admin`, methods: ["POST"] },
+      { path: `/_emdash/api/plugins/${installedId}/catalog`, methods: ["POST"] },
+    ],
+  });
+  assert.deepEqual(checkoutOff.allowed, []);
+  assert.deepEqual(checkoutOff.protected.map(({ path, method }) => [path, method]), [
+    ["/_emdash/api/plugins/__probe__", "GET"],
+    [`/_emdash/api/plugins/${installedId}/catalog/public`, "GET"],
+    [`/_emdash/api/plugins/${installedId}/admin`, "GET"],
+    [`/_emdash/api/plugins/${installedId}/catalog`, "GET"],
+  ]);
+  for (const entry of [
+    { path: "https://other.example/resource", methods: ["DELETE"] },
+    { path: "//other.example/resource", methods: ["GET"] },
+    { path: "/_emdash/../secret", methods: ["GET"] },
+    { path: "/_emdash/api/plugins/example/admin?x=1", methods: ["GET"] },
+    { path: "/_emdash/api/plugins/example/admin#frag", methods: ["GET"] },
+    { path: "/_emdash/api/plugins/example/admin", methods: ["PUT"] },
+    { path: "/_emdash/api/plugins/example/admin", methods: ["PATCH"] },
+  ]) {
+    assert.throws(() => planAccessProbes([entry]), /canonical|query|fragment|control|read-only|refused/u);
+  }
+  const passing = [
+    { path: "/_emdash/api/plugins/__probe__", kind: "protected", status: 302, location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" },
+    { path: "/_emdash/api/plugins/example-commerce/admin", kind: "protected", status: 403, cfAccessDomain: "example.cloudflareaccess.com", location: null },
+    { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", kind: "allowed", status: 400, location: null },
+    { path: "/webhooks/stripe", kind: "allowed", status: 403, contentType: "application/json", server: "cloudflare", location: null },
+  ];
+  assert.deepEqual(accessCheckFailures(passing), []);
+  for (const leaked of [
+    { status: 200, location: null },
+    { status: 404, location: null },
+    { status: 403, location: null },
+    { status: 403, location: null, contentType: "application/json", server: "cloudflare" },
+    { status: 403, location: null, cfMitigated: "challenge", contentType: "text/html", server: "cloudflare" },
+  ]) {
+    const failures = accessCheckFailures([
+      { path: "/_emdash/api/plugins/__probe__", kind: "protected", ...leaked },
+      { path: "/_emdash/api/plugins/example-commerce/admin", kind: "protected", status: 403, cfAccessDomain: "example.cloudflareaccess.com", location: null },
+    ]);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], /__probe__/u);
+  }
+  for (const edgeBlocked of [
+    { status: 403, cfMitigated: "challenge", contentType: "text/html", server: "cloudflare", body: "<html>Attention Required! | Cloudflare</html>" },
+    { status: 403, contentType: "text/html; charset=utf-8", server: "cloudflare", body: "<html>Sorry, you have been blocked</html>" },
+  ]) {
+    const failures = accessCheckFailures([
+      { path: "/_emdash/api/plugins/example-commerce/catalog/public", kind: "allowed", ...edgeBlocked },
+    ]);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], /edge\/WAF/u);
+  }
+  const blocked = accessCheckFailures([
+    { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", kind: "allowed", status: 302, location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" },
+  ]);
+  assert.equal(blocked.length, 1);
+  assert.match(blocked[0], /checkout\/guest\/cart/u);
+  for (const edgeError of [500, 502, 503, 504, 520]) {
+    const edgeFailures = accessCheckFailures([
+      { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", kind: "allowed", status: edgeError, location: null },
+    ]);
+    assert.equal(edgeFailures.length, 1, `expected failure for allowed status ${edgeError}`);
+    assert.match(edgeFailures[0], /edge\/server error/u);
+  }
+});
+
 test("static wrapper metadata, duplicates, missing wrappers and syntax errors fail safely", async () => {
   const { extractCommerceRoutes } = await import("../../scripts/access-route-extractor.mjs");
   const dir = await mkdtemp(join(tmpdir(), "access-static-boundary-"));
@@ -485,4 +714,193 @@ export default plugin;`;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("a commerce manifest is deployment authority only when it matches the installed artifact", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "access-installed-manifest-"));
+  try {
+    const installed = join(dir, "installed");
+    await writeInstalledCommerce(installed);
+    const env = installedCommerceEnv(installed);
+    const runtimeId = pairedCommerceRuntimeId(env, repo);
+    const manifestPath = join(installed, "route-manifest.json");
+    const matched = await execFileAsync(process.execPath, [
+      "scripts/verify-access-routes.mjs",
+      `--commerce-manifest=${manifestPath}`,
+      "--checkout=on",
+      "--check",
+    ], { cwd: root, encoding: "utf8", env });
+    const ready = JSON.parse(matched.stdout);
+    assert.equal(ready.authority.deploymentReady, true);
+    assert.equal(ready.authority.kind, "installed-manifest");
+    assert.equal(ready.authority.version, pairedCommercePin(repo).tag.slice(1));
+    assert.equal(ready.authority.runtimeId, runtimeId);
+    assert.deepEqual(ready.bypasses.map(({ path, methods }) => ({ path, methods })), [
+      { path: `/_emdash/api/plugins/${runtimeId}/catalog/public`, methods: ["GET"] },
+      { path: `/_emdash/api/plugins/${runtimeId}/checkout/guest/cart`, methods: ["POST"] },
+    ]);
+    assert.equal(ready.bypasses.some(({ path }) => path.includes("/admin")), false);
+
+    const stalePath = join(dir, "stale.json");
+    const stale = JSON.parse(await readFile(manifestPath, "utf8"));
+    stale.artifact.version = "0.0.0";
+    await writeFile(stalePath, JSON.stringify(stale));
+    const emptyPath = join(dir, "empty.json");
+    await writeFile(emptyPath, JSON.stringify({ routes: [] }));
+    const unboundPath = join(dir, "unbound.json");
+    await writeFile(unboundPath, JSON.stringify({
+      routes: [{ path: `/_emdash/api/plugins/${runtimeId}/catalog`, public: true, method: "POST", surface: "registry" }],
+    }));
+    const digestDir = join(dir, "digest");
+    await writeInstalledCommerce(digestDir, { sha256: "0".repeat(64) });
+    for (const [label, args, pattern] of [
+      ["stale", [`--commerce-manifest=${stalePath}`], /does not match the installed Commerce artifact/u],
+      ["empty", [`--commerce-manifest=${emptyPath}`], /empty routes are not deployment authority/u],
+      ["unbound", [`--commerce-manifest=${unboundPath}`], /no artifact identity/u],
+      ["digest", [`--commerce-manifest=${join(digestDir, "route-manifest.json")}`], /digest does not match the installed backend/u],
+    ]) {
+      const preview = await execFileAsync(process.execPath, ["scripts/verify-access-routes.mjs", ...args, "--checkout=on"], {
+        cwd: root,
+        encoding: "utf8",
+        env: label === "digest" ? installedCommerceEnv(digestDir) : env,
+      });
+      const policy = JSON.parse(preview.stdout);
+      assert.equal(policy.authority.deploymentReady, false, label);
+      assert.equal(policy.authority.kind, "unbound-manifest", label);
+      assert.match(policy.authority.reason, pattern, label);
+      await assert.rejects(
+        execFileAsync(process.execPath, ["scripts/verify-access-routes.mjs", ...args, "--check"], {
+          cwd: root,
+          encoding: "utf8",
+          env: label === "digest" ? installedCommerceEnv(digestDir) : env,
+        }),
+        (error) => pattern.test(`${error.stdout}\n${error.stderr}`),
+        label,
+      );
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("planAccessProbes unions bypass-derived admin probes with installed routes and pinned fallback", async () => {
+  const { accessCheckFailures, planAccessProbes } = await import("../../scripts/lib/access-policy.mjs");
+  const stableId = "r_gshdrqaldna3r7sn";
+  const betaId = "r_fjzjvld3ssb4j63o";
+  const stablePublic = `/_emdash/api/plugins/${stableId}/catalog/public`;
+  const bypasses = [{ path: stablePublic, methods: ["GET"], surface: "registry" }];
+  const installedRoutes = [{ path: `/_emdash/api/plugins/${betaId}/catalog/public`, methods: ["GET"] }, { path: `/_emdash/api/plugins/${betaId}/admin`, methods: ["GET"] }];
+  const pinnedRoutes = [{ path: `/_emdash/api/plugins/${stableId}/admin`, methods: ["GET"] }, { path: `/_emdash/api/plugins/${betaId}/admin`, methods: ["GET"] }];
+  const plan = planAccessProbes(bypasses, { installedRoutes, pinnedRoutes });
+  const protectedPaths = plan.protected.map(({ path }) => path);
+  assert.ok(protectedPaths.includes(`/_emdash/api/plugins/${stableId}/admin`), "stable per-plugin admin probe retained");
+  assert.ok(protectedPaths.includes(`/_emdash/api/plugins/${betaId}/catalog/public`), "installed beta route probed");
+  assert.ok(protectedPaths.includes(`/_emdash/api/plugins/${betaId}/admin`), "installed beta admin probed");
+  assert.equal(new Set(protectedPaths).size, protectedPaths.length, "probes deduplicated");
+  const wildcardObservations = [
+    { path: "/_emdash/api/plugins/__probe__", kind: "protected", status: 302, location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" },
+    { path: `/_emdash/api/plugins/${stableId}/admin`, kind: "protected", status: 200, location: null },
+    { path: `/_emdash/api/plugins/${betaId}/catalog/public`, kind: "protected", status: 403, cfAccessDomain: "example.cloudflareaccess.com", location: null },
+    { path: stablePublic, kind: "allowed", status: 200, location: null },
+  ];
+  const failures = accessCheckFailures(wildcardObservations);
+  assert.ok(failures.some((message) => message.includes(`${stableId}/admin`)), "wildcard bypass on stable id caught");
+});
+
+test("checkout-off without installed routes falls back to pinned probes and fails closed when uncovered", async () => {
+  const { accessCheckFailures, installedCommerceDiscovery, pinnedCommerceProbeRoutes, planAccessProbes } = await import("../../scripts/lib/access-policy.mjs");
+  const emptyDir = await mkdtemp(join(tmpdir(), "access-missing-installed-"));
+  try {
+    const discovery = installedCommerceDiscovery(repo, { ...process.env, ACCESS_ROUTES_INSTALLED_ROOT: emptyDir });
+    assert.deepEqual(discovery.routes, []);
+    assert.equal(discovery.available, false);
+    const pinned = pinnedCommerceProbeRoutes(repo, { ...process.env, ACCESS_ROUTES_INSTALLED_ROOT: emptyDir });
+    assert.ok(pinned.length > 0, "pinned probes independently of installed artifacts");
+    assert.ok(pinned.some(({ path }) => path.startsWith("/_emdash/api/plugins/r_fjzjvld3ssb4j63o/")), "pinned includes beta admin");
+    assert.ok(pinned.some(({ path }) => path.startsWith("/_emdash/api/plugins/r_gshdrqaldna3r7sn/")), "pinned includes stable admin");
+    const plan = planAccessProbes([], { installedRoutes: [], pinnedRoutes: pinned });
+    assert.ok(plan.protected.some(({ path }) => path.includes("r_fjzjvld3ssb4j63o/admin")), "pinned plan probes beta");
+    assert.ok(plan.protected.some(({ path }) => path.includes("r_gshdrqaldna3r7sn/admin")), "pinned plan probes stable");
+    const leaked = accessCheckFailures(plan.protected.map(({ path }) => ({ path, kind: "protected", status: path.includes("__probe__") ? 302 : 200, location: path.includes("__probe__") ? "https://example.cloudflareaccess.com/cdn-cgi/access/login" : null })));
+    assert.ok(leaked.length > 0, "wildcard bypass on pinned route caught when worker reached");
+    assert.throws(() => planAccessProbes([], { installedRoutes: [], pinnedRoutes: [] }), /coverage cannot be established/u);
+    assert.throws(() => planAccessProbes([], { installedRoutes: [], pinnedRoutes: [] }), /refusing to pass with only sentinel/u);
+  } finally {
+    await rm(emptyDir, { recursive: true, force: true });
+  }
+});
+
+test("administrative bypass entries are rejected before protected probes are computed", async () => {
+  const { accessPolicyBypassProblem, accessPolicyEntryProtected, deriveBypasses, normalizeManifestRoutes, planAccessProbes } = await import("../../scripts/lib/access-policy.mjs");
+  const betaAdmin = "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/admin";
+  const pinnedRoutes = [{ path: betaAdmin, methods: ["GET"], public: false }];
+  const administrative = [
+    betaAdmin,
+    `${betaAdmin}/orders`,
+    "/_emdash/api/plugins/example-commerce/Admin",
+    "/_emdash/admin",
+    "/_emdash/admin/settings",
+    "/_emdash/api/admin",
+    "/_emdash/api/auth",
+    "/_emdash/api/auth/me",
+    "/_emdash/api/setup",
+    "/_emdash/api/setup/dev-bypass",
+    "/_emdash/api/schema/collections",
+    "/_emdash/api/content/products",
+    "/_emdash/api/settings/email",
+    "/_emdash/api/plugins/__probe__",
+    "/_emdash/api/plugins/r_fjzjvld3ssb4j63o",
+    "/_emdash",
+  ];
+  for (const path of administrative) {
+    assert.equal(accessPolicyEntryProtected(path), true, path);
+    assert.match(accessPolicyBypassProblem({ path, methods: ["GET"] }, "https://verify-site.invalid") ?? "", /must not be an Access bypass/u, path);
+    // Bare policy array, with no discovery context to rescue the plan.
+    assert.throws(
+      () => planAccessProbes([{ path, methods: ["GET"] }]),
+      (error) => error.code === "ACCESS_POLICY_INVALID" && /must not be an Access bypass/u.test(error.message),
+      path,
+    );
+    // The same entry beside the pinned probe it targets: rejected, never subtracted.
+    assert.throws(
+      () => planAccessProbes([{ path, methods: ["GET"] }], { pinnedRoutes }),
+      /must not be an Access bypass/u,
+      path,
+    );
+  }
+  // A bypass may not redeclare an installed non-public route as public.
+  assert.throws(
+    () => planAccessProbes(
+      [{ path: "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog", methods: ["GET"] }],
+      { installedRoutes: [{ path: "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog", methods: ["POST"], public: false }] },
+    ),
+    /declared non-public/u,
+  );
+  // Manifest derivation refuses the same administrative routes as public.
+  const derived = deriveBypasses(normalizeManifestRoutes({ routes: [
+    { path: betaAdmin, public: true, method: "GET", surface: "registry" },
+    { path: "/_emdash/api/auth/me", public: true, method: "GET", surface: "registry" },
+    { path: "/_emdash/admin", public: true, method: "GET", surface: "hosted" },
+    { path: "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/catalog/public", public: true, method: "GET", surface: "registry" },
+  ] }, "commerce"), { checkout: "on" });
+  assert.deepEqual(derived.bypasses.map(({ path }) => path), [
+    "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/catalog/public",
+  ]);
+  assert.deepEqual(derived.invalid.map(({ route }) => route.path), [
+    betaAdmin,
+    "/_emdash/api/auth/me",
+    "/_emdash/admin",
+  ]);
+  // Legitimate public storefront and plugin bypasses still pass, and the
+  // pinned admin probe survives planning untouched.
+  const legitimate = [
+    { path: "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/catalog/public", methods: ["GET"], surface: "registry" },
+    { path: "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/checkout/guest/cart", methods: ["POST"], surface: "registry" },
+    { path: "/webhooks/stripe", methods: ["POST"], surface: "hosted", auth: "provider-signature" },
+  ];
+  for (const { path } of legitimate) assert.equal(accessPolicyEntryProtected(path), false, path);
+  const plan = planAccessProbes(legitimate, { pinnedRoutes });
+  assert.deepEqual(plan.allowed.map(({ path }) => path), legitimate.map(({ path }) => path));
+  assert.ok(plan.protected.some(({ path }) => path === betaAdmin), "pinned admin probe retained");
+  assert.equal(plan.allowed.some(({ path }) => path === betaAdmin), false);
 });

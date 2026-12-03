@@ -37,6 +37,28 @@ describe("the /variants/<id> link", () => {
     expect(await product.json()).toEqual({ ok: true, url: "/products/sized-tee" });
   });
 
+  it("redirects browsers to the product page and answers 404 for JSON when a member is omitted from Commerce's public family", async () => {
+    readProduct.mockResolvedValue({ id: "prod_tee", page: "01TEEPAGE", variants: [{ id: "var_m" }] });
+    const html = await call("var_l");
+    expect(html.status).toBe(302);
+    expect(html.headers.get("location")).toBe("/products/sized-tee");
+    expect(html.headers.get("cache-control")).toBe("no-store");
+    const json = await call("var_l", "application/json");
+    expect(json.status).toBe(404);
+    expect(json.headers.get("cache-control")).toBe("no-store");
+    expect(await json.json()).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+
+    readProduct.mockResolvedValue({ id: "prod_draft", page: "01DRAFT", variants: [{ id: "var_m" }] });
+    const draftHtml = await call("var_l");
+    expect(draftHtml.status).toBe(404);
+    expect(draftHtml.headers.get("location")).toBeNull();
+    expect(draftHtml.headers.get("cache-control")).toBe("no-store");
+    const draftJson = await call("var_l", "application/json");
+    expect(draftJson.status).toBe(404);
+    expect(draftJson.headers.get("cache-control")).toBe("no-store");
+    expect(await draftJson.json()).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+  });
+
   it("answers 404 for an unknown item or an unpublished page, and 503 when Commerce cannot answer", async () => {
     readProduct.mockResolvedValue(null);
     expect((await call("nope")).status).toBe(404);

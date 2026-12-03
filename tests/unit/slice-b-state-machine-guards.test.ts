@@ -84,19 +84,58 @@ function standInHarness(env: Record<string, unknown> = ENABLED_CHECKOUT_ENV) {
 }
 
 function memoryBindings(): PlaygroundCheckoutBindingStore {
-  const records = new Map<string, Awaited<ReturnType<PlaygroundCheckoutBindingStore["get"]>>>();
-  const locks = new Map<string, string>();
+  let seq = 0;
+  const records = new Map<string, { value: NonNullable<Awaited<ReturnType<PlaygroundCheckoutBindingStore["get"]>>>; revision: string }>();
+  const locks = new Map<string, { sessionId: string; leaseId: string; committed: boolean }>();
+  const nextRev = () => `rev-${++seq}`;
   return {
-    get: async (id) => records.get(id) ?? null,
-    put: async (id, value) => { records.set(id, value); },
-    reserve: async (id) => {
-      if (locks.has(id)) return null;
+    get: async (id) => records.get(id)?.value ?? null,
+    put: async (id, value) => { records.set(id, { value, revision: nextRev() }); },
+    reserve: async (id, sessionId) => {
+      const existing = locks.get(id);
+      if (existing) {
+        if (existing.sessionId !== sessionId || !existing.committed) return null;
+        return {
+          release: async () => {},
+          verify: async () => locks.get(id)?.sessionId === sessionId,
+          commitOwnership: async () => { existing.committed = true; },
+        };
+      }
       const leaseId = crypto.randomUUID();
-      locks.set(id, leaseId);
+      const entry = { sessionId, leaseId, committed: false };
+      locks.set(id, entry);
       return {
-        release: async () => { if (locks.get(id) === leaseId) locks.delete(id); },
-        verify: async () => locks.get(id) === leaseId,
+        release: async () => {
+          const cur = locks.get(id);
+          if (cur && !cur.committed && cur.leaseId === leaseId) locks.delete(id);
+        },
+        verify: async () => {
+          const cur = locks.get(id);
+          return Boolean(cur && cur.sessionId === sessionId && (cur.committed || cur.leaseId === leaseId));
+        },
+        commitOwnership: async () => { entry.committed = true; },
       };
+    },
+    getVersioned: async (id) => {
+      const entry = records.get(id);
+      return entry ? { value: entry.value, revision: entry.revision } : null;
+    },
+    compareAndSet: async (id, expectedRevision, value) => {
+      const cur = records.get(id);
+      if (expectedRevision === null) {
+        if (cur) return { applied: false };
+      } else if (!cur || cur.revision !== expectedRevision) {
+        return { applied: false };
+      }
+      const revision = nextRev();
+      records.set(id, { value, revision });
+      return { applied: true, revision };
+    },
+    compareAndDelete: async (id, expectedRevision) => {
+      const cur = records.get(id);
+      if (!cur || cur.revision !== expectedRevision) return false;
+      records.delete(id);
+      return true;
     },
   };
 }
@@ -1862,6 +1901,9 @@ describe("slice B state-machine guards", () => {
       get: async () => { throw new Error("storage down"); },
       put: async () => { throw new Error("storage down"); },
       reserve: async () => { throw new Error("storage down"); },
+      getVersioned: async () => { throw new Error("storage down"); },
+      compareAndSet: async () => { throw new Error("storage down"); },
+      compareAndDelete: async () => { throw new Error("storage down"); },
     };
     const brokenStorageRes = await withCheckoutVisitor("203.0.113.7", "visitor-a", () =>
       slowStreamStandIn("https://payments.dinkuskit.com/v1/checkout/session", {
@@ -1912,6 +1954,7 @@ describe("slice B state-machine guards", () => {
 
     let clockMs = Date.now();
     const expiringDuringGetStore: PlaygroundCheckoutBindingStore = {
+      ...memoryBindings(),
       get: async (attemptId) => {
         // Advance clock past binding expiry DURING storage I/O.
         const expiresAt = clockMs + 50;
@@ -2009,6 +2052,7 @@ describe("slice B state-machine guards", () => {
       body: JSON.stringify({ site_id: PLAYGROUND_SITE_ID, scope: "payments:checkout", audience: "dinkus-payments" }),
     })).json() as { access_token: string };
     const expireInVerifyStore: PlaygroundCheckoutBindingStore = {
+      ...memoryBindings(),
       get: async () => null,
       put: async () => {},
       reserve: async () => ({
@@ -2060,6 +2104,7 @@ describe("slice B state-machine guards", () => {
     })).json() as { access_token: string };
     let getCountForFinal = 0;
     const expireInFinalGetStore: PlaygroundCheckoutBindingStore = {
+      ...memoryBindings(),
       get: async () => {
         getCountForFinal += 1;
         // 1st get is inside reserveCheckoutAttempt; 2nd get is inside playgroundPaymentsFetch right before dispatch.
@@ -2080,6 +2125,7 @@ describe("slice B state-machine guards", () => {
     expect(expireInFinalGetNet).not.toHaveBeenCalled();
 
     const lostLeaseStore: PlaygroundCheckoutBindingStore = {
+      ...memoryBindings(),
       get: async () => null,
       put: async () => {},
       reserve: async () => ({ release: async () => {}, verify: async () => false }),

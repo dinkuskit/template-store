@@ -32,10 +32,20 @@ export type GuestCheckoutDelivery = Readonly<{
 
 export type GuestCheckoutContact = Readonly<{
   email: string;
+  phone?: string;
   delivery?: GuestCheckoutDelivery;
   /** A full copy, even when it equals delivery (Commerce commerce-billing-address-001). */
   billing?: GuestCheckoutDelivery;
 }>;
+export type GuestCheckoutPhoneMode = "hidden" | "optional" | "required";
+export type GuestCheckoutContactRequirements = Readonly<{
+  phoneMode: GuestCheckoutPhoneMode;
+  requirePhoneNumber: boolean;
+}>;
+export const DEFAULT_CONTACT_REQUIREMENTS: GuestCheckoutContactRequirements = Object.freeze({
+  phoneMode: "hidden",
+  requirePhoneNumber: false,
+});
 
 /** Completed means the owner marked the order shipped, never that it was delivered. */
 export type GuestCheckoutFulfillment = Readonly<{
@@ -89,6 +99,7 @@ export type GuestCheckoutWireResult =
         retention: "json-body";
         header: typeof GUEST_CHECKOUT_CAPABILITY_HEADER;
       }>;
+      contactRequirements?: GuestCheckoutContactRequirements;
       checkout: GuestCheckoutProjection;
     }>
   | Readonly<{ ok: false; error: GuestCheckoutError }>;
@@ -209,14 +220,79 @@ function parseDelivery(value: unknown): GuestCheckoutDelivery | undefined {
   };
 }
 
+function parseMoney(value: unknown): GuestCheckoutMoney | undefined {
+  if (!isObject(value)) return undefined;
+  if (typeof value.currency !== "string" || value.currency.length === 0 || value.currency.length > 16) return undefined;
+  if (typeof value.minor !== "string" || !/^-?\d+$/u.test(value.minor)) return undefined;
+  return { currency: value.currency, minor: value.minor };
+}
+
+function parseCheckoutPricing(value: unknown): Record<string, unknown> | undefined {
+  if (!isObject(value)) return undefined;
+  const merchandiseSubtotal = parseMoney(value.merchandiseSubtotal);
+  const couponDiscount = parseMoney(value.couponDiscount);
+  const netMerchandise = parseMoney(value.netMerchandise);
+  const tax = parseMoney(value.tax);
+  const taxTotal = parseMoney(value.taxTotal);
+  const finalTotal = parseMoney(value.finalTotal);
+  const shippingCharge = isObject(value.shipping) ? parseMoney(value.shipping.charge) : undefined;
+  const shipping = isObject(value.shipping) && (value.shipping.mode === "free" || value.shipping.mode === "flat")
+    ? {
+        mode: value.shipping.mode,
+        ...(shippingCharge ? { charge: shippingCharge } : {}),
+      }
+    : undefined;
+  const pricing = {
+    ...(merchandiseSubtotal ? { merchandiseSubtotal } : {}),
+    ...(couponDiscount ? { couponDiscount } : {}),
+    ...(netMerchandise ? { netMerchandise } : {}),
+    ...(shipping ? { shipping } : {}),
+    ...(tax ? { tax } : {}),
+    ...(taxTotal ? { taxTotal } : {}),
+    ...(finalTotal ? { finalTotal } : {}),
+  };
+  return Object.keys(pricing).length > 0 ? pricing : undefined;
+}
+
+function parsePhone(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || /[\u0000-\u001f\u007f]/u.test(value)) return undefined;
+  const phone = value.trim();
+  return phone.length > 0 && phone.length <= 64 ? phone : undefined;
+}
+
+const PHONE_MODES = new Set<GuestCheckoutPhoneMode>(["hidden", "optional", "required"]);
+
+function isPhoneMode(value: unknown): value is GuestCheckoutPhoneMode {
+  return typeof value === "string" && PHONE_MODES.has(value as GuestCheckoutPhoneMode);
+}
+
+export function parseContactRequirements(value: unknown): GuestCheckoutContactRequirements | undefined {
+  if (!isObject(value)) return undefined;
+  const keys = Object.keys(value);
+  if (keys.length === 0 || keys.some((key) => key !== "phone" && key !== "requirePhoneNumber")) return undefined;
+  if (value.phone !== undefined && !isPhoneMode(value.phone)) return undefined;
+  if (value.requirePhoneNumber !== undefined && typeof value.requirePhoneNumber !== "boolean") return undefined;
+  const phoneMode: GuestCheckoutPhoneMode = isPhoneMode(value.phone)
+    ? value.phone
+    : value.requirePhoneNumber
+      ? "required"
+      : "hidden";
+  return { phoneMode, requirePhoneNumber: phoneMode === "required" };
+}
+
 function parseContact(value: unknown, fallbackDelivery?: GuestCheckoutDelivery): GuestCheckoutContact | undefined {
   if (!isObject(value)) return undefined;
   const email = boundedText(value.email, 254);
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email)) return undefined;
+  if (value.phone !== undefined && typeof value.phone !== "string") return undefined;
+  const phone = parsePhone(value.phone);
+  if (value.phone !== undefined && typeof value.phone === "string" && value.phone.trim() !== "" && phone === undefined) return undefined;
   const delivery = parseDelivery(value.delivery ?? value.shippingAddress) ?? fallbackDelivery;
   const billing = parseDelivery(value.billing);
   return {
     email,
+    ...(phone ? { phone } : {}),
     ...(delivery ? { delivery } : {}),
     ...(billing ? { billing } : {}),
   };
@@ -307,8 +383,9 @@ function projectCheckout(value: unknown): GuestCheckoutProjection | null {
   if (value.state === "paid" && !order) return null;
   if (value.state === "released-retry" &&
       (!value.attemptId || value.retryAfter !== value.attemptId)) return null;
+  const pricing = parseCheckoutPricing(value.pricing);
+  const total = parseMoney(value.total);
   return {
-    ...value,
     schema: GUEST_CHECKOUT_PROJECTION_SCHEMA,
     state: value.state as GuestCheckoutProjection["state"],
     attemptId: value.attemptId as string | null,
@@ -317,6 +394,8 @@ function projectCheckout(value: unknown): GuestCheckoutProjection | null {
     ...(topContact ? { contact: topContact } : {}),
     ...(topDelivery && !topContact?.delivery ? { delivery: topDelivery } : {}),
     ...(topShippingMethod ? { shippingMethod: topShippingMethod } : {}),
+    ...(pricing ? { pricing } : {}),
+    ...(total ? { total } : {}),
     retryAfter: value.retryAfter as string | null,
   };
 }
@@ -353,6 +432,7 @@ export function parseGuestCheckoutWireResult(body: unknown): GuestCheckoutWireRe
   if (typeof value.capabilityId !== "string" || !safeId(value.capabilityId)) return null;
   const checkout = projectCheckout(value.checkout);
   if (!checkout) return null;
+  const contactRequirements = parseContactRequirements(value.contactRequirements);
   if (value.capability !== undefined) {
     if (!isObject(value.capability) ||
         value.capability.capabilityId !== value.capabilityId ||
@@ -369,8 +449,14 @@ export function parseGuestCheckoutWireResult(body: unknown): GuestCheckoutWireRe
         retention: "json-body",
         header: GUEST_CHECKOUT_CAPABILITY_HEADER,
       },
+      ...(contactRequirements ? { contactRequirements } : {}),
       checkout,
     };
   }
-  return { ok: true, capabilityId: value.capabilityId, checkout };
+  return {
+    ok: true,
+    capabilityId: value.capabilityId,
+    ...(contactRequirements ? { contactRequirements } : {}),
+    checkout,
+  };
 }

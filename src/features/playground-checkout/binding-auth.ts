@@ -3,6 +3,8 @@ export type PlaygroundCheckoutBindingRecord = {
   attemptId: string;
   sessionId: string;
   expiresAt: number;
+  /** True while held by a pre-Payments claim lease before Payments confirms a deadline. */
+  provisional?: true;
 };
 
 export type PlaygroundCheckoutAttemptLease = {
@@ -11,10 +13,27 @@ export type PlaygroundCheckoutAttemptLease = {
   commitOwnership?(expiresAt?: number): Promise<void>;
 };
 
+export type PlaygroundCheckoutBindingRevision = {
+  value: PlaygroundCheckoutBindingRecord;
+  revision: string;
+};
+
+export type PlaygroundCheckoutBindingWrite =
+  | { applied: true; revision: string }
+  | { applied: false };
+
 export type PlaygroundCheckoutBindingStore = {
   get(attemptId: string): Promise<PlaygroundCheckoutBindingRecord | null>;
   put(attemptId: string, value: PlaygroundCheckoutBindingRecord): Promise<void>;
   reserve(attemptId: string, sessionId: string, nowMs: number): Promise<PlaygroundCheckoutAttemptLease | null>;
+  /** Required for atomic claim and monotonic update across Workers. */
+  getVersioned(attemptId: string): Promise<PlaygroundCheckoutBindingRevision | null>;
+  compareAndSet(
+    attemptId: string,
+    expectedRevision: string | null,
+    value: PlaygroundCheckoutBindingRecord,
+  ): Promise<PlaygroundCheckoutBindingWrite>;
+  compareAndDelete(attemptId: string, expectedRevision: string): Promise<boolean>;
 };
 
 const BINDINGS_LOCAL = "__playgroundCheckoutBindings";
@@ -25,10 +44,13 @@ export function playgroundCheckoutBindingsFromLocals(locals: unknown): Playgroun
   const scoped = locals as Record<string, unknown>;
   if (!scoped.__playgroundDb) return undefined;
   const store = scoped[BINDINGS_LOCAL] as Partial<PlaygroundCheckoutBindingStore> | undefined;
-  return store &&
-      typeof store.get === "function" &&
-      typeof store.put === "function" &&
-      typeof store.reserve === "function"
+  return store
+    && typeof store.get === "function"
+    && typeof store.put === "function"
+    && typeof store.reserve === "function"
+    && typeof store.getVersioned === "function"
+    && typeof store.compareAndSet === "function"
+    && typeof store.compareAndDelete === "function"
     ? store as PlaygroundCheckoutBindingStore
     : undefined;
 }

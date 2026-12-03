@@ -14,12 +14,16 @@ import { pairedCommerceDescriptor, pairedCommercePin, pairedCommerceProfile, res
 
 import { PAIRED_REVIEWS_DIR_ENV, pairedReviewsDescriptor, resolvePairedReviewsDir } from "./scripts/lib/paired-reviews.mjs";
 import { pairedCouponsDescriptor, resolvePairedCouponsDir } from "./scripts/lib/paired-coupons.mjs";
+import { pairedTaxDescriptor, resolvePairedTaxDir } from "./scripts/lib/paired-tax.mjs";
 import { commerceProfile, commerceProfileDefine } from "./src/features/commerce-profile/profiles.mjs";
 import { storeCloudflareEmail, storeEmailFrom } from "./src/features/store-email/sender.mjs";
 
 const isCloudflare =
   process.env.DINKUS_HOSTING_PROFILE === "cloudflare" ||
   process.env.ASTRO_ADAPTER === "cloudflare";
+
+// The CI Node preview crawl checks routes, not the admin's web font.
+const previewUsesSystemFonts = !isCloudflare && process.env.DINKUS_VERIFY_SYSTEM_FONTS === "1";
 
 const commerceEntry = fileURLToPath(
   new URL("./.artifacts/source-deps/commerce/src/index.ts", import.meta.url),
@@ -72,6 +76,9 @@ const pairedReviews = pairedReviewsDir ? await pairedReviewsDescriptor(pairedRev
 // DinkusKit Coupons runs only where DINKUS_PAIRED_COUPONS_DIR names a built checkout (scripts/lib/paired-coupons.mjs).
 const pairedCouponsDir = pairedCommerce && !isCloudflare ? resolvePairedCouponsDir(process.env) : null;
 const pairedCoupons = pairedCouponsDir ? await pairedCouponsDescriptor(pairedCouponsDir) : undefined;
+// DinkusKit Tax the same way, where DINKUS_PAIRED_TAX_DIR names a built checkout (scripts/lib/paired-tax.mjs).
+const pairedTaxDir = pairedCommerce && !isCloudflare ? resolvePairedTaxDir(process.env) : null;
+const pairedTax = pairedTaxDir ? await pairedTaxDescriptor(pairedTaxDir) : undefined;
 const accessOptions = selectedRegistryAccessOptions(process.env);
 
 // The store has no default Wrangler file: the demo Worker's wrangler.jsonc was retired with the hosted demo
@@ -122,12 +129,13 @@ export default defineConfig({
             baseUrl: "/_emdash/api/media/file",
           }),
       ...(siteUrl ? { siteUrl } : {}),
+      ...(previewUsesSystemFonts ? { fonts: false } : {}),
       ...(emailPlugins.length ? { plugins: emailPlugins } : {}),
       ...(accessOptions ? { auth: access(accessOptions) } : {}),
       // On Cloudflare the Worker Loader runs the installed plugins; on Node the workerd runner does, and
       // astro dev hands them to Miniflare (EmDash's documented loop: build the plugin, run the site).
       ...(isCloudflare ? { sandboxRunner: cloudflareSandbox() } : pairedCommerce ? { sandboxRunner: "@emdash-cms/sandbox-workerd/sandbox" } : {}),
-      ...(pairedCommerce ? { sandboxed: [pairedCommerce, ...(pairedReviews ? [pairedReviews] : []), ...(pairedCoupons ? [pairedCoupons] : [])] } : {}),
+      ...(pairedCommerce ? { sandboxed: [pairedCommerce, ...(pairedReviews ? [pairedReviews] : []), ...(pairedCoupons ? [pairedCoupons] : []), ...(pairedTax ? [pairedTax] : [])] } : {}),
     }),
   ],
   vite: {

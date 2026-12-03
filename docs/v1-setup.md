@@ -11,7 +11,9 @@ separate Inventory workers or repositories. No released install command or hoste
 installer is available in this candidate.
 
 In EmDash setup, choose your site identity and administrator. Open Products, add
-Name and SKU, then set Regular to list the product. A lower Sale displays a discount.
+Name and SKU, then set Regular and publish the product page to list the
+product. Do not leave the new page as a draft: drafts stay off the Shop, so
+it appears only after it is published. A lower Sale displays a discount.
 An unset Regular keeps the product in admin and hides it publicly; zero is a valid
 free price. Reload Shop and open its product page. Commerce owns price and availability.
 The current pin edits manual availability through an authenticated Commerce API;
@@ -23,6 +25,11 @@ service, or provider setup to complete. Existing managed products stay managed
 and fail closed without their provider; the template never converts their data.
 Purchasing, orders, payment and shipping require the release gates in
 [v1-pairing.md](v1-pairing.md). A working catalog does not mean a working store.
+
+A self-hosted store follows these same steps with two choices outside this
+template: install Commerce (self-hosted) instead of Commerce, and point
+Commerce's Connect at your own sign-in address. See
+[self-hosting](self-hosting.md).
 
 ## Current local developer pilot
 

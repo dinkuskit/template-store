@@ -1188,13 +1188,16 @@ describe("playground visitor database state", () => {
     expect(await reclaimedLease!.verify(() => staleNow + 120_001)).toBe(true);
     await reclaimedLease!.release();
 
-    // If Payments creates a session and bindingStore.put fails on both attempts, durable reservation stays
+    // If Payments creates a session and binding finalization fails on every attempt, durable reservation stays
     // locked so a competing visitor cannot claim the created attempt.
     const baseFailPutStore = playgroundCheckoutBindingStore(db as never);
     const failPutStore = {
-      get: baseFailPutStore.get,
-      reserve: baseFailPutStore.reserve,
+      ...baseFailPutStore,
       put: async () => { throw new Error("binding put down"); },
+      compareAndSet: async (id: string, expectedRevision: string | null, value: Parameters<typeof baseFailPutStore.compareAndSet>[2]) => {
+        if (expectedRevision !== null) throw new Error("binding put down");
+        return baseFailPutStore.compareAndSet(id, expectedRevision, value);
+      },
     };
     const failPutNet = vi.fn(async () => Response.json({
       attemptId: "att_put_failed",
@@ -1205,7 +1208,7 @@ describe("playground visitor database state", () => {
       failPutPort("https://payments.dinkuskit.com/v1/checkout/session", {
         method: "POST",
         body: JSON.stringify({ attemptId: "att_put_failed" }),
-      }), failPutStore)).rejects.toThrow(/binding put down/);
+      }), failPutStore)).rejects.toThrow(/Checkout binding was not stored|binding put down/);
     expect(await baseFailPutStore.reserve("att_put_failed", "visitor-b", Date.now())).toBeNull();
     // Even after >60s, if owner visitor-a retries and its retry fails at the broker (`release()`),
     // the committed durable ownership record is NEVER deleted and visitor-b stays blocked.
@@ -1297,6 +1300,66 @@ describe("playground visitor database state", () => {
       const sharedWithLegacy = sharedPlaygroundCheckoutBindingStore(makeSqlStub(), () => db);
       const migratedLegacy = await sharedWithLegacy.get("att_legacy_pre_upgrade");
       expect(migratedLegacy?.sessionId).toBe("visitor-legacy");
+
+      // Foreign-first ordering after upgrade: if visitor B submits visitor A's pre-upgrade legacy
+      // attempt before visitor A reads it (committing a shared reservation/provisional claim and
+      // failing at Payments), visitor A's authoritative unexpired legacy binding MUST win and
+      // reconcile into the shared DO so A's return-state auth, lookup, and session retry succeed
+      // while visitor B stays rejected.
+      const foreignLegacyDb = await visitorDb();
+      try {
+        await legacyBindingStore.put("att_legacy_foreign_first", {
+          recordKind: "playground-checkout-binding",
+          attemptId: "att_legacy_foreign_first",
+          sessionId: "visitor-legacy-a",
+          expiresAt: isoNow + 1_800_000,
+        });
+        const storeForForeignB = sharedPlaygroundCheckoutBindingStore(makeSqlStub(), () => foreignLegacyDb);
+        const storeForOwnerA = sharedPlaygroundCheckoutBindingStore(makeSqlStub(), () => db);
+        const foreignFailPort = playgroundPaymentsFetch(dbCheckoutEnv, {
+          fetchImpl: vi.fn(async () => new Response("conflict", { status: 409 })) as unknown as typeof fetch,
+        });
+        const foreignAttemptRes = await withCheckoutVisitor("203.0.113.8", "visitor-foreign-b", () =>
+          foreignFailPort("https://payments.dinkuskit.com/v1/checkout/session", {
+            method: "POST",
+            body: JSON.stringify({ attemptId: "att_legacy_foreign_first" }),
+          }), storeForForeignB);
+        expect(foreignAttemptRes.status).toBe(409);
+
+        // Visitor A's return-state check, lookup, and session retry must all reconcile A's legacy binding.
+        expect(await playgroundAttemptBelongsToVisitor("att_legacy_foreign_first", "visitor-legacy-a", storeForOwnerA)).toBe(true);
+        const legacyLookupNet = vi.fn(async () => Response.json({
+          outcome: "open",
+          attemptId: "att_legacy_foreign_first",
+          session: { sessionId: "cs_legacy_a", expiresAt: Math.floor(isoNow / 1000) + 2400 },
+        }));
+        const legacyLookupPort = playgroundPaymentsFetch(dbCheckoutEnv, { fetchImpl: legacyLookupNet as unknown as typeof fetch });
+        expect((await withCheckoutVisitor("203.0.113.7", "visitor-legacy-a", () =>
+          legacyLookupPort("https://payments.dinkuskit.com/v1/checkout/lookup", {
+            method: "POST",
+            body: JSON.stringify({ attemptId: "att_legacy_foreign_first" }),
+          }), storeForOwnerA)).status).toBe(200);
+        expect((await withCheckoutVisitor("203.0.113.7", "visitor-legacy-a", () =>
+          legacyLookupPort("https://payments.dinkuskit.com/v1/checkout/session", {
+            method: "POST",
+            body: JSON.stringify({ attemptId: "att_legacy_foreign_first" }),
+          }), storeForOwnerA)).status).toBe(200);
+        // After reconciliation, visitor B is permanently rejected on lookup and session without Payments I/O.
+        const callsBeforeForeignRetry = legacyLookupNet.mock.calls.length;
+        await expect(withCheckoutVisitor("203.0.113.8", "visitor-foreign-b", () =>
+          legacyLookupPort("https://payments.dinkuskit.com/v1/checkout/lookup", {
+            method: "POST",
+            body: JSON.stringify({ attemptId: "att_legacy_foreign_first" }),
+          }), storeForForeignB)).rejects.toThrow(/Checkout visitor mismatch/);
+        await expect(withCheckoutVisitor("203.0.113.8", "visitor-foreign-b", () =>
+          legacyLookupPort("https://payments.dinkuskit.com/v1/checkout/session", {
+            method: "POST",
+            body: JSON.stringify({ attemptId: "att_legacy_foreign_first" }),
+          }), storeForForeignB)).rejects.toThrow(/Checkout visitor mismatch/);
+        expect(legacyLookupNet).toHaveBeenCalledTimes(callsBeforeForeignRetry);
+      } finally {
+        await foreignLegacyDb.destroy();
+      }
       // Owner can look up an attempt that only has a committed reservation (after HTTP 504).
       const lookupNet = vi.fn(async () => Response.json({ attemptId: "att_504_reconcile", status: "pending" }));
       const port504 = playgroundPaymentsFetch(dbCheckoutEnv, {
@@ -1362,8 +1425,7 @@ describe("playground visitor database state", () => {
       body: JSON.stringify({ attemptId: "att_direct_snap" }),
     };
     const mutatingReserveStore = {
-      get: baseFailPutStore.get,
-      put: baseFailPutStore.put,
+      ...baseFailPutStore,
       reserve: async (id: string, sid: string, nowMs: number) => {
         const lease = await baseFailPutStore.reserve(id, sid, nowMs);
         directMutInit.body = JSON.stringify({ attemptId: "att_tampered_after_reserve" });

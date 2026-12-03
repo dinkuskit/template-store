@@ -12,6 +12,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import {
   playgroundNow,
   type PlaygroundCheckoutAttemptLease,
+  type PlaygroundCheckoutBindingRecord,
   type PlaygroundCheckoutBindingStore,
 } from "./binding-auth.js";
 export { playgroundAttemptBelongsToVisitor } from "./binding-auth.js";
@@ -27,6 +28,9 @@ import {
 export const PAYMENTS_PLAYGROUND_BINDING_REF = "playground";
 export { PAYMENTS_STRIPE_ACCOUNT_ENV, playgroundCheckoutConfigured, playgroundEnvOf } from "./index.js";
 const MAX_PAYMENTS_RESPONSE_BYTES = 128 * 1024;
+const BINDING_WRITE_ATTEMPTS = 3;
+/** Long enough for one upstream session call, short of a permanent owner until Payments names a deadline. */
+const CLAIM_LEASE_MS = 1_860_000;
 
 type EnvLike = Record<string, unknown>;
 /** Per-request visitor context, set by the store middleware around checkout routes. */
@@ -41,10 +45,11 @@ export function withCheckoutVisitor<T>(
   return visitor.run({ clientIp, sessionId, bindings }, run);
 }
 
-/** True when a checkout visitor session and binding store (plus client IP and reservation support for session creation) are active. */
+/** True when a checkout visitor session and atomic binding store (plus client IP and reservation support for session creation) are active. */
 export function checkoutVisitorReady(pathname: string): boolean {
   const currentVisitor = visitor.getStore();
   if (!currentVisitor?.sessionId || !currentVisitor.bindings) return false;
+  if (!hasAtomicCas(currentVisitor.bindings)) return false;
   if (pathname === "/v1/checkout/session") {
     if (!currentVisitor.clientIp || typeof currentVisitor.bindings.reserve !== "function") return false;
   }
@@ -52,8 +57,9 @@ export function checkoutVisitorReady(pathname: string): boolean {
 }
 
 const MAX_TENANT_BOUND_ATTEMPTS = 4096;
+type TenantBoundEntry = { sessionId: string; expiresAt: number; provisional?: boolean };
 const tenantInFlightAttempts = new Map<string, Map<string, { sessionId: string; leaseId: string }>>();
-const tenantBoundAttempts = new Map<string, Map<string, { sessionId: string; expiresAt: number }>>();
+const tenantBoundAttempts = new Map<string, Map<string, TenantBoundEntry>>();
 
 function checkoutTenantKey(env: EnvLike): string {
   const config = readPaymentsConfig(env);
@@ -69,16 +75,16 @@ function inFlightMapForTenant(tenantKey: string): Map<string, { sessionId: strin
   return active;
 }
 
-function boundMapForTenant(tenantKey: string): Map<string, { sessionId: string; expiresAt: number }> {
+function boundMapForTenant(tenantKey: string): Map<string, TenantBoundEntry> {
   let bound = tenantBoundAttempts.get(tenantKey);
   if (!bound) {
-    bound = new Map<string, { sessionId: string; expiresAt: number }>();
+    bound = new Map<string, TenantBoundEntry>();
     tenantBoundAttempts.set(tenantKey, bound);
   }
   return bound;
 }
 
-function pruneExpiredTenantBoundAttempts(bound: Map<string, { sessionId: string; expiresAt: number }>, nowMs: number): void {
+function pruneExpiredTenantBoundAttempts(bound: Map<string, TenantBoundEntry>, nowMs: number): void {
   for (const [id, entry] of bound) {
     if (entry.expiresAt <= nowMs) bound.delete(id);
   }
@@ -87,7 +93,7 @@ function pruneExpiredTenantBoundAttempts(bound: Map<string, { sessionId: string;
 const COMMITTED_FALLBACK_TTL_MS = 24 * 60 * 60_000;
 
 function countDistinctTenantAttempts(
-  bound: Map<string, { sessionId: string; expiresAt: number }>,
+  bound: Map<string, TenantBoundEntry>,
   inFlight: Map<string, { sessionId: string; leaseId: string }>,
 ): number {
   let total = bound.size;
@@ -107,12 +113,26 @@ function hasTenantBoundCapacity(tenantKey: string, attemptId: string, nowMs: num
   return countDistinctTenantAttempts(bound, inFlight) < MAX_TENANT_BOUND_ATTEMPTS;
 }
 
-function recordTenantBoundAttempt(tenantKey: string, attemptId: string, sessionId: string, expiresAt: number, nowMs: number): void {
+function recordTenantBoundAttempt(
+  tenantKey: string,
+  attemptId: string,
+  sessionId: string,
+  expiresAt: number,
+  nowMs: number,
+  provisional = false,
+): void {
   const bound = boundMapForTenant(tenantKey);
-  if (!bound.has(attemptId) && bound.size >= MAX_TENANT_BOUND_ATTEMPTS) {
+  const existing = bound.get(attemptId);
+  if (existing && !existing.provisional && provisional && existing.expiresAt > nowMs) {
+    return;
+  }
+  if (!existing && bound.size >= MAX_TENANT_BOUND_ATTEMPTS) {
     pruneExpiredTenantBoundAttempts(bound, nowMs);
   }
-  bound.set(attemptId, { sessionId, expiresAt });
+  const nextExpiry = existing && !existing.provisional && existing.sessionId === sessionId
+    ? Math.max(existing.expiresAt, expiresAt)
+    : expiresAt;
+  bound.set(attemptId, { sessionId, expiresAt: nextExpiry, ...(provisional ? { provisional: true } : {}) });
 }
 
 export type ReservedCheckoutAttempt = PlaygroundCheckoutAttemptLease & {
@@ -139,6 +159,7 @@ export async function reserveCheckoutAttempt(
   if (pathname !== "/v1/checkout/session" && pathname !== "/v1/checkout/lookup") return null;
   const currentVisitor = visitor.getStore();
   if (!currentVisitor?.sessionId || !currentVisitor.bindings) return null;
+  if (!hasAtomicCas(currentVisitor.bindings)) return null;
   if (pathname === "/v1/checkout/session" && !currentVisitor.clientIp) return null;
   const attemptId = readAttemptId(body);
   if (!attemptId) return null;
@@ -148,7 +169,9 @@ export async function reserveCheckoutAttempt(
   const tenantKey = checkoutTenantKey(env);
   const initialNow = playgroundNow(env);
   const tenantBound = boundMapForTenant(tenantKey).get(attemptId);
-  if (tenantBound && tenantBound.expiresAt > initialNow && tenantBound.sessionId !== currentVisitor.sessionId) {
+  // Only finalized in-memory tenant bindings refuse before consulting durable storage; provisional
+  // in-memory entries defer to authoritative durable/reconciled legacy ownership below.
+  if (tenantBound && !tenantBound.provisional && tenantBound.expiresAt > initialNow && tenantBound.sessionId !== currentVisitor.sessionId) {
     return null;
   }
   if (isSessionCreate && !hasTenantBoundCapacity(tenantKey, attemptId, initialNow)) {
@@ -185,6 +208,9 @@ export async function reserveCheckoutAttempt(
     const binding = await bindingStore.get(attemptId);
     // Sample clock AFTER storage I/O so a binding that expires during `get` never invokes the broker.
     const nowAfterGet = playgroundNow(env);
+    if (binding && !binding.provisional && binding.expiresAt > nowAfterGet && binding.sessionId === currentVisitor.sessionId) {
+      recordTenantBoundAttempt(tenantKey, attemptId, binding.sessionId, binding.expiresAt, nowAfterGet, false);
+    }
     const tenantBoundAfterGet = boundMapForTenant(tenantKey).get(attemptId);
     if (tenantBoundAfterGet && tenantBoundAfterGet.expiresAt > nowAfterGet && tenantBoundAfterGet.sessionId !== currentVisitor.sessionId) {
       await releaseAll();
@@ -279,10 +305,13 @@ export function playgroundPaymentsFetch(
     const attemptId = readAttemptId(bodyText);
     if (!attemptId) throw new Error("Checkout attempt unavailable");
     const bindingStore = currentVisitor.bindings;
-    if (!bindingStore) throw new Error("Visitor binding store unavailable");
+    if (!bindingStore || !hasAtomicCas(bindingStore)) throw new Error("Visitor binding store unavailable");
     // Payments requires the visitor IP to create a session (per-IP limit); a
     // lookup forwards it when known.
     if (!clientIp && target.pathname === "/v1/checkout/session") throw new Error("Visitor IP unavailable");
+    if (target.pathname === "/v1/checkout/session" && typeof bindingStore.reserve !== "function") {
+      throw new Error("Visitor binding store unavailable");
+    }
     const tenantKey = checkoutTenantKey(env);
 
     // Read `deps.attemptLease` ONCE so an accessor cannot swap leases between identity checks and dispatch.
@@ -315,6 +344,9 @@ export function playgroundPaymentsFetch(
     try {
       const binding = await bindingStore.get(attemptId);
       const nowAfterGet = playgroundNow(env);
+      if (binding && !binding.provisional && binding.expiresAt > nowAfterGet && binding.sessionId === currentVisitor.sessionId) {
+        recordTenantBoundAttempt(tenantKey, attemptId, binding.sessionId, binding.expiresAt, nowAfterGet, false);
+      }
       const tenantOwner = boundMapForTenant(tenantKey).get(attemptId);
       if (tenantOwner && tenantOwner.expiresAt > nowAfterGet && tenantOwner.sessionId !== currentVisitor.sessionId) {
         throw new Error("Checkout visitor mismatch");
@@ -335,11 +367,37 @@ export function playgroundPaymentsFetch(
         throw new Error("Checkout attempt expired");
       }
       deps.assertReadyBeforeFetch?.();
-      // For session creation, permanently commit durable ownership BEFORE contacting Payments so
-      // a subsequent storage outage, slow upstream call, HTTP 504, truncated 2xx, or failed put
-      // can NEVER leave a deletable or reclaimable reservation behind.
+      // For session creation, commit durable reservation ownership AND establish an atomic
+      // provisional CAS claim BEFORE contacting Payments so a subsequent storage outage,
+      // slow upstream call, 4xx/5xx, truncated 2xx, or failed finalization write can NEVER
+      // leave a deletable or hijackable reservation behind.
       if (target.pathname === "/v1/checkout/session") {
         await activeLease.commitDurableOwnership(preCommitNow + COMMITTED_FALLBACK_TTL_MS);
+        const owned = await readOwned(bindingStore, attemptId);
+        const claimNow = playgroundNow(env);
+        if (owned && owned.value.expiresAt <= claimNow) {
+          throw new Error("Checkout attempt expired");
+        }
+        if (owned && owned.value.sessionId !== currentVisitor.sessionId) {
+          throw new Error("Checkout visitor mismatch");
+        }
+        if (!owned) {
+          const claim: PlaygroundCheckoutBindingRecord = {
+            recordKind: "playground-checkout-binding",
+            attemptId,
+            sessionId: currentVisitor.sessionId,
+            expiresAt: claimNow + CLAIM_LEASE_MS,
+            provisional: true,
+          };
+          const inserted = await bindingStore.compareAndSet(attemptId, null, claim);
+          if (!inserted.applied) {
+            const existing = await readOwned(bindingStore, attemptId);
+            const existingNow = playgroundNow(env);
+            if (!existing) throw new Error("Checkout binding was not stored");
+            if (existing.value.expiresAt <= existingNow) throw new Error("Checkout attempt expired");
+            if (existing.value.sessionId !== currentVisitor.sessionId) throw new Error("Checkout visitor mismatch");
+          }
+        }
       }
       if (clientIp) headersSnapshot.set(PAYMENTS_CLIENT_IP_HEADER, clientIp);
       const localTarget = env.DINKUS_LOCAL_PROOF === "1" && typeof env.PAYMENTS_LOCAL_HTTP_URL === "string"
@@ -355,28 +413,33 @@ export function playgroundPaymentsFetch(
         throw new Error("Checkout visitor mismatch");
       }
       deps.assertReadyBeforeFetch?.();
-      const lockSessionOwnershipOnAmbiguousFailure = async (expiresAt?: number): Promise<void> => {
+      const recordProvisionalTenantOwnership = (expiresAt?: number): void => {
         const nowFail = playgroundNow(env);
-        const lockedUntil = expiresAt ?? (nowFail + COMMITTED_FALLBACK_TTL_MS);
-        recordTenantBoundAttempt(tenantKey, attemptId, currentVisitor.sessionId, lockedUntil, nowFail);
-        await activeLease.commitDurableOwnership(lockedUntil).catch(() => {});
+        recordTenantBoundAttempt(
+          tenantKey,
+          attemptId,
+          currentVisitor.sessionId,
+          expiresAt ?? (nowFail + CLAIM_LEASE_MS),
+          nowFail,
+          true,
+        );
       };
+      // A stored provisional claim is never deleted on an upstream refusal or error: another
+      // Worker for the same visitor may be in flight to Payments (or Payments may already
+      // hold a session). Keeping the claim pinned to the owning visitor lets that visitor
+      // retry while preventing another visitor from hijacking it.
       let response: Response;
       try {
         // Dispatch the snapshotted immutable `dispatchInitSnapshot` rather than the caller's live `init`.
         response = await (deps.fetchImpl ?? fetch)(localTarget.href, dispatchInitSnapshot);
       } catch (dispatchError) {
         if (target.pathname === "/v1/checkout/session") {
-          await lockSessionOwnershipOnAmbiguousFailure();
+          recordProvisionalTenantOwnership();
         }
         throw dispatchError;
       }
       if (target.pathname === "/v1/checkout/session" && !response.ok) {
-        // Record tenant ownership on ambiguous non-2xx statuses (e.g. 504/502/500/408/429) where
-        // Payments may have already created the session; durable ownership was already committed pre-dispatch.
-        if (response.status >= 500 || response.status === 408 || response.status === 429) {
-          await lockSessionOwnershipOnAmbiguousFailure();
-        }
+        recordProvisionalTenantOwnership();
         return response;
       }
       if (target.pathname === "/v1/checkout/session" && response.ok) {
@@ -387,11 +450,11 @@ export function playgroundPaymentsFetch(
         try {
           bytes = await readBoundedPaymentsResponse(response);
         } catch (readError) {
-          await lockSessionOwnershipOnAmbiguousFailure();
+          recordProvisionalTenantOwnership();
           throw readError;
         }
         if (bytes === null) {
-          await lockSessionOwnershipOnAmbiguousFailure();
+          recordProvisionalTenantOwnership();
           throw new Error("Payments response too large");
         }
         const responseBody = new TextDecoder().decode(bytes);
@@ -399,44 +462,46 @@ export function playgroundPaymentsFetch(
         try {
           parsed = JSON.parse(responseBody);
         } catch {
-          await lockSessionOwnershipOnAmbiguousFailure();
+          recordProvisionalTenantOwnership();
           throw new Error("Payments response invalid");
         }
         if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-          await lockSessionOwnershipOnAmbiguousFailure();
+          recordProvisionalTenantOwnership();
           throw new Error("Payments response invalid");
         }
         const result = parsed as { attemptId?: unknown; session?: { expiresAt?: unknown } };
         if (typeof result.attemptId !== "string" || result.attemptId !== attemptId) {
-          await lockSessionOwnershipOnAmbiguousFailure();
+          recordProvisionalTenantOwnership();
           throw new Error("Payments attempt identity mismatch");
         }
-        const expiresAt = typeof result.session?.expiresAt === "number"
-          ? result.session.expiresAt * 1000
-          : null;
+        const expiresAt = convertedDeadline(result.session?.expiresAt, env);
         if (expiresAt === null) {
-          await lockSessionOwnershipOnAmbiguousFailure();
+          recordProvisionalTenantOwnership();
           throw new Error("Payments expiry unavailable");
         }
-        // Record tenant ownership BEFORE durable write, retry put once, and if durable persistence
-        // still fails permanently commit the durable reservation lock so no retry or competing visitor can wipe it.
-        recordTenantBoundAttempt(tenantKey, attemptId, currentVisitor.sessionId, expiresAt, playgroundNow(env));
-        const bindingRecord = {
-          recordKind: "playground-checkout-binding" as const,
+        const fresh = await readOwned(bindingStore, attemptId);
+        if (fresh && fresh.value.expiresAt <= playgroundNow(env)) {
+          throw new Error("Checkout attempt expired");
+        }
+        if (fresh && fresh.value.sessionId !== currentVisitor.sessionId) {
+          throw new Error("Checkout visitor mismatch");
+        }
+        if (!fresh) {
+          recordProvisionalTenantOwnership(expiresAt);
+          throw new Error("Checkout binding was not stored");
+        }
+        const next: PlaygroundCheckoutBindingRecord = {
+          recordKind: "playground-checkout-binding",
           attemptId,
           sessionId: currentVisitor.sessionId,
           expiresAt,
         };
-        try {
-          await bindingStore.put(attemptId, bindingRecord);
-        } catch {
-          try {
-            await bindingStore.put(attemptId, bindingRecord);
-          } catch (putError) {
-            await lockSessionOwnershipOnAmbiguousFailure(expiresAt);
-            throw putError;
-          }
+        if (!(await persistBinding(bindingStore, fresh, next, env))) {
+          recordProvisionalTenantOwnership(expiresAt);
+          await activeLease.commitDurableOwnership(expiresAt).catch(() => {});
+          throw new Error("Checkout binding was not stored");
         }
+        recordTenantBoundAttempt(tenantKey, attemptId, currentVisitor.sessionId, expiresAt, playgroundNow(env), false);
         const rebuiltHeaders = new Headers(response.headers);
         rebuiltHeaders.delete("content-length");
         rebuiltHeaders.delete("content-encoding");
@@ -447,6 +512,85 @@ export function playgroundPaymentsFetch(
       if (ownedLease) await ownedLease.release().catch(() => {});
     }
   };
+}
+
+function hasAtomicCas(store: PlaygroundCheckoutBindingStore): boolean {
+  return typeof store.getVersioned === "function"
+    && typeof store.compareAndSet === "function"
+    && typeof store.compareAndDelete === "function";
+}
+
+type OwnedBinding = { value: PlaygroundCheckoutBindingRecord; revision: string };
+
+async function readOwned(store: PlaygroundCheckoutBindingStore, attemptId: string): Promise<OwnedBinding | null> {
+  const versioned = await store.getVersioned(attemptId);
+  return versioned ? { value: versioned.value, revision: versioned.revision } : null;
+}
+
+function bindingSatisfies(
+  value: PlaygroundCheckoutBindingRecord | null | undefined,
+  expected: PlaygroundCheckoutBindingRecord,
+  now: number,
+): boolean {
+  return Boolean(value
+    && !value.provisional
+    && value.attemptId === expected.attemptId
+    && value.sessionId === expected.sessionId
+    && value.expiresAt >= expected.expiresAt
+    && value.expiresAt > now);
+}
+
+function convertedDeadline(value: unknown, env: EnvLike): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const expiresAt = value * 1000;
+  if (!Number.isFinite(expiresAt) || expiresAt <= playgroundNow(env)) return null;
+  return expiresAt;
+}
+
+async function persistBinding(
+  store: PlaygroundCheckoutBindingStore,
+  basis: OwnedBinding,
+  next: PlaygroundCheckoutBindingRecord,
+  env: EnvLike,
+): Promise<boolean> {
+  let current: OwnedBinding = basis;
+  for (let attempt = 0; attempt < BINDING_WRITE_ATTEMPTS; attempt += 1) {
+    try {
+      const now = playgroundNow(env);
+      if (current.value.sessionId !== next.sessionId || current.value.expiresAt <= now) return false;
+      if (bindingSatisfies(current.value, next, now)) return true;
+      const targetExpiresAt = current.value.provisional
+        ? next.expiresAt
+        : Math.max(current.value.expiresAt, next.expiresAt);
+      const candidate: PlaygroundCheckoutBindingRecord = {
+        recordKind: "playground-checkout-binding",
+        attemptId: next.attemptId,
+        sessionId: next.sessionId,
+        expiresAt: targetExpiresAt,
+      };
+      const result = await store.compareAndSet(next.attemptId, current.revision, candidate);
+      if (!result.applied) {
+        const latest = await readOwned(store, next.attemptId);
+        const latestNow = playgroundNow(env);
+        if (!latest || latest.value.sessionId !== next.sessionId || latest.value.expiresAt <= latestNow) {
+          return false;
+        }
+        if (bindingSatisfies(latest.value, next, latestNow)) return true;
+        current = latest;
+        continue;
+      }
+      const verified = await readOwned(store, next.attemptId);
+      const verifyNow = playgroundNow(env);
+      if (bindingSatisfies(verified?.value, candidate, verifyNow)) return true;
+      if (!verified || verified.value.sessionId !== next.sessionId || verified.value.expiresAt <= verifyNow) {
+        return false;
+      }
+      current = verified;
+    } catch {
+      // A failed or lost write is retried so a created Payments session still gets a local owner.
+    }
+  }
+  return false;
 }
 
 function readAttemptId(body: BodyInit | null | undefined): string | null {

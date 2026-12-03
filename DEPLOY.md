@@ -10,10 +10,75 @@ A Registry store's generated config (`runs/registry/wrangler.jsonc`, [Registry b
 
 1. With `PAYMENTS_UNAVAILABLE=1` (the shipping default), keep all of
    `/_emdash*` behind Access. There are no exceptions, and nothing needs to be
-   generated.
+   generated. The generator proves this mode: `--checkout=off` always emits
+   `bypasses: []`.
 2. When checkout is enabled, add only the exact routes marked `public` by the
-   **installed** Commerce and Payments artifacts. Never create a plugin-wide
-   exception.
+   **installed** Commerce and Payments artifacts (the Commerce shopper cart,
+   checkout and order-status routes, plus the Payments provider
+   notification route). Never create a plugin-wide exception: no trailing
+   wildcard under the plugins prefix, and no trailing wildcard under a single
+   named plugin either. One bypass per exact path, nothing else.
+
+## Generating the exact bypass checklist
+
+```sh
+# Checkout off: zero bypasses.
+node scripts/verify-access-routes.mjs --checkout=off
+# Checkout on, from installed-artifact route manifests (deterministic, sorted):
+node scripts/verify-access-routes.mjs --checkout=on \
+  --commerce-manifest=path/to/commerce-route-manifest.json \
+  --payments-manifest=path/to/payments-route-manifest.json
+pnpm access:bypasses   # human checklist for both modes
+```
+
+Each manifest route is `{ "path", "public", "method" | "methods", "surface",
+"auth" }`. The shared policy in `scripts/lib/access-policy.mjs` treats
+manifest input as untrusted: only `public: true` routes with one exact
+literal path and explicit methods become bypasses. Wildcards, placeholders,
+plugin-wide paths and routes with an `admin` path segment are refused and
+fail `--check`; routes without a public/admin declaration are never emitted.
+
+`--commerce-manifest` is deployment authority only when the file is the
+installed artifact's `dinkus-commerce/route-manifest@1` document and it
+matches that artifact byte for byte: `plugin` is `dinkus-commerce`,
+`artifact.package` is `@dinkuskit/commerce`, `artifact.version` is the
+store's pinned release, and `artifact.sha256` / `artifact.bytes` match the
+installed `backend.js`. A hand-written, empty (`{"routes":[]}`), stale, or
+unbound file stays `authority.deploymentReady: false` and fails `--check`.
+The manifest's paths use the package slug; a bound manifest is emitted under
+the installed Registry runtime id.
+
+## Proving a deployed store with `verify-site`
+
+After a separately authorized operator applies the exact Access rules, prove
+the live store holds the line (read-only; this changes nothing in
+Cloudflare):
+
+```sh
+node scripts/verify-access-routes.mjs --checkout=on \
+  --commerce-manifest=path/to/commerce-route-manifest.json \
+  --payments-manifest=path/to/payments-route-manifest.json > /tmp/access-policy.json
+bin/verify-site https://example.com --check-access --access-bypasses=/tmp/access-policy.json
+# Checkout off (zero bypasses): bin/verify-site https://example.com --check-access
+```
+
+With `--check-access`, `verify-site` probes `/_emdash/api/plugins/__probe__`,
+pinned Commerce and Payments admin routes, and every installed or policy plugin
+route that is not an allowlisted exact public path, including when checkout is
+off and the bypass list is empty. A bypass of a plugin-wide prefix therefore
+fails even if the sentinel path stays protected. Protected probes must be
+Access-protected (`302` to `https://*.cloudflareaccess.com` or a Cloudflare
+Access `403` proven by Access headers or a Cloudflare Access HTML block page; a
+bare or Worker JSON `403` fails closed), and allowlisted public routes must
+reach the Worker without `5xx` edge/server errors. Policies with
+`deploymentReady: false` are refused before any request. Without
+`--check-access` the check is `SKIP`, so loopback preview runs stay valid.
+
+Policy paths must be canonical root-relative paths on the verifier origin.
+`https://` paths, protocol-relative paths, `..` segments, queries, and
+fragments are rejected before any request. `DELETE`, `PUT`, and `PATCH` are
+refused. A route declared as `POST` is probed with `GET`, so the verifier
+stays read-only.
 
 ## Source preview (not deployment authority)
 

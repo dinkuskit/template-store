@@ -104,6 +104,8 @@ jobs:
           key: paired-plugins-${{ hashFiles('package.json') }}-${{ runner.os }}
       - if: needs.plan.outputs.browser == 'true'
         run: bin/verify-web checks
+        env:
+          DINKUS_VERIFY_SYSTEM_FONTS: '1'
       - if: needs.plan.outputs.browser != 'true'
         run: bin/verify-web quick
 
@@ -159,6 +161,9 @@ jobs:
         run: bin/verify-web browser
         env:
           VERIFY_E2E_SHARD: ${{ matrix.shard }}
+      - name: Verify full checkout in an isolated paired store
+        if: needs.plan.outputs.browser == 'true' && matrix.shard == '3'
+        run: node scripts/verify-large-checkout-response.mjs
       - name: Capture browser failure context
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
