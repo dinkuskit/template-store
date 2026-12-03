@@ -316,47 +316,50 @@ describe("persistent CAS bindings across independent Workers", () => {
     expect(await storeA.getVersioned(attemptId)).toEqual(finalized);
   });
 
-  it("releases a fresh claim lease on definitive 4xx refusal without deleting a concurrently finalized binding", async () => {
-    const releasedId = "att_4xx_released";
-    let refuse = true;
-    const upstreamA = vi.fn(async (_url: string, init: RequestInit) =>
-      refuse ? new Response("invalid request", { status: 422 }) : okSession(attemptOf(init), nowMs + 1_800_000));
-    const a = makeWorker(workerA, storeA, upstreamA);
-    const b = makeWorker(workerB, storeB, upstreamA);
-
-    expect((await call(a, "visitor-a", "/v1/checkout/session", releasedId)).status).toBe(422);
-    expect(await storeB.get(releasedId)).toBeNull();
-    // Because the 31-minute provisional claim was released, a retry starts cleanly.
-    refuse = false;
-    expect((await call(b, "visitor-b", "/v1/checkout/session", releasedId)).status).toBe(200);
-    expect(await storeA.get(releasedId)).toEqual({
-      recordKind: "playground-checkout-binding", attemptId: releasedId, sessionId: "visitor-b", expiresAt: nowMs + 1_800_000,
-    });
-
-    // If another Worker finalizes the claim before the creator receives 4xx, CAS protects the finalized binding.
-    const racedId = "att_4xx_raced_finalized";
-    let releaseRefusal: () => void = () => {};
-    const refusalGate = new Promise<void>((resolve) => { releaseRefusal = resolve; });
-    let startedRefusal = false;
+  it("preserves a shared provisional claim on 4xx so a sibling Worker finishes without foreign hijack", async () => {
+    const attemptId = "att_4xx_shared_claim";
+    let releaseCreator: () => void = () => {};
+    const creatorGate = new Promise<void>((resolve) => { releaseCreator = resolve; });
+    let creatorStarted = false;
     const creatorUpstream = vi.fn(async () => {
-      startedRefusal = true;
-      await refusalGate;
-      return new Response("stale refusal", { status: 400 });
+      creatorStarted = true;
+      await creatorGate;
+      return new Response("invalid request", { status: 422 });
     });
-    const finalizerUpstream = vi.fn(async (_url: string, init: RequestInit) => okSession(attemptOf(init), nowMs + 1_800_000));
+
+    let releaseSibling: () => void = () => {};
+    const siblingGate = new Promise<void>((resolve) => { releaseSibling = resolve; });
+    let siblingStarted = false;
+    const siblingUpstream = vi.fn(async (_url: string, init: RequestInit) => {
+      siblingStarted = true;
+      await siblingGate;
+      return okSession(attemptOf(init), nowMs + 1_800_000);
+    });
+
     const creator = makeWorker(workerA, storeA, creatorUpstream);
-    const finalizer = makeWorker(workerB, storeB, finalizerUpstream);
+    const sibling = makeWorker(workerB, storeB, siblingUpstream);
 
-    const pendingRefusal = call(creator, "visitor-a", "/v1/checkout/session", racedId);
-    await vi.waitFor(() => expect(startedRefusal).toBe(true));
-    expect((await call(finalizer, "visitor-a", "/v1/checkout/session", racedId)).status).toBe(200);
-    const finalized = await storeB.getVersioned(racedId);
-    expect(finalized?.value).toEqual({
-      recordKind: "playground-checkout-binding", attemptId: racedId, sessionId: "visitor-a", expiresAt: nowMs + 1_800_000,
+    // Worker A creates the provisional claim, and Worker B for the same visitor shares it mid-flight.
+    const creatorReq = call(creator, "visitor-a", "/v1/checkout/session", attemptId);
+    await vi.waitFor(() => expect(creatorStarted).toBe(true));
+    const siblingReq = call(sibling, "visitor-a", "/v1/checkout/session", attemptId);
+    await vi.waitFor(() => expect(siblingStarted).toBe(true));
+
+    // Worker A receives 422 while Worker B is still mid-flight to Payments; the provisional claim must survive.
+    releaseCreator();
+    expect((await creatorReq).status).toBe(422);
+    expect(await storeB.get(attemptId)).toMatchObject({ sessionId: "visitor-a", provisional: true });
+
+    // A foreign visitor cannot hijack the attempt while Worker B is in flight.
+    await expect(call(creator, "visitor-b", "/v1/checkout/session", attemptId)).rejects.toThrow(/visitor mismatch/);
+    expect(creatorUpstream).toHaveBeenCalledTimes(1);
+
+    // Worker B finishes and finalizes the binding for visitor-a.
+    releaseSibling();
+    expect((await siblingReq).status).toBe(200);
+    expect(await storeA.get(attemptId)).toEqual({
+      recordKind: "playground-checkout-binding", attemptId, sessionId: "visitor-a", expiresAt: nowMs + 1_800_000,
     });
-
-    releaseRefusal();
-    expect((await pendingRefusal).status).toBe(400);
-    expect(await storeA.getVersioned(racedId)).toEqual(finalized);
+    await expect(call(creator, "visitor-b", "/v1/checkout/lookup", attemptId)).rejects.toThrow(/visitor mismatch/);
   });
 });

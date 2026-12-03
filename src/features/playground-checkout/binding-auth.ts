@@ -19,7 +19,7 @@ export type PlaygroundCheckoutBindingWrite =
 export type PlaygroundCheckoutBindingStore = {
   get(attemptId: string): Promise<PlaygroundCheckoutBindingRecord | null>;
   put(attemptId: string, value: PlaygroundCheckoutBindingRecord): Promise<void>;
-  /** Required for atomic claim, monotonic update, and lease release across Workers. */
+  /** Required for atomic claim and monotonic update across Workers. */
   getVersioned(attemptId: string): Promise<PlaygroundCheckoutBindingRevision | null>;
   compareAndSet(
     attemptId: string,

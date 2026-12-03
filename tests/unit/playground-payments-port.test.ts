@@ -333,18 +333,31 @@ describe("playground checkout binding guards", () => {
     });
   });
 
-  it("releases a fresh claim lease on definitive 4xx refusal but preserves it on 5xx, timeout, or pre-existing ownership", async () => {
+  it("preserves the owning visitor's provisional claim on 4xx, 5xx, and timeouts while allowing the owner to retry", async () => {
     const now = 1_750_000_000_000;
     vi.spyOn(Date, "now").mockReturnValue(now);
+    const finalizedSec = Math.floor(now / 1000) + 1800;
     for (const status of [400, 422, 429]) {
       const attemptId = `att_4xx_${status}`;
-      const upstream = vi.fn(async () => new Response("refused", { status }));
+      let refuse = true;
+      const upstream = vi.fn(async () => refuse
+        ? new Response("refused", { status })
+        : Response.json({ outcome: "open", attemptId, session: { sessionId: `cs_${status}`, expiresAt: finalizedSec } }));
       const scoped = playgroundPaymentsFetch(env, { fetchImpl: upstream as never });
       expect((await session(scoped, attemptId, "visitor-a")).status).toBe(status);
-      expect(await bindings.get(attemptId)).toBeNull();
+      // Provisional claim remains pinned to visitor-a so visitor-b cannot hijack it.
+      expect(await bindings.get(attemptId)).toMatchObject({ sessionId: "visitor-a", provisional: true });
+      await expect(session(scoped, attemptId, "visitor-b")).rejects.toThrow(/visitor mismatch/);
+      expect(upstream).toHaveBeenCalledTimes(1);
+      // The owning visitor can still retry and finalize the same attempt cleanly.
+      refuse = false;
+      expect((await session(scoped, attemptId, "visitor-a")).status).toBe(200);
+      expect(await bindings.get(attemptId)).toEqual({
+        recordKind: "playground-checkout-binding", attemptId, sessionId: "visitor-a", expiresAt: finalizedSec * 1000,
+      });
     }
 
-    // 5xx and network timeouts are ambiguous and keep the claim pinned to visitor-a.
+    // 5xx and network timeouts also keep the claim pinned to visitor-a.
     const serverErrScoped = playgroundPaymentsFetch(env, { fetchImpl: (async () => new Response("err", { status: 503 })) as never });
     expect((await session(serverErrScoped, "att_503", "visitor-a")).status).toBe(503);
     expect(await bindings.get("att_503")).toMatchObject({ sessionId: "visitor-a", provisional: true });
@@ -352,11 +365,6 @@ describe("playground checkout binding guards", () => {
     const timeoutScoped = playgroundPaymentsFetch(env, { fetchImpl: (async () => { throw new Error("network timeout"); }) as never });
     await expect(session(timeoutScoped, "att_timeout", "visitor-a")).rejects.toThrow(/network timeout/);
     expect(await bindings.get("att_timeout")).toMatchObject({ sessionId: "visitor-a", provisional: true });
-
-    // A later 4xx on an attempt that was already claimed/owned does not delete prior ownership.
-    const later400Scoped = playgroundPaymentsFetch(env, { fetchImpl: (async () => new Response("bad", { status: 400 })) as never });
-    expect((await session(later400Scoped, "att_503", "visitor-a")).status).toBe(400);
-    expect(await bindings.get("att_503")).toMatchObject({ sessionId: "visitor-a", provisional: true });
   });
 
   it("does not revive a binding that expires while the session update is in flight", async () => {

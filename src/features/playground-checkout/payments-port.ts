@@ -124,11 +124,6 @@ function hasAtomicCas(store: PlaygroundCheckoutBindingStore): boolean {
     && typeof store.compareAndDelete === "function";
 }
 
-function isDefinitiveClientRefusal(status: number): boolean {
-  // 408 (Request Timeout) and 409 (Conflict) may still reflect an ambiguous or existing upstream session.
-  return status >= 400 && status < 500 && status !== 408 && status !== 409;
-}
-
 type OwnedBinding = { value: PlaygroundCheckoutBindingRecord; revision: string };
 
 async function readOwned(store: PlaygroundCheckoutBindingStore, attemptId: string): Promise<OwnedBinding | null> {
@@ -213,7 +208,6 @@ async function bindPlaygroundSession(input: {
   const owned = await readOwned(bindingStore, attemptId);
   if (owned && owned.value.expiresAt <= playgroundNow(env)) throw new Error("Checkout attempt expired");
   if (owned && owned.value.sessionId !== sessionId) throw new Error("Checkout visitor mismatch");
-  let freshClaimRevision: string | null = null;
   if (!owned) {
     const claim: PlaygroundCheckoutBindingRecord = {
       recordKind: "playground-checkout-binding",
@@ -223,35 +217,19 @@ async function bindPlaygroundSession(input: {
       provisional: true,
     };
     const inserted = await bindingStore.compareAndSet(attemptId, null, claim);
-    if (inserted.applied) {
-      freshClaimRevision = inserted.revision;
-    } else {
+    if (!inserted.applied) {
       const existing = await readOwned(bindingStore, attemptId);
       if (!existing) throw new Error("Checkout binding was not stored");
       if (existing.value.expiresAt <= playgroundNow(env)) throw new Error("Checkout attempt expired");
       if (existing.value.sessionId !== sessionId) throw new Error("Checkout visitor mismatch");
     }
   }
-  // A stored claim survives ambiguous failures (5xx or network timeouts) so
-  // another visitor cannot claim an attempt Payments may hold. A fresh claim
-  // created here is released via CAS only on a definitive 4xx refusal.
+  // A stored claim is never deleted on an upstream refusal or error: another
+  // Worker for the same visitor may be in flight to Payments (or Payments may
+  // already hold a session). Keeping the claim pinned to the owning visitor
+  // lets that visitor retry while preventing another visitor from hijacking it.
   const response = await callUpstream();
-  if (!response.ok) {
-    if (freshClaimRevision && isDefinitiveClientRefusal(response.status)) {
-      try {
-        const current = await readOwned(bindingStore, attemptId);
-        if (current
-          && current.revision === freshClaimRevision
-          && current.value.provisional === true
-          && current.value.sessionId === sessionId) {
-          await bindingStore.compareAndDelete(attemptId, freshClaimRevision);
-        }
-      } catch {
-        // Leave the bounded lease in place if cleanup fails so the 4xx response still returns.
-      }
-    }
-    return response;
-  }
+  if (!response.ok) return response;
   // Consume the one response stream with a hard bound, then hand Commerce a
   // rebuilt Response. No clone/tee: an oversized body is rejected at once
   // instead of waiting on an unread sibling branch.
