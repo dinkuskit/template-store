@@ -54,8 +54,19 @@ export async function couponsPluginId(runtime: StoreRuntime): Promise<string | n
   }
 }
 
-/** A checkout line as Coupons takes it: in Commerce's line order, the unit price in whole cents. */
-export type CouponLine = Readonly<{ item: string; product: string; price: string; quantity: number; sale: boolean; categories: readonly string[] }>;
+/** The most category slugs Coupons takes on one line; more makes its `checkout/answer` refuse the whole ask. */
+export const COUPON_LINE_CATEGORIES_MAX = 50;
+
+/**
+ * A checkout line as Coupons takes it: in Commerce's line order, the unit price in whole cents.
+ * `truncatedCategories` is the store's own note that the product sits in more published collections than a
+ * line can carry; it is never sent to Coupons. Checkout does not treat a miss against that shortened list as
+ * proof the code is inapplicable.
+ */
+export type CouponLine = Readonly<{
+  item: string; product: string; price: string; quantity: number; sale: boolean;
+  categories: readonly string[]; truncatedCategories?: true;
+}>;
 export type CouponResult =
   | Readonly<{ code: string; ok: true; off: string; freeShipping: boolean }>
   | Readonly<{ code: string; ok: false; reason: string; message: string }>;
@@ -110,7 +121,11 @@ export async function askCoupons(origin: string, ask: CouponAsk): Promise<Coupon
       ...(ask.connection ? { connection: ask.connection } : {}),
       ...(ask.email ? { email: ask.email } : {}),
       codes: ask.codes,
-      lines: ask.lines,
+      // Only what Coupons takes: a line's truncation note stays in the store, and no line ever
+      // carries more slugs than Coupons allows, which would refuse the whole ask.
+      lines: ask.lines.map(({ item, product, price, quantity, sale, categories }) => ({
+        item, product, price, quantity, sale, categories: categories.slice(0, COUPON_LINE_CATEGORIES_MAX),
+      })),
       ...(ask.hold ? { hold: true } : {}),
     };
     const raw = await runtime.handlePluginApiRoute(id, "POST", ANSWER_ROUTE, new Request(new URL(`/_emdash/api/plugins/${id}/${ANSWER_ROUTE}`, origin), {

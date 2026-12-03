@@ -21,6 +21,9 @@ const isCloudflare =
   process.env.DINKUS_HOSTING_PROFILE === "cloudflare" ||
   process.env.ASTRO_ADAPTER === "cloudflare";
 
+// The CI Node preview crawl checks routes, not the admin's web font.
+const previewUsesSystemFonts = !isCloudflare && process.env.DINKUS_VERIFY_SYSTEM_FONTS === "1";
+
 const commerceEntry = fileURLToPath(
   new URL("./.artifacts/source-deps/commerce/src/index.ts", import.meta.url),
 );
@@ -122,6 +125,7 @@ export default defineConfig({
             baseUrl: "/_emdash/api/media/file",
           }),
       ...(siteUrl ? { siteUrl } : {}),
+      ...(previewUsesSystemFonts ? { fonts: false } : {}),
       ...(emailPlugins.length ? { plugins: emailPlugins } : {}),
       ...(accessOptions ? { auth: access(accessOptions) } : {}),
       // On Cloudflare the Worker Loader runs the installed plugins; on Node the workerd runner does, and

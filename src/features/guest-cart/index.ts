@@ -55,9 +55,11 @@ export type {
 export { parseGuestCartSnapshotIds } from "./snapshot-ids.js";
 export {
   COMMERCE_REGISTRY_RUNTIME_ID,
+  DEFAULT_CONTACT_REQUIREMENTS,
   GUEST_CHECKOUT_CAPABILITY_HEADER,
   GUEST_CHECKOUT_PROJECTION_SCHEMA,
   isSafeOrderLineImageUrl,
+  parseContactRequirements,
   parseGuestCheckoutWireResult,
 } from "./checkout-protocol.js";
 export {
@@ -73,6 +75,8 @@ export type {
   GuestCheckoutOrderLine,
   GuestCheckoutProjection,
   GuestCheckoutContact,
+  GuestCheckoutContactRequirements,
+  GuestCheckoutPhoneMode,
   GuestCheckoutError,
   GuestCheckoutCouponReason,
   GuestCheckoutDelivery,

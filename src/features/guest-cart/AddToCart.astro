@@ -28,7 +28,7 @@ const qtyInputId = `guest-cart-add-qty-${product.id}`;
         <label for={qtyInputId}>Quantity</label>
         <div class="guest-cart-add__stepper">
           <button type="button" class="guest-cart-add__step" data-add-to-cart-qty-step="-1" data-add-to-cart-qty-decrease aria-label="Decrease quantity">{"−"}</button>
-          <input id={qtyInputId} name="quantity" type="number" inputmode="numeric" min="1" max={String(GUEST_CART_MAX_QUANTITY)} value="1" data-add-to-cart-qty />
+          <input id={qtyInputId} name="quantity" type="number" inputmode="numeric" required min="1" max={String(GUEST_CART_MAX_QUANTITY)} value="1" data-add-to-cart-qty />
           <button type="button" class="guest-cart-add__step" data-add-to-cart-qty-step="1" data-add-to-cart-qty-increase aria-label="Increase quantity">+</button>
         </div>
       </div>
