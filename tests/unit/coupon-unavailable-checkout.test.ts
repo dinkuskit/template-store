@@ -149,7 +149,7 @@ describe("Pay with discount codes while Coupons is unavailable (#286)", () => {
     const pageAstro = readFileSync("src/pages/checkout/index.astro", "utf8");
     const openRedirectIdx = pageAstro.indexOf("else if (page.openPayment)");
     const blockIdx = pageAstro.indexOf("blockCouponPay(");
-    const checkIdx = pageAstro.indexOf("const checked = typed ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true) : null;");
+    const checkIdx = pageAstro.indexOf("await checkCoupons(cartContext, page, typed.codes, read.contact.email, true)");
     const startIdx = pageAstro.indexOf("startServerCheckout(");
     expect(openRedirectIdx).toBeGreaterThan(-1);
     expect(pageAstro).toContain("return Astro.redirect(page.openPayment, 303);");
