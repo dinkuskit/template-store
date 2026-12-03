@@ -4,6 +4,9 @@ The neutral EmDash storefront starter paired with DinkusKit Commerce. Shipping
 v1 uses authoritative Commerce prices and manual availability with Inventory off.
 The current source pilot is not a released, installable v1 pair. See
 [setup and exact pairing](docs/v1-setup.md) and [demo plan](docs/v1-demo-plan.md).
+For running without the hosted DinkusKit services, see
+[self-hosting](docs/self-hosting.md): install Commerce (self-hosted) and point
+Connect at your own sign-in address; the template itself needs no changes.
 
 Org direction: [Vision](https://github.com/dinkuskit/.github/blob/main/VISION.md)
 and [Roadmap](https://github.com/dinkuskit/.github/blob/main/ROADMAP.md).
@@ -11,8 +14,9 @@ and [Roadmap](https://github.com/dinkuskit/.github/blob/main/ROADMAP.md).
 ## Merchant catalog
 
 EmDash **Products** now drives the real Shop on `/`: add a name and SKU, save
-Regular to list it, optionally save Sale, or clear prices to hide it publicly
-while retaining it in admin. Canonical product details require a published
+Regular, and publish the product page to list it — a new page starts as a
+draft and stays off the Shop until published — optionally save Sale, or
+clear prices to hide it publicly while retaining it in admin. Canonical product details require a published
 EmDash Product at `/products/<slug>`; Commerce-only items have no detail URL.
 See [operator steps and upgrade boundaries](docs/implementation/commerce-catalog.md).
 The default storefront has Inventory off. Existing seeded merchandise and

@@ -13,6 +13,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 
 const stateFile = process.env.DINKUS_PAIRED_STAND_IN_STATE;
 const STAND_IN_HOSTS = new Set(["dinkuskit.com", "payments.dinkuskit.com"]);
+const offline = process.env.DINKUS_PAIRED_LARGE_CHECKOUT === "1";
 const ISSUER = "https://dinkuskit.com/account";
 
 if (stateFile && !globalThis.__dinkusPairedStandIn) {
@@ -48,14 +49,20 @@ if (stateFile && !globalThis.__dinkusPairedStandIn) {
   globalThis.__dinkusPairedStandIn = true;
   globalThis.fetch = async (input, init) => {
     let url;
-    try { url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url); } catch { return realFetch(input, init); }
+    try { url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url); } catch (error) {
+      if (offline) throw error;
+      return realFetch(input, init);
+    }
     // EmDash looks up a plugin's host before each call to refuse private addresses: answer that for the stand-in's hosts.
     if (url.origin === "https://cloudflare-dns.com" && url.pathname === "/dns-query" && STAND_IN_HOSTS.has(url.searchParams.get("name") ?? "")) {
       const name = url.searchParams.get("name");
       const answer = url.searchParams.get("type") === "A" ? [{ name, type: 1, TTL: 300, data: "104.16.0.1" }] : [];
       return new Response(JSON.stringify({ Status: 0, Answer: answer }), { headers: { "content-type": "application/dns-json" } });
     }
-    if (!STAND_IN_HOSTS.has(url.hostname) || url.protocol !== "https:") return realFetch(input, init);
+    if (!STAND_IN_HOSTS.has(url.hostname) || url.protocol !== "https:") {
+      if (offline && (url.protocol !== "http:" || url.hostname !== "127.0.0.1")) throw new Error("Paired checkout fixture blocks external fetches");
+      return realFetch(input, init);
+    }
     const state = read();
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
     const authorization = headerOf(input, init, "authorization") ?? "";

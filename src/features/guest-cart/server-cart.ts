@@ -2,14 +2,18 @@ import type { AstroCookies } from "astro";
 
 import {
   COMMERCE_REGISTRY_RUNTIME_ID,
+  DEFAULT_CONTACT_REQUIREMENTS,
   GUEST_CHECKOUT_CAPABILITY_HEADER,
   parseGuestCheckoutWireResult,
   type GuestCheckoutContact,
+  type GuestCheckoutContactRequirements,
   type GuestCheckoutDelivery,
+  type GuestCheckoutPhoneMode,
   type GuestCheckoutProjection,
 } from "./checkout-protocol.js";
-import { canDispatchInstalledGuestCheckout } from "./checkout-admission.js";
+import { canDispatchInstalledGuestCheckout, readInstalledCheckoutReadiness } from "./checkout-admission.js";
 import { withStoreRuntime, type AddonAnswer } from "../coupons/index.js";
+import type { TaxAnswer } from "../tax/index.js";
 import { GUEST_CART_MAX_LINES, GUEST_CART_MAX_QUANTITY } from "./intent.js";
 import { checkoutLimited, playgroundCheckoutConfigured, visitorIp } from "../playground-checkout/index.js";
 import { withCheckoutVisitor } from "../playground-checkout/payments-port.js";
@@ -28,7 +32,12 @@ export { CART_COUNT_COOKIE_NAME as CART_COUNT_COOKIE } from "./cart-cookie-name.
 import { CART_COUNT_COOKIE_NAME as CART_COUNT_COOKIE } from "./cart-cookie-name.js";
 /** Commerce keeps an untouched cart 30 days (commerce-cart-expiry-20261113); the cookie lasts as long. */
 export const CART_COOKIE_SECONDS = 30 * 86_400;
-const MAX_RESPONSE_BYTES = 64 * 1024;
+const MAX_PREPARE_RESPONSE_BYTES = 64 * 1024;
+// Pinned Commerce returns at most three choices per variant, with two 160-character labels and
+// two 160-character ASCII IDs per choice. Even at six JSON bytes per label code unit, the two
+// copies (checkout and paid order), names, prices and keys fit within 24 KiB per storefront line.
+// Cart reads and writes can also return that checkout (including retry/replay), unlike prepare.
+const MAX_CHECKOUT_RESPONSE_BYTES = MAX_PREPARE_RESPONSE_BYTES + GUEST_CART_MAX_LINES * 24 * 1024;
 const CAPABILITY = /^[A-Za-z0-9._~-]{1,256}\.[A-Za-z0-9._~-]{1,256}$/u;
 
 export type ServerCartLine = Readonly<{ catalogItemId: string; quantity: number }>;
@@ -162,7 +171,7 @@ function unwrap(body: unknown): unknown {
 }
 
 type CommerceAnswer =
-  | Readonly<{ ok: true; capability?: string; cart: ServerCart | null; checkout: GuestCheckoutProjection }>
+  | Readonly<{ ok: true; capability?: string; contactRequirements?: GuestCheckoutContactRequirements; cart: ServerCart | null; checkout: GuestCheckoutProjection }>
   | Readonly<{ ok: false; code: string; message?: string }>;
 
 /** One in-process call to a Commerce guest route; the answer is size-bounded and validated like the old relay. */
@@ -205,7 +214,8 @@ async function callCommerce(
   try {
     raw = await visitorScope(ctx, dispatch);
     const text = JSON.stringify(raw);
-    if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > MAX_RESPONSE_BYTES) {
+    const maxBytes = route === "prepare" ? MAX_PREPARE_RESPONSE_BYTES : MAX_CHECKOUT_RESPONSE_BYTES;
+    if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > maxBytes) {
       return { ok: false, code: "UNAVAILABLE" };
     }
     raw = JSON.parse(text);
@@ -224,6 +234,7 @@ async function callCommerce(
   return {
     ok: true,
     ...(parsed.capability ? { capability: parsed.capability.capability } : {}),
+    ...(parsed.contactRequirements ? { contactRequirements: parsed.contactRequirements } : {}),
     cart,
     checkout: parsed.checkout,
   };
@@ -274,9 +285,135 @@ function syncCount(ctx: ServerCartContext, count: number): void {
   if (ctx.cookies.get(CART_COUNT_COOKIE)?.value !== String(count)) writeCartCookies(ctx, null, count);
 }
 
+export const CONTACT_REQ_TTL_MS = 60_000;
+const MAX_CONTACT_REQ_CACHE_ENTRIES = 128;
+
+type ContactRequirementsCacheEntry = Readonly<{
+  value: GuestCheckoutContactRequirements;
+  expiresAt: number;
+}>;
+
+const contactRequirementsCache = new Map<string, ContactRequirementsCacheEntry>();
+
+export function resetContactRequirementsCacheForTest(): void {
+  contactRequirementsCache.clear();
+}
+
+function contactRequirementsCacheKey(ctx: ServerCartContext): string | null {
+  const origin = trustedStoreOrigin(ctx);
+  if (isPlayground(ctx.locals)) {
+    const session = ctx.cookies.get("emdash_playground")?.value ?? "";
+    return session ? `playground:${origin}:${session}` : null;
+  }
+  return `store:${origin}`;
+}
+
+function readContactRequirementsCache(ctx: ServerCartContext, now = Date.now()): GuestCheckoutContactRequirements | null {
+  const key = contactRequirementsCacheKey(ctx);
+  if (!key) return null;
+  const entry = contactRequirementsCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= now) {
+    contactRequirementsCache.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function writeContactRequirementsCache(
+  ctx: ServerCartContext,
+  value: GuestCheckoutContactRequirements,
+  now = Date.now(),
+): void {
+  const key = contactRequirementsCacheKey(ctx);
+  if (!key) return;
+  if (contactRequirementsCache.size >= MAX_CONTACT_REQ_CACHE_ENTRIES) {
+    for (const [entryKey, entry] of contactRequirementsCache) {
+      if (entry.expiresAt <= now) contactRequirementsCache.delete(entryKey);
+    }
+    if (contactRequirementsCache.size >= MAX_CONTACT_REQ_CACHE_ENTRIES) {
+      const oldest = contactRequirementsCache.keys().next().value;
+      if (oldest !== undefined) contactRequirementsCache.delete(oldest);
+    }
+  }
+  contactRequirementsCache.set(key, { value, expiresAt: now + CONTACT_REQ_TTL_MS });
+}
+
 async function newCartKey(ctx: ServerCartContext): Promise<string | null> {
   const answer = await callCommerce(ctx, "prepare", {}, null);
+  if (answer.ok && answer.contactRequirements) {
+    writeContactRequirementsCache(ctx, answer.contactRequirements);
+  }
   return answer.ok && answer.capability && CAPABILITY.test(answer.capability) ? answer.capability : null;
+}
+
+export type ReadContactRequirementsOptions = Readonly<{
+  /** Contact requirements already returned by checkout/guest/readiness for this request. */
+  fromReadiness?: GuestCheckoutContactRequirements | null;
+  /** True when this request already queried checkout/guest/readiness without receiving contactRequirements. */
+  readinessChecked?: boolean;
+}>;
+
+/**
+ * Commerce's checkout phone policy (`hidden`, `optional`, or `required`).
+ * Prefers `checkout/guest/readiness` when Commerce includes `contactRequirements` there (zero extra
+ * requests and zero orphan capabilities). Otherwise uses a 60-second in-memory cache populated by
+ * `newCartKey` or a single `prepare` fallback, defaulting to hidden when unknown or refused.
+ */
+export async function readContactRequirements(
+  ctx: ServerCartContext,
+  options: ReadContactRequirementsOptions = {},
+): Promise<GuestCheckoutContactRequirements> {
+  if (options.fromReadiness) {
+    writeContactRequirementsCache(ctx, options.fromReadiness);
+    return options.fromReadiness;
+  }
+  const cached = readContactRequirementsCache(ctx);
+  if (cached) return cached;
+  if (!options.readinessChecked) {
+    const readiness = await readInstalledCheckoutReadiness({
+      runtime: ctx.locals.emdash as never,
+      request: ctx.request,
+    });
+    if (readiness?.contactRequirements) {
+      writeContactRequirementsCache(ctx, readiness.contactRequirements);
+      return readiness.contactRequirements;
+    }
+  }
+  const answer = await callCommerce(ctx, "prepare", {}, null);
+  if (!answer.ok) return DEFAULT_CONTACT_REQUIREMENTS;
+  const requirements = answer.contactRequirements ?? DEFAULT_CONTACT_REQUIREMENTS;
+  writeContactRequirementsCache(ctx, requirements);
+  return requirements;
+}
+
+export type CheckoutPhoneFieldState = Readonly<{
+  mode: GuestCheckoutPhoneMode;
+  visible: boolean;
+  required: boolean;
+}>;
+
+/** Resolve phone input visibility and required state from Commerce's mode, errors, and preserved input. */
+export function resolveCheckoutPhoneField(input: Readonly<{
+  phoneMode?: GuestCheckoutPhoneMode;
+  requirePhoneNumber?: boolean;
+  errorField?: string | null;
+  phoneValue?: string;
+}>): CheckoutPhoneFieldState {
+  const mode: GuestCheckoutPhoneMode = input.phoneMode ?? (input.requirePhoneNumber ? "required" : "hidden");
+  const hasError = input.errorField === "phone";
+  const hasValue = Boolean(input.phoneValue);
+  const visible = mode !== "hidden" || hasError || hasValue;
+  const required = mode === "required" || (mode === "hidden" && hasError);
+  return { mode, visible, required };
+}
+
+/** Map a Commerce start-checkout refusal to a phone field error when it names phone, else a page-level error. */
+export function checkoutStartError(started: ServerCartResult): ContactFieldError | Readonly<{ field: null; message: string }> {
+  if (!started.ok && started.error.code === "INVALID_CART" && /phone/iu.test(started.error.message)) {
+    return { field: "phone", message: started.error.message };
+  }
+  return { field: null, message: started.ok ? "Checkout could not start. Try again." : started.error.message };
 }
 
 function lineForCommerce(line: ServerCartLineInput) {
@@ -430,7 +567,7 @@ export async function startServerCheckout(
   ctx: ServerCartContext,
   contact: GuestCheckoutContact,
   news = false,
-  addons: readonly AddonAnswer[] = [],
+  addons: readonly (AddonAnswer | TaxAnswer)[] = [],
 ): Promise<ServerCartResult> {
   const key = readCartKey(ctx.cookies);
   if (!key) return failure("NO_CART");
@@ -441,7 +578,8 @@ export async function startServerCheckout(
   }
   // news: the shopper ticked "Email me with news and offers" (commerce-abandoned-cart-email-20261122).
   const body = { contact, ...(news ? { news: true } : {}), ...(addons.length ? { addons } : {}) };
-  // With a coupon's answer, checkout starts through Commerce's add-ons door, which checks every line's price again.
+  // With a coupon's or Tax's answer, checkout starts through Commerce's add-ons door, which checks every line's price
+  // again, and that a tax answer priced the order's own address.
   const answer = await callCommerce(ctx, addons.length ? "addons" : "start", body, key);
   if (!answer.ok) {
     const latest = await readServerCart(ctx);
@@ -519,17 +657,26 @@ function missingField(fields: Record<AddressField, string>): AddressField | null
 
 /**
  * The checkout form, as posted: email, a delivery address when the cart holds something physical, and a billing
- * address that defaults to "same as delivery" (billing-address-v1). Commerce checks it all again.
+ * address that defaults to "same as delivery" (billing-address-v1). Commerce checks it all again. When Commerce
+ * requires a phone number (`"required"` or `true`), the form requires a non-empty phone; `"optional"` allows
+ * blank and forwards a typed phone.
  */
-export function readContactForm(form: FormData, needsDelivery: boolean):
+export function readContactForm(
+  form: FormData,
+  needsDelivery: boolean,
+  phoneRequirement: boolean | GuestCheckoutPhoneMode = false,
+):
   | Readonly<{ contact: GuestCheckoutContact; error: null; values: ContactFormValues; news: boolean }>
   | Readonly<{ contact: null; error: ContactFieldError; values: ContactFormValues }> {
+  const requirePhoneNumber = phoneRequirement === true || phoneRequirement === "required";
   const email = formText(form, "email", 254);
+  const phone = formText(form, "phone", 64);
   const delivery = formAddress(form, "delivery");
   const billing = formAddress(form, "billing");
   const same = needsDelivery && form.get("billingSame") !== null;
   const values: ContactFormValues = {
     email,
+    phone,
     ...Object.fromEntries(ADDRESS_FIELDS.map((field) => [`delivery[${field}]`, delivery[field]])),
     ...Object.fromEntries(ADDRESS_FIELDS.map((field) => [`billing[${field}]`, billing[field]])),
     billingSame: same ? "on" : "",
@@ -539,6 +686,8 @@ export function readContactForm(form: FormData, needsDelivery: boolean):
   const fail = (field: string, message: string) => ({ contact: null, error: { field, message }, values });
   if (!email) return fail("email", "Enter your email address to continue.");
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email)) return fail("email", "Enter a valid email address to continue.");
+  if (phone && /[\u0000-\u001f\u007f]/u.test(phone)) return fail("phone", "Enter a valid phone number to continue.");
+  if (requirePhoneNumber && !phone) return fail("phone", "Enter your phone number to continue.");
   let shipTo: GuestCheckoutDelivery | undefined;
   if (needsDelivery) {
     const missing = missingField(delivery);
@@ -549,17 +698,20 @@ export function readContactForm(form: FormData, needsDelivery: boolean):
     }
     shipTo = completeAddress(delivery);
   }
-  if (same && shipTo) return { contact: { email, delivery: shipTo, billing: { ...shipTo } }, error: null, values, news };
+  if (same && shipTo) return { contact: { email, ...(phone ? { phone } : {}), delivery: shipTo, billing: { ...shipTo } }, error: null, values, news };
   const missing = missingField(billing);
   if (missing || !/^[A-Za-z]{2}$/u.test(billing.country)) {
     return fail(`billing[${missing ?? "country"}]`, "Complete the billing name, address, city, postal code, and country fields.");
   }
-  return { contact: { email, ...(shipTo ? { delivery: shipTo } : {}), billing: completeAddress(billing) }, error: null, values, news };
+  return { contact: { email, ...(phone ? { phone } : {}), ...(shipTo ? { delivery: shipTo } : {}), billing: completeAddress(billing) }, error: null, values, news };
 }
 
 /** The add-to-cart form: a Commerce item id, or a product id with its chosen options (`options[Size]=Large`). */
 export function readAddForm(form: FormData): ServerCartLineInput | null {
-  const quantity = Number(formText(form, "quantity", 3) || "1");
+  const enteredQuantity = form.get("quantity");
+  // Omission defaults to one for cart clients; an explicitly empty field is not a quantity.
+  if (enteredQuantity !== null && (typeof enteredQuantity !== "string" || !enteredQuantity.trim())) return null;
+  const quantity = enteredQuantity === null ? 1 : Number(enteredQuantity);
   if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > GUEST_CART_MAX_QUANTITY) return null;
   const id = formText(form, "id", 128);
   if (id) return { catalogItemId: id, quantity };
