@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { commerceProfile } from "../../src/features/commerce-profile/profiles.mjs";
+import { PLAYGROUND_INSTALLED_PLUGIN_IDS } from "../../src/features/playground-plugins/registry-plugins.mjs";
 import { pairedCommerceDefaultDir, pairedCommercePin, pairedCommerceRuntimeId } from "./paired-commerce.mjs";
 
 export const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
@@ -123,11 +124,40 @@ export function deriveBypasses(routes, { checkout = "on" } = {}) {
   return { bypasses, publicRoutes, invalid, undeclared };
 }
 
-export function isAccessProtected({ status, location }) {
-  if (status === 403) return true;
+function hasNonEmptyHeader(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function isJsonContentType(contentType) {
+  return typeof contentType === "string" && /\b(?:application\/(?:[a-z0-9.+-]+\+)?json|text\/json)\b/iu.test(contentType);
+}
+
+function isHtmlContentType(contentType) {
+  return typeof contentType === "string" && /\btext\/html\b/iu.test(contentType);
+}
+
+function isCloudflareServer(server) {
+  return typeof server === "string" && /^cloudflare$/iu.test(server.trim());
+}
+
+function isCloudflareAccessHtmlBody(body) {
+  return typeof body === "string" && /cloudflare access|cloudflareaccess\.com|\/cdn-cgi\/access\//iu.test(body);
+}
+
+export function isAccessProtected({ status, location, contentType, cfMitigated, cfAccessDomain, server, body } = {}) {
+  if (status === 403) {
+    if (hasNonEmptyHeader(cfAccessDomain) || hasNonEmptyHeader(cfMitigated)) return true;
+    if (isJsonContentType(contentType)) return false;
+    if (isHtmlContentType(contentType) && isCloudflareServer(server)) {
+      return isCloudflareAccessHtmlBody(body);
+    }
+    return false;
+  }
   if (status !== 302 || !location) return false;
   try {
-    const host = new URL(location).hostname;
+    const parsed = new URL(location);
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname;
     return host === "cloudflareaccess.com" || host.endsWith(".cloudflareaccess.com");
   } catch {
     return false;
@@ -329,6 +359,26 @@ export function pinnedCommerceProbeRoutes(root, env = process.env) {
   return pinnedCommerceDiscovery(root, env).routes;
 }
 
+export function pinnedPaymentsDiscovery() {
+  const ids = new Set(["dinkus-payments"]);
+  if (typeof PLAYGROUND_INSTALLED_PLUGIN_IDS.payments === "string" && PLAYGROUND_INSTALLED_PLUGIN_IDS.payments) {
+    ids.add(PLAYGROUND_INSTALLED_PLUGIN_IDS.payments);
+  }
+  return {
+    routes: [...ids].sort().map((id) => ({
+      path: `/_emdash/api/plugins/${id}/admin`,
+      methods: ["GET"],
+      public: false,
+    })),
+    error: null,
+    available: true,
+  };
+}
+
+export function pinnedPaymentsProbeRoutes() {
+  return pinnedPaymentsDiscovery().routes;
+}
+
 export function assessSuppliedCommerceManifest(supplied, installed) {
   const problems = [];
   if (!installed) problems.push("installed Commerce artifact is not available");
@@ -450,20 +500,26 @@ export function planAccessProbes(bypasses, { origin = "https://verify-site.inval
   return { allowed, protected: protectedProbes };
 }
 
-// observations: [{ path, kind: "protected" | "allowed", status, location }]
+// observations: [{ path, kind: "protected" | "allowed", status, location, contentType, cfMitigated, cfAccessDomain, server, body }]
 export function accessCheckFailures(observations) {
   const failures = [];
   for (const observation of observations) {
     const protectedByAccess = isAccessProtected(observation);
     if (observation.kind === "protected" && !protectedByAccess) {
       failures.push(
-        `${observation.path} reached the Worker (status ${observation.status}) without Cloudflare Access protection; expected 302 to *.cloudflareaccess.com or 403`,
+        `${observation.path} reached the Worker (status ${observation.status}) without Cloudflare Access protection; expected 302 to *.cloudflareaccess.com or a Cloudflare Access 403`,
       );
     }
-    if (observation.kind === "allowed" && protectedByAccess) {
-      failures.push(
-        `${observation.path} is an allowlisted exact public route but was blocked by Cloudflare Access (status ${observation.status})`,
-      );
+    if (observation.kind === "allowed") {
+      if (protectedByAccess) {
+        failures.push(
+          `${observation.path} is an allowlisted exact public route but was blocked by Cloudflare Access (status ${observation.status})`,
+        );
+      } else if (!Number.isInteger(observation.status) || observation.status < 100 || observation.status >= 500) {
+        failures.push(
+          `${observation.path} is an allowlisted exact public route but returned edge/server error ${observation.status}; Worker reachability could not be verified`,
+        );
+      }
     }
   }
   return failures;

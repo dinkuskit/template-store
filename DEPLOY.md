@@ -62,16 +62,17 @@ bin/verify-site https://example.com --check-access --access-bypasses=/tmp/access
 # Checkout off (zero bypasses): bin/verify-site https://example.com --check-access
 ```
 
-With `--check-access`, `verify-site` probes `/_emdash/api/plugins/__probe__`
-and every installed plugin route that is not an allowlisted exact public
-path, including when checkout is off and the bypass list is empty. A bypass
-of `/_emdash/api/plugins/<installed-id>/*` therefore fails even if the
-sentinel path stays protected. Protected probes and public routes must be
-Access-protected (`302` to a `*.cloudflareaccess.com` host or `403`) or must
-reach the Worker, respectively. The check fails closed if a protected probe
-returns `200`/`404` — the signature of a wildcard bypass leaking plugin
-routes. Without `--check-access` the check is `SKIP`, so loopback preview
-runs stay valid.
+With `--check-access`, `verify-site` probes `/_emdash/api/plugins/__probe__`,
+pinned Commerce and Payments admin routes, and every installed or policy plugin
+route that is not an allowlisted exact public path, including when checkout is
+off and the bypass list is empty. A bypass of a plugin-wide prefix therefore
+fails even if the sentinel path stays protected. Protected probes must be
+Access-protected (`302` to `https://*.cloudflareaccess.com` or a Cloudflare
+Access `403` proven by Access headers or a Cloudflare Access HTML block page; a
+bare or Worker JSON `403` fails closed), and allowlisted public routes must
+reach the Worker without `5xx` edge/server errors. Policies with
+`deploymentReady: false` are refused before any request. Without
+`--check-access` the check is `SKIP`, so loopback preview runs stay valid.
 
 Policy paths must be canonical root-relative paths on the verifier origin.
 `https://` paths, protocol-relative paths, `..` segments, queries, and

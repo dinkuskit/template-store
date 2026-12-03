@@ -27,7 +27,15 @@ registerHooks({
   },
 });
 
-const { accessCheckFailures, accessPolicyBypassProblem, installedCommerceDiscovery, pinnedCommerceDiscovery, planAccessProbes } = await import("../scripts/lib/access-policy.mjs");
+const {
+  accessCheckFailures,
+  accessPolicyBypassProblem,
+  accessPolicyEntryProblem,
+  installedCommerceDiscovery,
+  pinnedCommerceDiscovery,
+  pinnedPaymentsDiscovery,
+  planAccessProbes,
+} = await import("../scripts/lib/access-policy.mjs");
 const { DEMO_PRODUCTS } = await import("../scripts/demo-seed-policy.ts");
 const { demoPlaceholderImage, demoProductKind } = await import("../src/features/playground/demo-products.ts");
 const { buildMerchCollections } = await import("../src/features/store-shell/merch-catalog.ts");
@@ -372,42 +380,96 @@ function rejectPolicyEntries(entries, label) {
   return entries;
 }
 
-function readAccessBypasses() {
+function rejectCanonicalRoutes(entries, label) {
+  if (!Array.isArray(entries)) {
+    throw Object.assign(new Error(`${label} must be an array`), { code: "ACCESS_POLICY_INVALID" });
+  }
+  const problems = [];
+  entries.forEach((entry, index) => {
+    const problem = accessPolicyEntryProblem({ path: entry?.path, methods: ["GET"] }, base);
+    if (problem) problems.push(`${label}[${index}]: ${problem}`);
+  });
+  if (problems.length > 0) {
+    throw Object.assign(new Error(problems.join("; ")), { code: "ACCESS_POLICY_INVALID" });
+  }
+  return entries;
+}
+
+function readAccessPolicy() {
   const bypassFile = accessBypassesArg?.slice("--access-bypasses=".length) || process.env.VERIFY_SITE_ACCESS_BYPASSES;
-  if (!bypassFile) return [];
+  if (!bypassFile) return { bypasses: [], policyRoutes: [] };
   let parsed;
   try {
     parsed = JSON.parse(readFileSync(bypassFile, "utf8"));
   } catch (error) {
     throw Object.assign(new Error(`cannot read --access-bypasses file: ${error.message}`), { code: "ACCESS_POLICY_INVALID" });
   }
-  if (Array.isArray(parsed)) return rejectPolicyEntries(parsed, "bypasses");
+  if (Array.isArray(parsed)) {
+    return { bypasses: rejectPolicyEntries(parsed, "bypasses"), policyRoutes: [] };
+  }
   if (!parsed || typeof parsed !== "object") {
     throw Object.assign(new Error("access policy must be a bypass array or policy object"), { code: "ACCESS_POLICY_INVALID" });
   }
-  // Checkout-off never uses bypasses. Entries still have to be canonical
-  // before the verifier opens a connection, including ones this mode discards.
-  if (parsed.mode === "checkout-off") {
-    if (parsed.bypasses !== undefined) rejectPolicyEntries(parsed.bypasses, "bypasses");
-    if (parsed.checkoutEnabled?.bypasses !== undefined) {
-      rejectPolicyEntries(parsed.checkoutEnabled.bypasses, "checkoutEnabled.bypasses");
+  if (
+    (parsed.deploymentReady !== undefined && parsed.deploymentReady !== true) ||
+    (parsed.authority !== undefined && parsed.authority?.deploymentReady !== true)
+  ) {
+    const reason = typeof parsed.authority?.reason === "string" && parsed.authority.reason.trim()
+      ? parsed.authority.reason.trim()
+      : "policy has deploymentReady: false";
+    throw Object.assign(
+      new Error(`access policy is not deployment-ready: ${reason}`),
+      { code: "ACCESS_POLICY_INVALID" },
+    );
+  }
+  const declaredRoutes = [];
+  if (parsed.commerce?.routes !== undefined) {
+    for (const route of rejectCanonicalRoutes(parsed.commerce.routes, "commerce.routes")) {
+      declaredRoutes.push({ path: route.path, methods: ["GET"], public: route.public === true });
     }
-    return [];
+  }
+  if (parsed.payments?.routes !== undefined) {
+    for (const route of rejectCanonicalRoutes(parsed.payments.routes, "payments.routes")) {
+      declaredRoutes.push({ path: route.path, methods: ["GET"], public: route.public === true });
+    }
+  }
+  // Checkout-off never uses bypasses. Entries still have to be canonical
+  // before the verifier opens a connection, and checkout-enabled / Payments
+  // routes stay in the protected probe set so Access enforcement is verified.
+  if (parsed.mode === "checkout-off" || parsed.checkout === "off") {
+    const checkoutOffProtected = declaredRoutes.map((route) => ({ ...route, public: false }));
+    if (parsed.bypasses !== undefined) {
+      for (const entry of rejectPolicyEntries(parsed.bypasses, "bypasses")) {
+        checkoutOffProtected.push({ path: entry.path, methods: ["GET"], public: false });
+      }
+    }
+    if (parsed.checkoutEnabled?.bypasses !== undefined) {
+      for (const entry of rejectPolicyEntries(parsed.checkoutEnabled.bypasses, "checkoutEnabled.bypasses")) {
+        checkoutOffProtected.push({ path: entry.path, methods: ["GET"], public: false });
+      }
+    }
+    return { bypasses: [], policyRoutes: checkoutOffProtected };
   }
   const bypasses = parsed.bypasses ?? parsed.checkoutEnabled?.bypasses;
-  return rejectPolicyEntries(bypasses, "bypasses");
+  return { bypasses: rejectPolicyEntries(bypasses, "bypasses"), policyRoutes: declaredRoutes };
 }
 
 function prepareAccessCheck() {
   try {
-    const bypasses = readAccessBypasses();
+    const policy = readAccessPolicy();
     const installed = installedCommerceDiscovery(repoRoot, process.env);
-    const pinned = pinnedCommerceDiscovery(repoRoot, process.env);
+    const pinnedCommerce = pinnedCommerceDiscovery(repoRoot, process.env);
+    const pinnedPayments = pinnedPaymentsDiscovery();
     const discoveryNotes = [];
     if (!installed.available) discoveryNotes.push(installed.error);
-    if (!pinned.available) discoveryNotes.push(pinned.error);
+    if (!pinnedCommerce.available) discoveryNotes.push(pinnedCommerce.error);
+    if (!pinnedPayments.available) discoveryNotes.push(pinnedPayments.error);
     try {
-      const plan = planAccessProbes(bypasses, { origin: base, installedRoutes: installed.routes, pinnedRoutes: pinned.routes });
+      const plan = planAccessProbes(policy.bypasses, {
+        origin: base,
+        installedRoutes: [...installed.routes, ...policy.policyRoutes],
+        pinnedRoutes: [...pinnedCommerce.routes, ...pinnedPayments.routes],
+      });
       return { plan, error: null };
     } catch (error) {
       const detail = discoveryNotes.length > 0 ? `${error.message}; discovery: ${discoveryNotes.join("; ")}` : error.message;
@@ -721,11 +783,23 @@ async function verifyAccessEnforcement() {
   for (const probe of [...plan.protected, ...plan.allowed]) {
     try {
       const response = await request(absoluteUrl(probe.path), probe.method);
+      const contentType = response.headers.get("content-type");
+      let body = null;
+      if (response.status === 403 && /\btext\/html\b/iu.test(contentType ?? "")) {
+        body = (await response.text()).slice(0, 8192);
+      } else {
+        await response.body?.cancel?.().catch(() => {});
+      }
       observations.push({
         path: probe.path,
         kind: probe.kind,
         status: response.status,
         location: response.headers.get("location"),
+        contentType,
+        cfMitigated: response.headers.get("cf-mitigated"),
+        cfAccessDomain: response.headers.get("cf-access-domain"),
+        server: response.headers.get("server"),
+        body,
       });
     } catch (error) {
       result("Cloudflare Access enforcement (#45)", "FAIL", `${probe.path}: ${error.message}`);

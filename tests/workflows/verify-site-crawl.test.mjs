@@ -472,6 +472,8 @@ const ACCESS_BYPASSES = {
   ],
 };
 
+const ACCESS_DENIED_HEADERS = { "cf-access-domain": "example.cloudflareaccess.com" };
+
 function accessFixture(leakedStatus) {
   return (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -491,7 +493,7 @@ function accessFixture(leakedStatus) {
     if (path === "/_emdash/api/plugins/example-commerce/checkout/guest/cart" || path === "/webhooks/stripe") {
       return res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: "worker reached" }));
     }
-    if (path.startsWith("/_emdash/")) return res.writeHead(403).end("access denied");
+    if (path.startsWith("/_emdash/")) return res.writeHead(403, ACCESS_DENIED_HEADERS).end("access denied");
     return res.writeHead(404).end();
   };
 }
@@ -590,7 +592,7 @@ test("matched installed manifest is deployment authority and its public routes a
       const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
       seen.push({ method: req.method, path });
       if (path === publicCatalog || path === publicCart) return res.writeHead(400).end("{}");
-      if (path.startsWith(`/_emdash/api/plugins/${runtimeId}/`)) return res.writeHead(403).end("denied");
+      if (path.startsWith(`/_emdash/api/plugins/${runtimeId}/`)) return res.writeHead(403, ACCESS_DENIED_HEADERS).end("denied");
       return accessFixture(null)(req, res);
     });
     try {
@@ -631,7 +633,7 @@ test("checkout-off probes an installed plugin wildcard that leaves the sentinel 
     }
     const protectedServer = await listen((req, res) => {
       const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
-      if (path.startsWith(prefix)) return res.writeHead(403).end("denied");
+      if (path.startsWith(prefix)) return res.writeHead(403, ACCESS_DENIED_HEADERS).end("denied");
       return accessFixture(null)(req, res);
     });
     try {
@@ -713,7 +715,7 @@ test("checkout-off without installed manifest probes pinned routes and catches w
   }
   const heldServer = await listen((req, res) => {
     const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
-    if (path.startsWith("/_emdash/api/plugins/") && !path.includes("__probe__")) return res.writeHead(403).end("denied");
+    if (path.startsWith("/_emdash/api/plugins/") && !path.includes("__probe__")) return res.writeHead(403, ACCESS_DENIED_HEADERS).end("denied");
     return accessFixture(null)(req, res);
   });
   try {
@@ -745,7 +747,7 @@ test("mixed installed beta plus stable policy probes both plugin ids and catches
     seen.push(path);
     if (path === stablePublic) return res.writeHead(200).end("{}");
     if (path.startsWith(`/_emdash/api/plugins/${stableId}/`)) return res.writeHead(200).end("stable wildcard");
-    if (path.startsWith(`/_emdash/api/plugins/${betaId}/`)) return res.writeHead(403).end("denied");
+    if (path.startsWith(`/_emdash/api/plugins/${betaId}/`)) return res.writeHead(403, ACCESS_DENIED_HEADERS).end("denied");
     return accessFixture(null)(req, res);
   });
   try {
@@ -761,7 +763,7 @@ test("mixed installed beta plus stable policy probes both plugin ids and catches
   const heldServer = await listen((req, res) => {
     const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
     if (path === stablePublic) return res.writeHead(200).end("{}");
-    if (path.startsWith("/_emdash/api/plugins/") && !path.includes("__probe__")) return res.writeHead(403).end("denied");
+    if (path.startsWith("/_emdash/api/plugins/") && !path.includes("__probe__")) return res.writeHead(403, ACCESS_DENIED_HEADERS).end("denied");
     return accessFixture(null)(req, res);
   });
   try {

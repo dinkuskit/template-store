@@ -541,12 +541,30 @@ test("manifest derivation keeps only exact public routes and refuses wildcards a
 });
 
 test("Access probe evaluation passes protected probes and fails closed on worker-reached probes", async () => {
-  const { accessCheckFailures, isAccessProtected, planAccessProbes } = await import("../../scripts/lib/access-policy.mjs");
+  const { accessCheckFailures, isAccessProtected, pinnedPaymentsProbeRoutes, planAccessProbes } = await import("../../scripts/lib/access-policy.mjs");
   assert.equal(isAccessProtected({ status: 302, location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" }), true);
-  assert.equal(isAccessProtected({ status: 403, location: null }), true);
+  assert.equal(isAccessProtected({ status: 302, location: "https://cloudflareaccess.com/cdn-cgi/access/login" }), true);
+  assert.equal(isAccessProtected({ status: 302, location: "http://example.cloudflareaccess.com/cdn-cgi/access/login" }), false);
+  assert.equal(isAccessProtected({ status: 403, cfAccessDomain: "example.cloudflareaccess.com" }), true);
+  assert.equal(isAccessProtected({ status: 403, cfMitigated: "challenge" }), true);
+  assert.equal(isAccessProtected({
+    status: 403,
+    contentType: "text/html; charset=utf-8",
+    server: "cloudflare",
+    body: "<!doctype html><title>Access Denied - Cloudflare Access</title>",
+  }), true);
+  assert.equal(isAccessProtected({ status: 403, location: null }), false);
+  assert.equal(isAccessProtected({ status: 403, contentType: "application/json", server: "cloudflare" }), false);
+  assert.equal(isAccessProtected({ status: 403, contentType: "application/json; charset=utf-8", server: "cloudflare", body: '{"error":"Forbidden"}' }), false);
+  assert.equal(isAccessProtected({ status: 403, contentType: "text/html; charset=utf-8", server: "cloudflare", body: "<html><body>Forbidden</body></html>" }), false);
+  assert.equal(isAccessProtected({ status: 403, contentType: "text/html; charset=utf-8", server: "cloudflare" }), false);
+  assert.equal(isAccessProtected({ status: 403, contentType: "text/html; charset=utf-8", server: "nginx", body: "<title>Cloudflare Access</title>" }), false);
   assert.equal(isAccessProtected({ status: 302, location: "https://example.com/" }), false);
   assert.equal(isAccessProtected({ status: 200, location: null }), false);
   assert.equal(isAccessProtected({ status: 404, location: null }), false);
+  const pinnedPayments = pinnedPaymentsProbeRoutes();
+  assert.ok(pinnedPayments.some(({ path }) => path === "/_emdash/api/plugins/dinkus-payments/admin"));
+  assert.ok(pinnedPayments.some(({ path }) => path === "/_emdash/api/plugins/r_3brsc2on3bu673rn/admin"));
   const bypasses = [
     { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", methods: ["POST"], surface: "registry" },
     { path: "/webhooks/stripe", methods: ["POST"], surface: "hosted", auth: "provider-signature" },
@@ -595,15 +613,20 @@ test("Access probe evaluation passes protected probes and fails closed on worker
   }
   const passing = [
     { path: "/_emdash/api/plugins/__probe__", kind: "protected", status: 302, location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" },
-    { path: "/_emdash/api/plugins/example-commerce/admin", kind: "protected", status: 403, location: null },
+    { path: "/_emdash/api/plugins/example-commerce/admin", kind: "protected", status: 403, cfAccessDomain: "example.cloudflareaccess.com", location: null },
     { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", kind: "allowed", status: 400, location: null },
-    { path: "/webhooks/stripe", kind: "allowed", status: 400, location: null },
+    { path: "/webhooks/stripe", kind: "allowed", status: 403, contentType: "application/json", server: "cloudflare", location: null },
   ];
   assert.deepEqual(accessCheckFailures(passing), []);
-  for (const leaked of [200, 404]) {
+  for (const leaked of [
+    { status: 200, location: null },
+    { status: 404, location: null },
+    { status: 403, location: null },
+    { status: 403, location: null, contentType: "application/json", server: "cloudflare" },
+  ]) {
     const failures = accessCheckFailures([
-      { path: "/_emdash/api/plugins/__probe__", kind: "protected", status: leaked, location: null },
-      { path: "/_emdash/api/plugins/example-commerce/admin", kind: "protected", status: 403, location: null },
+      { path: "/_emdash/api/plugins/__probe__", kind: "protected", ...leaked },
+      { path: "/_emdash/api/plugins/example-commerce/admin", kind: "protected", status: 403, cfMitigated: "access", location: null },
     ]);
     assert.equal(failures.length, 1);
     assert.match(failures[0], /__probe__/u);
@@ -613,6 +636,13 @@ test("Access probe evaluation passes protected probes and fails closed on worker
   ]);
   assert.equal(blocked.length, 1);
   assert.match(blocked[0], /checkout\/guest\/cart/u);
+  for (const edgeError of [500, 502, 503, 504, 520]) {
+    const edgeFailures = accessCheckFailures([
+      { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", kind: "allowed", status: edgeError, location: null },
+    ]);
+    assert.equal(edgeFailures.length, 1, `expected failure for allowed status ${edgeError}`);
+    assert.match(edgeFailures[0], /edge\/server error/u);
+  }
 });
 
 test("static wrapper metadata, duplicates, missing wrappers and syntax errors fail safely", async () => {
@@ -758,7 +788,7 @@ test("planAccessProbes unions bypass-derived admin probes with installed routes 
   const wildcardObservations = [
     { path: "/_emdash/api/plugins/__probe__", kind: "protected", status: 302, location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" },
     { path: `/_emdash/api/plugins/${stableId}/admin`, kind: "protected", status: 200, location: null },
-    { path: `/_emdash/api/plugins/${betaId}/catalog/public`, kind: "protected", status: 403, location: null },
+    { path: `/_emdash/api/plugins/${betaId}/catalog/public`, kind: "protected", status: 403, cfAccessDomain: "example.cloudflareaccess.com", location: null },
     { path: stablePublic, kind: "allowed", status: 200, location: null },
   ];
   const failures = accessCheckFailures(wildcardObservations);
