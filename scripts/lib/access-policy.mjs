@@ -144,9 +144,14 @@ function isCloudflareAccessHtmlBody(body) {
   return typeof body === "string" && /cloudflare access|cloudflareaccess\.com|\/cdn-cgi\/access\//iu.test(body);
 }
 
-export function isAccessProtected({ status, location, contentType, cfMitigated, cfAccessDomain, server, body } = {}) {
+function isEdgeDenial({ status, contentType, cfMitigated, server } = {}) {
+  if (hasNonEmptyHeader(cfMitigated)) return true;
+  return status === 403 && isCloudflareServer(server) && isHtmlContentType(contentType);
+}
+
+export function isAccessProtected({ status, location, contentType, cfAccessDomain, server, body } = {}) {
   if (status === 403) {
-    if (hasNonEmptyHeader(cfAccessDomain) || hasNonEmptyHeader(cfMitigated)) return true;
+    if (hasNonEmptyHeader(cfAccessDomain)) return true;
     if (isJsonContentType(contentType)) return false;
     if (isHtmlContentType(contentType) && isCloudflareServer(server)) {
       return isCloudflareAccessHtmlBody(body);
@@ -514,6 +519,10 @@ export function accessCheckFailures(observations) {
       if (protectedByAccess) {
         failures.push(
           `${observation.path} is an allowlisted exact public route but was blocked by Cloudflare Access (status ${observation.status})`,
+        );
+      } else if (isEdgeDenial(observation)) {
+        failures.push(
+          `${observation.path} is an allowlisted exact public route but was blocked at the Cloudflare edge/WAF (status ${observation.status}); Worker reachability could not be verified`,
         );
       } else if (!Number.isInteger(observation.status) || observation.status < 100 || observation.status >= 500) {
         failures.push(

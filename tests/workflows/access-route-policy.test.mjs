@@ -546,7 +546,8 @@ test("Access probe evaluation passes protected probes and fails closed on worker
   assert.equal(isAccessProtected({ status: 302, location: "https://cloudflareaccess.com/cdn-cgi/access/login" }), true);
   assert.equal(isAccessProtected({ status: 302, location: "http://example.cloudflareaccess.com/cdn-cgi/access/login" }), false);
   assert.equal(isAccessProtected({ status: 403, cfAccessDomain: "example.cloudflareaccess.com" }), true);
-  assert.equal(isAccessProtected({ status: 403, cfMitigated: "challenge" }), true);
+  assert.equal(isAccessProtected({ status: 403, cfMitigated: "challenge" }), false);
+  assert.equal(isAccessProtected({ status: 403, cfMitigated: "challenge", contentType: "text/html", server: "cloudflare", body: "<html>Just a moment...</html>" }), false);
   assert.equal(isAccessProtected({
     status: 403,
     contentType: "text/html; charset=utf-8",
@@ -623,13 +624,24 @@ test("Access probe evaluation passes protected probes and fails closed on worker
     { status: 404, location: null },
     { status: 403, location: null },
     { status: 403, location: null, contentType: "application/json", server: "cloudflare" },
+    { status: 403, location: null, cfMitigated: "challenge", contentType: "text/html", server: "cloudflare" },
   ]) {
     const failures = accessCheckFailures([
       { path: "/_emdash/api/plugins/__probe__", kind: "protected", ...leaked },
-      { path: "/_emdash/api/plugins/example-commerce/admin", kind: "protected", status: 403, cfMitigated: "access", location: null },
+      { path: "/_emdash/api/plugins/example-commerce/admin", kind: "protected", status: 403, cfAccessDomain: "example.cloudflareaccess.com", location: null },
     ]);
     assert.equal(failures.length, 1);
     assert.match(failures[0], /__probe__/u);
+  }
+  for (const edgeBlocked of [
+    { status: 403, cfMitigated: "challenge", contentType: "text/html", server: "cloudflare", body: "<html>Attention Required! | Cloudflare</html>" },
+    { status: 403, contentType: "text/html; charset=utf-8", server: "cloudflare", body: "<html>Sorry, you have been blocked</html>" },
+  ]) {
+    const failures = accessCheckFailures([
+      { path: "/_emdash/api/plugins/example-commerce/catalog/public", kind: "allowed", ...edgeBlocked },
+    ]);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], /edge\/WAF/u);
   }
   const blocked = accessCheckFailures([
     { path: "/_emdash/api/plugins/example-commerce/checkout/guest/cart", kind: "allowed", status: 302, location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" },
