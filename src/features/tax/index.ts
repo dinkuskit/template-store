@@ -39,7 +39,8 @@ export type TaxPlugin = Readonly<{ kind: "absent" }> | Readonly<{ kind: "found";
 
 export async function findTax(runtime: StoreRuntime): Promise<TaxPlugin> {
   const ids = installedPluginIds(runtime as never);
-  // Registry installs live in the store's database; a runtime without one has none.
+  // Registry installs live in the store's database; without one, an opaque Registry plugin exposing
+  // private POST checkout/answer could be Tax, so wait rather than start untaxed.
   let rows: unknown[] = [];
   if (runtime.db) {
     try {
@@ -48,6 +49,8 @@ export async function findTax(runtime: StoreRuntime): Promise<TaxPlugin> {
     } catch {
       return { kind: "unavailable" };
     }
+  } else if (ids.some((id) => id.startsWith("r_") && isPost(runtime, id))) {
+    return { kind: "unavailable" };
   }
   const installs = rows.flatMap((row) => {
     const { plugin_id: id, registry_slug: slug } = (row ?? {}) as { plugin_id?: unknown; registry_slug?: unknown };

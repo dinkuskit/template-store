@@ -29,7 +29,7 @@ vi.mock("emdash/middleware", () => ({
   },
 }));
 
-const { checkTax, parseTaxAnswer, taxLines } = await import("../../src/features/tax/index.js");
+const { checkTax, findTax, parseTaxAnswer, taxLines } = await import("../../src/features/tax/index.js");
 
 const snapshot = (id: string, unitMinor: string) => ({ id, found: true, price: { unitMinor } });
 // A cart in the order the shopper added it; Commerce names its lines sorted by catalog item id.
@@ -163,5 +163,25 @@ describe("checkout asks Tax as it starts", () => {
     registry = null;
     noRuntime = true;
     await waits();
+  });
+
+  it("fails closed when runtime.db is missing and an opaque Registry checkout/answer plugin is loaded, while ignoring Registry Commerce", async () => {
+    const runtimeWith = (pluginRoutes: Record<string, string[]>) => ({
+      configuredPlugins: Object.keys(pluginRoutes).map((id) => ({ id })),
+      getPluginRouteMeta: (id: string, path: string) => (pluginRoutes[id]?.includes(path) ? { public: false, methods: ["POST"] } : null),
+      handlePluginApiRoute: async () => ({ success: true, data: { answer } }),
+    }) as never;
+
+    expect(await findTax(runtimeWith({ r_tax123: ["checkout/answer"] }))).toEqual({ kind: "unavailable" });
+    expect(await findTax(runtimeWith({ r_commerce: ["checkout/addons/start"] }))).toEqual({ kind: "absent" });
+
+    registry = null;
+    routes = { r_tax123: ["checkout/answer"] };
+    expect(await checkTax(ctx, page, { email: "ana@example.test", delivery })).toEqual({ kind: "unavailable" });
+    expect(asked).toEqual([]);
+
+    routes = { r_commerce: ["checkout/addons/start"] };
+    expect(await checkTax(ctx, page, { email: "ana@example.test", delivery })).toEqual({ kind: "none" });
+    expect(asked).toEqual([]);
   });
 });
