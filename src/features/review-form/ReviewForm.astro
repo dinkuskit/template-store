@@ -19,7 +19,8 @@ const DONE = {
   {view.kind === "form" && (
     <>
       <h1 id="review-form-title">How was {view.productName}?</h1>
-      {view.refusal && <p class="review-form__alert" data-review-error={view.refusal.code} role="alert">{view.refusal.message}</p>}
+      {/* Focus the reason on a refused POST without needing a script. */}
+      {view.refusal && <p class="review-form__alert" data-review-error={view.refusal.code} role="alert" tabindex="-1" autofocus>{view.refusal.message}</p>}
       <form class="review-form__form" method="post" data-review-form>
         <fieldset>
           <legend>Your rating</legend>
@@ -78,6 +79,8 @@ const DONE = {
   h1{font-size:clamp(2rem,6vw,3rem);letter-spacing:-.04em;margin:0 0 1rem}
   p{line-height:1.6}
   .review-form__alert{color:var(--store-alert-ink);background:var(--store-alert);padding:.8rem 1rem;border-radius:.6rem}
+  .review-form__alert[autofocus]{scroll-margin-block:5rem}
+  .review-form__alert[autofocus]:focus{outline:3px solid var(--store-focus-ring);outline-offset:2px}
   .review-form__form{display:grid;gap:.5rem;max-width:28rem}
   fieldset{border:0;margin:0;padding:0}
   legend,label{font-weight:700;margin-top:.5rem}
