@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
-import { openProductsList, sellProduct } from "./helpers/product-page";
+import { sellProduct } from "./helpers/product-page";
 import { keptRating, requireReviews, REVIEWS_ID, seedAskedOrder } from "./helpers/reviews";
 
 const proofRoot = resolve("runs/product-reviews-20261122/browser");
@@ -28,8 +28,8 @@ test("a product page shows its rating under the title and its reviews below, and
   const tag = testInfo.project.name.includes("mobile") ? "mobile" : "desktop";
   const root = resolve(proofRoot, testInfo.project.name);
   await mkdir(root, { recursive: true });
-  const admin = await page.context().browser()!.newPage();
-  await openProductsList(admin);
+  const admin = await page.context().browser()!.newContext({ baseURL: testInfo.project.use.baseURL });
+  expect((await admin.request.get("/_emdash/api/setup/dev-bypass")).ok()).toBe(true);
   const reviewed = await sellProduct(admin.request, { title: `Reviewed Mug ${tag}`, sku: `RVW-MUG-${tag.toUpperCase()}`, regular: "18.00" });
   const quiet = await sellProduct(admin.request, { title: `Quiet Mug ${tag}`, sku: `RVW-QUIET-${tag.toUpperCase()}`, regular: "18.00" });
   await admin.close();
@@ -58,7 +58,9 @@ test("a product page shows its rating under the title and its reviews below, and
   await expect(rating).toHaveAttribute("data-product-rating", "4.5");
   await expect(rating).toHaveAttribute("data-product-rating-count", "2");
   await expect(rating).toContainText("4.5 / 5");
-  await expect(rating.getByRole("img")).toHaveAttribute("aria-label", "4.5 out of 5 stars, 2 reviews");
+  const ratingStars = rating.getByRole("img", { name: "4.5 out of 5 stars, 2 reviews" });
+  await expect(ratingStars).toHaveText("★★★★☆");
+  await expect(ratingStars.locator(".product-rating__half")).toHaveText("☆");
   await expect(rating.getByRole("link")).toHaveText("(2)");
   // The rating sits under the product's title, above the price.
   const order = await page.evaluate(() => {
@@ -72,9 +74,13 @@ test("a product page shows its rating under the title and its reviews below, and
   const items = section.locator("[data-product-review]");
   await expect(items).toHaveCount(2);
   // Newest first: the 4-star review with no words, shown under the name Reviews gives a buyer who left none.
-  await expect(items.nth(0).getByRole("img")).toHaveAttribute("aria-label", "4 out of 5 stars");
+  const fourStars = items.nth(0).getByRole("img", { name: "4 out of 5 stars" });
+  await expect(fourStars).toContainText("★★★★☆");
+  await expect(fourStars.getByText("4 / 5", { exact: true })).toBeVisible();
   await expect(items.nth(0)).toContainText("Verified buyer");
-  await expect(items.nth(1).getByRole("img")).toHaveAttribute("aria-label", "5 out of 5 stars");
+  const fiveStars = items.nth(1).getByRole("img", { name: "5 out of 5 stars" });
+  await expect(fiveStars).toContainText("★★★★★");
+  await expect(fiveStars.getByText("5 / 5", { exact: true })).toBeVisible();
   await expect(items.nth(1)).toContainText("Sam T.");
   await expect(items.nth(1)).toContainText("(verified buyer)");
   await expect(items.nth(1)).toContainText("Keeps coffee hot for hours.");

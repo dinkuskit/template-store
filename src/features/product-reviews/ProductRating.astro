@@ -13,7 +13,7 @@ const label = `${ratingText(rating.value)} out of 5 stars, ${rating.count} ${rat
 ---
 <p class="product-rating" data-product-rating={ratingText(rating.value)} data-product-rating-count={rating.count}>
   <span class="product-rating__stars" role="img" aria-label={label}>
-    <span aria-hidden="true">{"★".repeat(fill.full)}{fill.half ? <span class="product-rating__half">★</span> : null}<span class="product-rating__empty">{"★".repeat(fill.empty)}</span></span>
+    <span aria-hidden="true">{"★".repeat(fill.full)}{fill.half ? <span class="product-rating__half">☆</span> : null}{"☆".repeat(fill.empty)}</span>
   </span>
   <span aria-hidden="true">{ratingText(rating.value)} / 5</span>
   <a href={`#${REVIEWS_ANCHOR}`} aria-label={`Read ${rating.count} ${rating.count === 1 ? "review" : "reviews"}`}>({rating.count})</a>
@@ -22,9 +22,8 @@ const label = `${ratingText(rating.value)} out of 5 stars, ${rating.count} ${rat
 <style>
   .product-rating{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:.25rem 0 .75rem;color:var(--store-muted);font-size:.95rem}
   .product-rating__stars{color:var(--store-ink);font-size:1.15rem;letter-spacing:.05em;line-height:1}
-  .product-rating__empty,.product-rating__half{color:color-mix(in srgb,var(--store-ink) 25%,transparent)}
   .product-rating__half{position:relative;display:inline-block}
-  .product-rating__half::before{content:"★";position:absolute;inset:0 auto 0 0;width:50%;overflow:hidden;color:var(--store-ink)}
+  .product-rating__half::before{content:"★";position:absolute;inset:0;clip-path:inset(0 50% 0 0)}
   .product-rating a{color:inherit;display:inline-flex;align-items:center;min-height:44px;min-width:44px}
   .product-rating a:focus-visible{outline:3px solid var(--store-focus-ring);outline-offset:2px}
 </style>
