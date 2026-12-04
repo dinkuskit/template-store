@@ -1,10 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
-import { COMMERCE_ID, openProductsList } from "./helpers/product-page";
+import { COMMERCE_ID } from "./helpers/product-page";
 
 const proofRoot = resolve("runs/order-lookup-20261122/browser");
 
@@ -40,6 +39,45 @@ test("the header's Track order link opens a plain order lookup form that keeps w
   await expect(page.getByLabel("Order number")).toHaveValue("#999999");
   await expect(page.getByLabel("Email")).toHaveValue("nobody@example.test");
   await page.screenshot({ path: resolve(root, "refused.png"), fullPage: true });
+});
+
+test.describe("keyboard recovery without JavaScript", () => {
+  test.use({ javaScriptEnabled: false });
+
+  test("a refused lookup focuses the reason and lets the shopper correct the form", async ({ page }, testInfo) => {
+    const tag = testInfo.project.name.includes("mobile") ? "mobile" : "desktop";
+    const order = { id: `ord-recovery-${tag}`, number: tag === "mobile" ? 7601 : 7501, email: `buyer.${tag}@example.test`, name: "Sample Shopper" };
+    seedPaidOrders([order]);
+    const number = page.getByLabel("Order number");
+    const email = page.getByLabel("Email");
+    const submit = async () => {
+      const [response] = await Promise.all([
+        page.waitForResponse((r) => r.url().endsWith("/track-order") && r.request().method() === "POST"),
+        email.press("Enter"),
+      ]);
+      return response.status();
+    };
+
+    await page.goto("/track-order");
+    await expect(number).not.toBeFocused();
+    await number.fill(`#${order.number}`);
+    await email.fill("nobody@example.test");
+    expect(await submit()).toBe(422);
+    const reason = page.getByRole("alert");
+    await expect(reason).toHaveText("No order matches that order number and email. Check both and try again.");
+    await expect(number).toHaveValue(`#${order.number}`);
+    await expect(email).toHaveValue("nobody@example.test");
+    await expect(reason).toBeFocused({ timeout: 2_000 });
+    await page.keyboard.press("Tab");
+    await expect(number).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(email).toBeFocused();
+
+    await email.fill(order.email);
+    expect(await submit()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(`Order #${order.number}`);
+    await expect(page.locator("[data-order-lookup-line]")).toContainText("Red hat × 2");
+  });
 });
 
 test("a lookup posted from another site never shows an order", async ({ request }) => {
@@ -103,6 +141,19 @@ function paidOrderRow(orderId: string, number: number, email: string, name: stri
   };
 }
 
+function seedPaidOrders(orders: { id: string; number: number; email: string; name: string }[]) {
+  // Playwright global setup has already warmed the installed Commerce and seeded its catalog.
+  const columns = rows<{ name: string }>("PRAGMA table_info(_plugin_storage)").map((c) => c.name);
+  const now = new Date().toISOString();
+  for (const order of orders) {
+    const row: Record<string, string> = { plugin_id: COMMERCE_RUNTIME_ID, collection: "orders", id: order.id,
+      data: JSON.stringify(paidOrderRow(order.id, order.number, order.email, order.name)), created_at: now, updated_at: now,
+      ...(columns.includes("revision") ? { revision: crypto.randomUUID() } : {}) };
+    const keys = Object.keys(row).filter((key) => columns.includes(key));
+    sqlite(`INSERT INTO _plugin_storage (${keys.join(",")}) VALUES (${keys.map((key) => sql(row[key]!)).join(",")})`);
+  }
+}
+
 async function lookUp(page: Page, orderNumber: string, email: string) {
   await page.goto("/track-order");
   await page.getByLabel("Order number").fill(orderNumber);
@@ -115,29 +166,16 @@ async function lookUp(page: Page, orderNumber: string, email: string) {
   return response.status();
 }
 
-test("the installed Commerce finds one order for its number and email, and limits guesses before showing it", async ({ browser, page }, testInfo) => {
+test("the installed Commerce finds one order for its number and email, and limits guesses before showing it", async ({ page }, testInfo) => {
   test.setTimeout(180_000);
   const root = resolve(proofRoot, testInfo.project.name);
   await mkdir(root, { recursive: true });
-  // The installed Commerce builds its storage indexes on a fresh store's first admin requests.
-  const admin = await browser.newPage();
-  await openProductsList(admin);
-  await admin.close();
-  expect(existsSync(DATABASE)).toBe(true);
   // One pair of orders per browser project, so desktop and mobile runs never share an order number or an email.
   const base = testInfo.project.name.includes("mobile") ? 7200 : 7100;
   const tag = testInfo.project.name.includes("mobile") ? "mobile" : "desktop";
   const pat = { id: `ord-lookup-${tag}-pat`, number: base + 1, email: `pat.${tag}@example.test`, name: "Pat Shopper" };
   const sam = { id: `ord-lookup-${tag}-sam`, number: base + 2, email: `sam.${tag}@example.test`, name: "Sam Shopper" };
-  const columns = rows<{ name: string }>("PRAGMA table_info(_plugin_storage)").map((c) => c.name);
-  const now = new Date().toISOString();
-  for (const order of [pat, sam]) {
-    const row: Record<string, string> = { plugin_id: COMMERCE_RUNTIME_ID, collection: "orders", id: order.id,
-      data: JSON.stringify(paidOrderRow(order.id, order.number, order.email, order.name)), created_at: now, updated_at: now,
-      ...(columns.includes("revision") ? { revision: crypto.randomUUID() } : {}) };
-    const keys = Object.keys(row).filter((key) => columns.includes(key));
-    sqlite(`INSERT INTO _plugin_storage (${keys.join(",")}) VALUES (${keys.map((key) => sql(row[key]!)).join(",")})`);
-  }
+  seedPaidOrders([pat, sam]);
   const trace: unknown[] = [];
 
   // 1. The right number (with its #) and the checkout email in other letter case: that one order.
