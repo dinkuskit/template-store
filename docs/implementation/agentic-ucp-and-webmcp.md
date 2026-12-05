@@ -12,6 +12,14 @@ Modern agentic storefronts separate **headless server-to-server shopping** from 
    - Works on the same server cart the shopper's pages use: Commerce keeps the cart, the browser holds only its key in the HttpOnly `dk_cart` cookie (GrillTrack `template-cart-real-form-20261113`), and the tools call the store's Shopify-style `/cart.js` and `/cart/update.js`.
    - Registers progressively on `(document.modelContext || navigator.modelContext)?.registerTool` when a WebMCP-capable browser agent is present.
 
+## Public agent catalog
+
+`GET /feeds/agent-catalog.json` describes a simple product's `fulfillment`
+(`digital` or `physical`) from the same installed Commerce projection the cart
+uses. A product with options lists fulfillment on each member and supplies a
+family value only when all listed members agree. The feed describes the catalog;
+Commerce still determines delivery requirements for the actual cart at checkout.
+
 ## Architectural Invariants
 
 ### 1. Storefront Cart Actions (`window.Dinkus.actions`)
