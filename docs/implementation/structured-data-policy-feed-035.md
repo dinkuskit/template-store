@@ -30,15 +30,17 @@ editorial pages truthful without requiring a fabricated Commerce identifier.
 `/shipping` and `/returns` are the store's policies: EmDash pages the merchant
 writes, which always show their own `PortableText` body (`[data-policy-body]`),
 or `[data-shipping-policy-unset]` / `[data-return-policy-unset]` when the page
-has no text (GrillTrack `policy-pages-content-20261031`, superseding this
-decision's policy part; Commerce `policy-pages-are-content-20261031` retires
-its policy records). There is no Commerce facts box and no policy read. Both
+has no policy body. Empty and whitespace-only text blocks do not count as a
+body; media and custom blocks still use their normal renderers. GrillTrack
+`policy-pages-content-20261031` supersedes this decision's policy part;
+Commerce `policy-pages-are-content-20261031` retires its policy records.
+There is no Commerce facts box and no policy read. Both
 pages are exposed in the global Store Footer (`StoreFooter.astro`) under
 **Policies & Care** (`aria-label="Policies & Care"`). Product JSON-LD carries no
 `shippingDetails` or `hasMerchantReturnPolicy`: structured shipping and return
 terms are deferred, and shipping markup will derive from Commerce's checkout
 settings and shipping destinations when it comes. A published returns page with
-text names itself as the store-wide return policy by link only: one
+a policy body names itself as the store-wide return policy by link only: one
 `OnlineStore` block whose `hasMerchantReturnPolicy` is a `MerchantReturnPolicy`
 with `merchantReturnLink` set to the page's canonical URL
 (`storeReturnPolicyJsonLd`); Google reads a store-wide return policy from that

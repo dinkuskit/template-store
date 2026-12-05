@@ -163,6 +163,7 @@ describe("#35 Commerce structured data contract", () => {
     }
     const returnsPage = readFileSync(new URL("../../src/pages/returns.astro", import.meta.url), "utf8");
     expect(returnsPage).toContain("storeReturnPolicyJsonLd(");
-    expect(returnsPage).toContain("content.length > 0 && !isPreview");
+    expect(returnsPage).toContain("const hasBody = hasPolicyBody(content)");
+    expect(returnsPage).toContain("hasBody && !isPreview");
   });
 });
