@@ -142,6 +142,33 @@ describe("installed Commerce feed facts", () => {
     expect(feed.products[0]).toMatchObject({ canonicalUrl: "https://shop.example.test/products/hat", price: { minor: "1250" } });
   });
 
+  it("keeps simple fulfillment and derives family fulfillment only from choices", async () => {
+    const variants = (id: string, kind: "simple" | "mixed" | "digital") => ({
+      schema: "dinkuskit.commerce.product-variants/v1",
+      productId: id,
+      options: kind === "simple" ? [] : [{ optionId: "format" }],
+      members: (kind === "simple" ? ["digital"] : ["digital", kind === "mixed" ? "physical" : "digital"])
+        .map((fulfillment, index) => ({
+          catalogItemId: kind === "simple" ? id : `${id}-${index}`,
+          selections: kind === "simple" ? [] : [{ optionLabel: "Format", valueLabel: `Edition ${index + 1}` }],
+          price: { currency: "USD", minor: "1250" },
+          availability: { status: "in-stock", sellable: true, listable: true },
+          fulfillment,
+        })),
+    });
+    const ctx = context([
+      catalogItem("commerce-hat", { variants: variants("commerce-hat", "simple") }),
+      catalogItem("commerce-cap", { variants: variants("commerce-cap", "mixed") }),
+      catalogItem("commerce-mug", { variants: variants("commerce-mug", "digital") }),
+    ]);
+    const options = await buildInstalledStorefrontAgentFeedOptions(ctx);
+    const feed = buildAgentCatalogFeed(options);
+    expect(feed.products.map(item => item.fulfillment)).toEqual(["digital", undefined, "digital"]);
+    expect(feed.products[0]).not.toHaveProperty("variants");
+    expect(feed.products[1]?.variants?.members.map(member => member.fulfillment)).toEqual(["digital", "physical"]);
+    expect(buildStorefrontLlmsFullTxt(options).split("### commerce-hat\n")[1]?.split("\n### ")[0]).toContain("- Fulfillment: `digital`");
+  });
+
   it("does not query Reviews on opt-out and stops probing an uninstalled Reviews route after one call", async () => {
     const items = [catalogItem("commerce-hat"), catalogItem("commerce-cap")];
     const ctx = context(items);
