@@ -266,6 +266,64 @@ test("fails when a sitemap-listed URL redirects instead of serving a page", asyn
   }
 });
 
+for (const scenario of [
+  { name: "accepts a canonical product with a linked review page", pass: true },
+  {
+    name: "reports the listed product's wrong canonical, not the review page's canonical",
+    wrongCanonical: true,
+    message: /FAIL Sitemap canonical — \/products\/bag canonical is http:\/\/[^/]+\/, not .*\/products\/bag$/m,
+  },
+  {
+    name: "cannot use the review page's JSON-LD to pass a broken product page",
+    missingJsonLd: true,
+    message: /FAIL Product JSON-LD .* \/products\/bag shows SKU BAG-1 but has 0 Product JSON-LD block/,
+  },
+  {
+    name: "checks the exact query URL when the sitemap lists it",
+    listReviewPage: true,
+    message: /FAIL Sitemap canonical — \/products\/bag\?reviews=older canonical is .*\/products\/bag, not .*\/products\/bag\?reviews=older$/m,
+  },
+]) {
+  test(`sitemap and Product verification ${scenario.name}`, async () => {
+    const product = "/products/bag";
+    const older = `${product}?reviews=older`;
+    const fetched = [];
+    const { server, origin } = await listen((req, res) => {
+      const url = new URL(req.url ?? "/", origin);
+      const path = url.pathname;
+      fetched.push(path + url.search);
+      if (serveSvgIfProductImage(path, res)) return;
+      if (path === "/") return res.writeHead(200, { "content-type": "text/html" }).end(html([product]));
+      if (path === "/home") return res.writeHead(302, { location: "/" }).end();
+      if (path === "/robots.txt") return res.writeHead(200).end("User-agent: *\nAllow: /\n");
+      if (path === "/sitemap.xml") return res.writeHead(200, { "content-type": "application/xml" })
+        .end(`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${origin}/</loc></url><url><loc>${origin}${scenario.listReviewPage ? older : product}</loc></url></urlset>`);
+      if (path === product) {
+        const isOlder = url.search !== "";
+        const canonical = origin + (!isOlder && scenario.wrongCanonical ? "/" : product);
+        const data = { "@type": "Product", name: "Bag", sku: "BAG-1", url: canonical };
+        return res.writeHead(200, { "content-type": "text/html" }).end(
+          `<!doctype html><link rel="canonical" href="${canonical}"><article data-product-sku="BAG-1"><h1>Bag</h1></article>` +
+          (isOlder ? `<a href="${product}#reviews">Latest reviews</a>` : `<a href="${older}#reviews">More reviews</a>`) +
+          (isOlder || !scenario.missingJsonLd ? `<script type="application/ld+json">${JSON.stringify(data)}</script>` : ""),
+        );
+      }
+      if (path === "/feeds/google-merchant.xml") return res.writeHead(200, { "content-type": "application/xml" }).end(EMPTY_GOOGLE_FEED);
+      if (path === "/feeds/meta-catalog.csv") return res.writeHead(200, { "content-type": "text/csv" }).end(EMPTY_META_FEED);
+      return res.writeHead(404).end();
+    });
+    try {
+      const result = await runVerifier(origin);
+      assert.ok(fetched.includes(older), result.stdout + result.stderr);
+      assert.equal(result.status, scenario.pass ? 0 : 1, result.stdout + result.stderr);
+      if (scenario.message) assert.match(result.stdout, scenario.message);
+      else assert.match(result.stdout, /1 commerce-linked product page\(s\) and 0 editorial page\(s\) of 1/);
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
+  });
+}
+
 test("fails when a seeded or demo product image returns 404 or a non-image content type", async () => {
   const { server, origin } = await listen((req, res) => {
     const url = new URL(req.url ?? "/", origin);
