@@ -16,7 +16,10 @@ const ANONYMOUS = "Verified buyer";
   <ol>
     {view.reviews.map((review) => (
       <li class="product-review" data-product-review={review.id}>
-        <p class="product-review__stars" role="img" aria-label={`${review.stars} out of 5 stars`}><span aria-hidden="true">{"★".repeat(review.stars)}<span class="product-review__empty">{"★".repeat(5 - review.stars)}</span></span></p>
+        <p class="product-review__stars" role="img" aria-label={`${review.stars} out of 5 stars`}>
+          <span aria-hidden="true">{"★".repeat(review.stars)}{"☆".repeat(5 - review.stars)}</span>
+          <span class="product-review__score" aria-hidden="true">{review.stars} / 5</span>
+        </p>
         <p class="product-review__meta">
           <strong>{review.name}</strong>
           {review.name !== ANONYMOUS && <span data-product-review-verified>(verified buyer)</span>}
@@ -43,8 +46,8 @@ const ANONYMOUS = "Verified buyer";
   ol{list-style:none;margin:0;padding:0;display:grid;gap:1rem}
   .product-review{padding:1rem 1.25rem;border:1.5px solid var(--store-ink-border);border-radius:var(--store-radius-card);background:var(--store-surface)}
   .product-review p{margin:.25rem 0;line-height:1.6}
-  .product-review__stars{color:var(--store-ink);font-size:1.1rem;letter-spacing:.05em}
-  .product-review__empty{opacity:.25}
+  .product-review__stars{display:flex;flex-wrap:wrap;align-items:baseline;gap:.5rem;color:var(--store-ink);font-size:1.1rem;letter-spacing:.05em}
+  .product-review__score{color:var(--store-muted);font-size:.95rem;font-variant-numeric:tabular-nums;letter-spacing:normal}
   .product-review__meta{display:flex;flex-wrap:wrap;gap:.4rem;color:var(--store-muted);font-size:.95rem}
   .product-review__meta strong{color:var(--store-ink)}
   .product-review__body{white-space:pre-line}
