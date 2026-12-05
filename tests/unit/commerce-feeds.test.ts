@@ -4,6 +4,7 @@ const { eligibility, media } = vi.hoisted(() => ({ eligibility: new Map<string, 
 
 vi.mock("emdash", () => ({
   getEmDashCollection: vi.fn(),
+  getSiteSettings: vi.fn(),
   handleMediaGet: vi.fn(async (_db: unknown, id: string) => media.has(id)
     ? { success: true, data: { item: media.get(id) } }
     : { success: false }),
@@ -22,7 +23,7 @@ vi.mock("emdash/runtime", () => ({
   getDb: vi.fn(),
 }));
 
-import { getEmDashCollection } from "emdash";
+import { getEmDashCollection, getSiteSettings } from "emdash";
 import {
   buildAgentCatalogFeed,
   buildGoogleMerchantFeed,
@@ -35,8 +36,10 @@ import {
   buildStorefrontLlmsTxt,
 } from "../../src/features/commerce-feeds/index.js";
 import { REVIEWS_REGISTRY_RUNTIME_ID } from "../../src/features/review-form/index.js";
+import { STORE_TITLE } from "../../src/features/store-shell/index.js";
 
 const getCollection = vi.mocked(getEmDashCollection);
+const siteSettings = vi.mocked(getSiteSettings);
 
 const categories = [{ id: "tees", data: { title: "Tees", description: "Layers" } }];
 const products = [
@@ -102,6 +105,7 @@ describe("installed Commerce feed facts", () => {
     delete process.env.DINKUS_CATALOG_PROFILE;
     eligibility.clear();
     media.clear();
+    siteSettings.mockReset().mockResolvedValue({});
     getCollection.mockImplementation(async (name: string) => {
       if (name === "products") return { entries: products } as never;
       if (name === "categories") return { entries: categories } as never;
@@ -398,6 +402,34 @@ describe("installed Commerce feed facts", () => {
     expect(agentsMd).toContain("recoverable-failure");
     expect(agentsMd).toContain("Pre-Start Checkout DOM Estimate Attributes");
     expect(agentsMd).toContain("exclusively from Commerce's authoritative frozen `data.checkout.pricing.finalTotal.minor`");
+  });
+
+  it("uses the current EmDash site title in the agent catalog and discovery guides", async () => {
+    const ctx = context([catalogItem("commerce-hat")]);
+    siteSettings.mockResolvedValue({ title: "  Creek Workshop  " });
+    expect((await buildInstalledAgentCatalogFeed(ctx)).storeName).toBe("Creek Workshop");
+    const options = await buildInstalledStorefrontAgentFeedOptions(ctx);
+    expect(buildStorefrontLlmsTxt(options)).toMatch(/^# Creek Workshop\n/u);
+    expect(buildStorefrontLlmsFullTxt(options)).toMatch(/^# Creek Workshop\n/u);
+    expect(buildStorefrontAgentsMd(options)).toMatch(/^# Shopping Agent & Virtual Card Contract — Creek Workshop\n/u);
+
+    siteSettings.mockResolvedValue({ title: "Creek Outfitters" });
+    expect((await buildInstalledAgentCatalogFeed(ctx)).storeName).toBe("Creek Outfitters");
+  });
+
+  it("keeps a populated agent catalog when the EmDash site title is unavailable", async () => {
+    const ctx = context([catalogItem("commerce-hat")]);
+    for (const settings of [{}, { title: " " }]) {
+      siteSettings.mockResolvedValue(settings);
+      const fallback = await buildInstalledAgentCatalogFeed(ctx);
+      expect(fallback.storeName).toBe(STORE_TITLE);
+      expect(fallback.products).toHaveLength(1);
+    }
+
+    siteSettings.mockRejectedValue(new Error("Site settings unavailable"));
+    const fallback = await buildInstalledAgentCatalogFeed(ctx);
+    expect(fallback.storeName).toBe(STORE_TITLE);
+    expect(fallback.products).toHaveLength(1);
   });
 
   it("links agents to the store's EmDash policy pages and reads no Commerce policy records", async () => {

@@ -112,13 +112,13 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
               placeholder="Search products..."
               aria-label="Search query"
             />
-            <button type="submit">GO</button>
+            <button type="submit">Search</button>
           </form>
 
           <div class="search-rail__live" data-live-search-stage>
             <span class="search-rail__live-label">Instant dropdown (&lt;LiveSearch /&gt;)</span>
             <LiveSearch
-              placeholder="Search products, categories, and pages..."
+              placeholder="Type to see suggestions"
               collections={searchableCollections}
               routeMap={routeMap}
               searchPage="/search"
@@ -214,7 +214,7 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
   }
   .search-rail__eyebrow {
     margin: 0 0 0.5rem;
-    color: var(--store-accent);
+    color: var(--store-vault-muted);
     font-family: var(--font-mono);
     font-size: 0.74rem;
     font-weight: 800;
@@ -239,32 +239,34 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
     gap: 0.5rem;
     margin-bottom: 1.15rem;
     padding: 0.35rem 0.45rem 0.35rem 1rem;
-    border: 1.5px solid var(--store-accent);
+    border: 1.5px solid var(--store-vault-muted);
     border-radius: 999px;
-    background: #0b111d;
+    background: var(--store-vault-bg);
     box-shadow: 3px 3px 0 var(--store-accent);
   }
   .search-pill-bar input {
     flex: 1 1 10rem;
     min-width: 0;
+    min-height: 2.75rem;
     padding: 0.35rem 0;
     border: 0;
+    border-radius: 0.25rem;
     background: transparent;
     color: var(--store-vault-ink);
     font: inherit;
-    font-size: 0.92rem;
     font-weight: 600;
-    outline: none;
   }
   .search-pill-bar input::placeholder {
     color: var(--store-vault-muted);
     font-weight: 400;
   }
   .search-pill-bar button {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
     padding: 0.42rem 0.95rem;
     border: 0;
     border-radius: 999px;
-    background: var(--store-accent);
+    background: color-mix(in srgb, var(--store-accent) 75%, var(--store-vault-bg));
     color: var(--store-accent-ink);
     font-family: var(--font-mono);
     font-size: 0.74rem;
@@ -290,17 +292,34 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
     text-transform: uppercase;
   }
   .search-rail :global(.store-live-search) {
+    --emdash-search-highlight: var(--store-ink);
     display: block;
     width: 100%;
   }
   .search-rail :global(.emdash-live-search-input) {
+    min-height: 2.75rem;
     padding: 0.55rem 0.8rem;
-    border: 1px solid var(--store-vault-line);
+    border: 1px solid var(--store-vault-muted);
     border-radius: 999px;
-    background: #0b111d;
+    background: var(--store-vault-bg);
     color: var(--store-vault-ink);
     font: inherit;
-    font-size: 0.86rem;
+  }
+  .search-rail :global(.emdash-live-search-input::placeholder) {
+    color: var(--store-vault-muted);
+  }
+  .search-pill-bar :is(input, button):focus-visible,
+  .search-rail__links a:focus-visible,
+  .search-rail :global(.emdash-live-search-input:focus-visible) {
+    outline: 3px solid var(--store-vault-ink);
+    outline-offset: 2px;
+  }
+  .search-rail :global(.emdash-live-search-result) {
+    overflow-wrap: anywhere;
+  }
+  .search-rail :global(.emdash-live-search-result:focus-visible) {
+    outline: 3px solid var(--store-ink);
+    outline-offset: -3px;
   }
   .search-rail__scopes {
     display: flex;
@@ -321,11 +340,14 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
   }
   .search-rail__links {
     display: grid;
-    gap: 0.45rem;
-    padding-top: 1rem;
+    gap: 0.5rem;
+    padding-top: 0.5rem;
     border-top: 1px solid var(--store-vault-line);
   }
   .search-rail__links a {
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
     color: var(--store-vault-ink);
     font-weight: 700;
     text-decoration: none;
@@ -336,9 +358,11 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
   }
   .search-stage {
     display: grid;
+    min-width: 0;
     gap: 1.25rem;
   }
   .search-results {
+    overflow-wrap: anywhere;
     padding: 1.65rem;
     border: 2px solid var(--store-ink-border);
     border-radius: var(--store-radius-card);
@@ -360,7 +384,7 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
     font-size: 1.35rem;
   }
   .search-results__count {
-    color: var(--store-accent);
+    color: var(--store-muted);
     font-family: var(--font-mono);
     font-size: 0.78rem;
     font-weight: 800;
@@ -391,6 +415,7 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
   }
   .search-results__top {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
@@ -414,7 +439,7 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
   }
   @media (max-width: 52rem) {
     .search-vault {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 </style>
