@@ -49,7 +49,8 @@ const values = refused?.form ?? { orderNumber: "", email: "" };
   ) : (
     <>
       <p>Enter your order number and the email you used at checkout. Your order number is in your confirmation email.</p>
-      {refused && <p class="order-lookup__alert" data-order-lookup-error={refused.code} role="alert">{refused.message}</p>}
+      {/* On a refused POST, start at the reason without opening the mobile keyboard. */}
+      {refused && <p class="order-lookup__alert" data-order-lookup-error={refused.code} role="alert" tabindex="-1" autofocus>{refused.message}</p>}
       <form class="order-lookup__form" method="post" action="/track-order" data-order-lookup-form>
         <label for="order-lookup-number">Order number</label>
         <input id="order-lookup-number" name="orderNumber" inputmode="numeric" autocomplete="off" required maxlength="20" value={values.orderNumber} />
@@ -70,7 +71,7 @@ const values = refused?.form ?? { orderNumber: "", email: "" };
   .order-lookup__form{display:grid;gap:.5rem;max-width:24rem}
   label{font-weight:700;margin-top:.5rem}
   input{width:100%;box-sizing:border-box;padding:.65rem;border:1px solid var(--store-ink-border);border-radius:.35rem;background:var(--store-surface);font:inherit}
-  input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--store-focus-ring);outline-offset:2px}
+  .order-lookup__alert:focus,input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--store-focus-ring);outline-offset:2px}
   button{justify-self:start;margin-top:1rem;min-height:44px;padding:.7rem 1.2rem;border:1.5px solid var(--store-ink);border-radius:.4rem;background:var(--store-ink);color:var(--store-surface);font:inherit;font-weight:800;cursor:pointer}
   .order-lookup__lines{list-style:none;margin:0;padding:0;border-top:1px solid var(--store-line)}
   .order-lookup__lines li{display:flex;justify-content:space-between;gap:1rem;padding:.75rem 0;border-bottom:1px solid var(--store-line)}
