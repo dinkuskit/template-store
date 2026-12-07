@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   PLAYGROUND_INSTALLED_PLUGIN_IDS,
   playgroundRegistryPlugins,
-  retargetPlaygroundPluginLinks,
+  playgroundPluginReplyRewriter,
 } from "../../src/features/playground-plugins/registry-plugins.mjs";
 import { playgroundDinkusKitFetch, playgroundPluginSettingsKey } from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
 import { PLAYGROUND_TOUR_PAGE_ENTRY, readTourCopy, TOUR_COPY_DEFAULTS } from "../../src/features/playground-tour/copy.js";
@@ -152,15 +152,45 @@ describe("Playground Payments, Ship and tour", () => {
 
   it("sends Connect and Ship's own pages to the playground's Connect page", () => {
     const ship = PLAYGROUND_INSTALLED_PLUGIN_IDS.ship;
-    const rewrite = retargetPlaygroundPluginLinks(`/_emdash/api/plugins/${ship}/admin`, "https://playground.dinkuskit.com");
+    const rewrite = playgroundPluginReplyRewriter(`/_emdash/api/plugins/${ship}/admin`, "https://playground.dinkuskit.com");
     expect(rewrite).not.toBeNull();
     const body = rewrite!(JSON.stringify({ a: "https://dinkuskit.com/account/connect?connection_id=abc", b: "https://ship.dinkuskit.com/stores/x/labels" }));
     expect(body).toContain(`https://playground.dinkuskit.com/connect-to-dinkuskit?back=${encodeURIComponent(`/_emdash/admin/plugins/${ship}/shipping`)}&connection_id=abc`);
     expect(body).not.toContain("ship.dinkuskit.com");
-    expect(retargetPlaygroundPluginLinks("/_emdash/api/plugins/dinkus-commerce/admin", "https://x")).toBeNull();
+    expect(playgroundPluginReplyRewriter("/_emdash/api/plugins/dinkus-commerce/admin", "https://x")).toBeNull();
   });
 
   const ORIGIN = "https://playground.dinkuskit.com";
+
+  it("explains only the playground Ship practice-label cancellation", () => {
+    const ship = PLAYGROUND_INSTALLED_PLUGIN_IDS.ship;
+    const shipAdmin = `/_emdash/api/plugins/${ship}/admin`;
+    const before = "The practice label is thrown away. The order stays as it is in Commerce.";
+    const after = "This discards the practice label. If the order still uses this label's tracking number, it moves back to Processing without tracking.";
+    const cancel = (action_id: string, text: string) => ({
+      type: "button", label: "Cancel label", action_id, value: "label-1", style: "danger",
+      confirm: { title: "Cancel this label?", text, confirm: "Cancel label", deny: "Keep label", style: "danger" },
+    });
+    const practice = cancel("cancel:order-1", before);
+    const sandbox = cancel("cancel:order-2", "The sandbox label is voided with Pitney Bowes. The order stays as it is in Commerce.");
+    const live = cancel("cancel:order-3", "The label is voided with Pitney Bowes and USPS refunds your postage account within about 14 days. The order stays as it is in Commerce.");
+    const differentAction = cancel("list", before);
+    const differentBlock = { type: "context", text: before };
+    const data = { blocks: [{ type: "actions", elements: [practice, sandbox, live, differentAction] }, differentBlock], toast: { type: "success", message: before } };
+    const raw = JSON.stringify({ success: true, data });
+    const rewrite = playgroundPluginReplyRewriter(shipAdmin, ORIGIN)!;
+    const changed = { ...practice, confirm: { ...practice.confirm, text: after } };
+    expect(JSON.parse(rewrite(raw))).toEqual({ success: true, data: { ...data, blocks: [{ type: "actions", elements: [changed, sandbox, live, differentAction] }, differentBlock] } });
+    expect(playgroundPluginReplyRewriter(`/_emdash/api/plugins/${ship}/other`, ORIGIN)!(raw)).toBe(raw);
+    expect(playgroundPluginReplyRewriter(`/_emdash/api/plugins/${PLAYGROUND_INSTALLED_PLUGIN_IDS.payments}/admin`, ORIGIN)!(raw)).toBe(raw);
+    const refused = JSON.stringify({ success: false, data });
+    expect(rewrite(refused)).toBe(refused);
+    const unknown = JSON.stringify({ success: true, data: { text: before } });
+    const malformed = `unrecognized response: ${before}`;
+    expect(rewrite(unknown)).toBe(unknown);
+    expect(rewrite(malformed)).toBe(malformed);
+  });
+
   const copy = readTourCopy(PLAYGROUND_TOUR_PAGE_ENTRY.data.content as never);
   const state = (patch: Partial<TourState> = {}): TourState => ({ ...EMPTY_TOUR_STATE, checkoutOpen: true, ...patch });
 
