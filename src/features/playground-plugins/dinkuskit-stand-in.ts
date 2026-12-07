@@ -201,8 +201,11 @@ function isSelfTaggedStandInKey(candidate: string): boolean {
   return constantTimeEqual(presentedTag, computeStandInKeyTag(nonce));
 }
 
-function escapeSqlLikePrefix(prefix: string): string {
-  return `${prefix.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`;
+function inOptionNamespace(column: "name" | "o.name" | "k.name", prefix: string) {
+  // These option namespaces are literal, colon-terminated ASCII strings. A binary range
+  // keeps the prefix match indexable and avoids SQLite's LIKE pattern length limit.
+  const next = `${prefix.slice(0, -1)};`;
+  return sql<boolean>`(${sql.ref(column)} >= ${prefix} AND ${sql.ref(column)} < ${next})`;
 }
 
 function storeKeyDbPrefix(clientId: ClientId): string {
@@ -224,8 +227,6 @@ function storeKeyCandidateOption(clientId: ClientId, keyHash: string): string {
 async function nextStoreKeyDbOption(db: Db, clientId: ClientId, nowMs: number, storeKey: string): Promise<string> {
   const prefix = storeKeyDbPrefix(clientId);
   const prefixLen = prefix.length;
-  const storeKeyLikePattern = escapeSqlLikePrefix(prefix);
-  const pendingLikePattern = escapeSqlLikePrefix(pendingDbPrefix());
   const floorSeq = Math.max(1, Math.trunc(nowMs));
   const latest = await sql<{ next_seq: number | string | null }>`
     SELECT CASE
@@ -234,12 +235,12 @@ async function nextStoreKeyDbOption(db: Db, clientId: ClientId, nowMs: number, s
     END AS next_seq FROM (
       SELECT CAST(substr(name, ${prefixLen + 1}, 16) AS INTEGER) AS seq
       FROM options
-      WHERE name LIKE ${storeKeyLikePattern} ESCAPE ${"\\"}
+      WHERE ${inOptionNamespace("name", prefix)}
         AND json_type(value) = 'text'
       UNION ALL
       SELECT CAST(json_extract(value, '$.commitSeq') AS INTEGER) AS seq
       FROM options
-      WHERE name LIKE ${pendingLikePattern} ESCAPE ${"\\"}
+      WHERE ${inOptionNamespace("name", pendingDbPrefix())}
         AND json_extract(value, '$.status') = 'redeemed'
         AND json_extract(value, '$.clientId') = ${clientId}
         AND json_type(value, '$.commitSeq') IN ('integer', 'real')
@@ -592,13 +593,12 @@ function extractStoreKeyCandidates(authorization: string): string[] {
 async function loadActiveDbStoreKeys(db: Db, clientId: ClientId): Promise<string[]> {
   const prefix = storeKeyDbPrefix(clientId);
   const prefixLen = prefix.length;
-  const likePattern = escapeSqlLikePrefix(prefix);
   // Active keys are either plain committed strings (`json_type = 'text'`) or D1 candidate objects
   // whose referenced pending row atomically transitioned to `status = 'redeemed'` with matching `winningKeyHash`,
   // ordered strictly by atomic integer commit sequence (`commitSeq` / padded prefix integer).
   const result = await sql<{ value: unknown }>`
     SELECT o.value FROM options o
-    WHERE o.name LIKE ${likePattern} ESCAPE ${"\\"}
+    WHERE ${inOptionNamespace("o.name", prefix)}
       AND (
         json_type(o.value) = 'text'
         OR EXISTS (
@@ -645,12 +645,11 @@ async function loadActiveDbStoreKeys(db: Db, clientId: ClientId): Promise<string
 async function pruneDbActiveStoreKeys(db: Db, clientId: ClientId): Promise<void> {
   const prefix = storeKeyDbPrefix(clientId);
   const prefixLen = prefix.length;
-  const likePattern = escapeSqlLikePrefix(prefix);
   // Keep the newest MAX_ACTIVE_STORE_KEYS_PER_CLIENT committed keys by atomic commit sequence and never
   // delete still-pending in-flight candidates, while sweeping older committed keys and losing candidate rows.
   await sql`
     DELETE FROM options
-    WHERE name LIKE ${likePattern} ESCAPE ${"\\"}
+    WHERE ${inOptionNamespace("name", prefix)}
       AND (
         json_type(value) = 'text'
         OR NOT EXISTS (
@@ -661,7 +660,7 @@ async function pruneDbActiveStoreKeys(db: Db, clientId: ClientId): Promise<void>
       )
       AND name NOT IN (
         SELECT o.name FROM options o
-        WHERE o.name LIKE ${likePattern} ESCAPE ${"\\"}
+        WHERE ${inOptionNamespace("o.name", prefix)}
           AND (
             json_type(o.value) = 'text'
             OR EXISTS (
@@ -959,11 +958,9 @@ function pruneLocalPendingConnections(
  * candidate row still depends on them are NEVER deleted on expiry.
  */
 async function pruneDbPendingConnections(db: Db, now: number): Promise<void> {
-  const pendingLikePattern = escapeSqlLikePrefix(pendingDbPrefix());
-  const storeKeyLikePattern = escapeSqlLikePrefix(`plugin:${STAND_IN}:store-key:`);
   await sql`
     DELETE FROM options
-    WHERE name LIKE ${pendingLikePattern} ESCAPE ${"\\"}
+    WHERE ${inOptionNamespace("name", pendingDbPrefix())}
       AND (
         (
           (json_extract(value, '$.status') IS NULL OR json_extract(value, '$.status') != 'redeemed')
@@ -976,7 +973,7 @@ async function pruneDbPendingConnections(db: Db, now: number): Promise<void> {
           json_extract(value, '$.status') = 'redeemed'
           AND NOT EXISTS (
             SELECT 1 FROM options k
-            WHERE k.name LIKE ${storeKeyLikePattern} ESCAPE ${"\\"}
+            WHERE ${inOptionNamespace("k.name", `plugin:${STAND_IN}:store-key:`)}
               AND json_type(k.value) = 'object'
               AND json_extract(k.value, '$.pendingKey') = options.name
           )
@@ -998,13 +995,12 @@ async function insertPendingConnectionCapped(
 ): Promise<boolean> {
   const revision = crypto.randomUUID();
   const serialized = JSON.stringify(record);
-  const likePattern = escapeSqlLikePrefix(prefix);
   const result = await sql`
     INSERT INTO options (name, value, revision)
     SELECT ${pendingKey}, ${serialized}, ${revision}
     WHERE (
       SELECT COUNT(*) FROM options
-      WHERE name LIKE ${likePattern} ESCAPE ${"\\"}
+      WHERE ${inOptionNamespace("name", prefix)}
         AND (json_extract(value, '$.status') IS NULL OR json_extract(value, '$.status') != 'redeemed')
     ) < ${cap}
     ON CONFLICT (name) DO NOTHING
@@ -1285,8 +1281,6 @@ async function commitConnectRedemption(
     //    receive a strictly newer sequence than prior commits and enter the active 4 keys.
     const prefix = storeKeyDbPrefix(params.clientId);
     const prefixLen = prefix.length;
-    const storeKeyLikePattern = escapeSqlLikePrefix(prefix);
-    const pendingLikePattern = escapeSqlLikePrefix(pendingDbPrefix());
     const commitRevision = crypto.randomUUID();
     const floorSeq = Math.max(1, Math.trunc(midNow));
     try {
@@ -1309,14 +1303,14 @@ async function commitConnectRedemption(
               END FROM (
                 SELECT CAST(json_extract(value, '$.commitSeq') AS INTEGER) AS seq
                 FROM options
-                WHERE name LIKE ${pendingLikePattern} ESCAPE ${"\\"}
+                WHERE ${inOptionNamespace("name", pendingDbPrefix())}
                   AND json_extract(value, '$.status') = 'redeemed'
                   AND json_extract(value, '$.clientId') = ${params.clientId}
                   AND json_type(value, '$.commitSeq') IN ('integer', 'real')
                 UNION ALL
                 SELECT CAST(substr(name, ${prefixLen + 1}, 16) AS INTEGER) AS seq
                 FROM options
-                WHERE name LIKE ${storeKeyLikePattern} ESCAPE ${"\\"}
+                WHERE ${inOptionNamespace("name", prefix)}
                   AND json_type(value) = 'text'
               )
             )
