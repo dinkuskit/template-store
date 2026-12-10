@@ -62,6 +62,10 @@ bin/verify-site https://example.com --check-access --access-bypasses=/tmp/access
 # Checkout off (zero bypasses): bin/verify-site https://example.com --check-access
 ```
 
+The sitemap check compares each listed URL with the response at that exact
+URL. Linked product views such as older review pages are still checked for
+Product structured data, but cannot replace the sitemap-listed response.
+
 With `--check-access`, `verify-site` probes `/_emdash/api/plugins/__probe__`,
 pinned Commerce and Payments admin routes, and every installed or policy plugin
 route that is not an allowlisted exact public path, including when checkout is
