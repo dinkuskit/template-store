@@ -9,6 +9,7 @@ import {
   readStorefrontProfile,
 } from "../features/store-shell/index.js";
 import { legacyPortableTextComponents } from "../features/store-shell/portable-text/index.js";
+import { hasPolicyBody } from "../features/store-shell/policy-content.js";
 import { canonicalUrl, jsonLdScript, storeReturnPolicyJsonLd } from "../features/store-shell/structured-data.js";
 import "../features/store-shell/global.css";
 
@@ -18,10 +19,11 @@ const { entry, isPreview } = await getEmDashEntry("pages", "returns");
 const supportSection = await getSection(POLICY_SUPPORT_SECTION_SLUG).catch(() => null);
 const profile = readStorefrontProfile();
 const content = Array.isArray(entry?.data?.content) ? (entry.data.content as PortableTextBlock[]) : [];
+const hasBody = hasPolicyBody(content);
 const intro = (entry?.data as { intro?: string } | undefined)?.intro;
 const canonical = canonicalUrl("/returns", Astro.site, Astro.url);
 // A published returns page names itself as the store's return policy, by link only.
-const returnPolicyJsonLd = content.length > 0 && !isPreview
+const returnPolicyJsonLd = hasBody && !isPreview
   ? storeReturnPolicyJsonLd({ storeName: STORE_TITLE, storeUrl: canonicalUrl("/", Astro.site, Astro.url), returnsUrl: canonical })
   : null;
 ---
@@ -58,7 +60,7 @@ const returnPolicyJsonLd = content.length > 0 && !isPreview
           <p class="policy-card__kicker">Store policy</p>
           <h1 id="return-policy-heading">{entry?.data?.title ?? "Returns"}</h1>
           {intro && <p class="policy-card__intro">{intro}</p>}
-          {content.length > 0 ? (
+          {hasBody ? (
             <div class="policy-page__body prose" data-policy-body data-return-policy-body>
               <PortableText value={content} components={legacyPortableTextComponents} />
             </div>
@@ -81,7 +83,7 @@ const returnPolicyJsonLd = content.length > 0 && !isPreview
   .policy-support-section :global(h3){margin:0 0 .5rem;color:var(--store-vault-ink);font-size:1.05rem}
   .policy-support-section :global(p){margin:.5rem 0 0;line-height:1.55}
   .policy-card{padding:clamp(1.35rem,3vw,2.25rem);border:1.5px solid var(--store-ink-border);border-radius:var(--store-radius-card);background:var(--store-surface);box-shadow:4px 4px 0 var(--store-shadow)}
-  .policy-card__kicker{margin:0 0 .35rem;color:var(--store-accent);font-family:var(--font-mono);font-size:.75rem;font-weight:800;letter-spacing:.12em}
+  .policy-card__kicker{margin:0 0 .35rem;color:var(--store-muted);font-family:var(--font-mono);font-size:.75rem;font-weight:800;letter-spacing:.12em}
   .policy-card h1{margin:0 0 .75rem;font-size:clamp(2.1rem,5vw,3.4rem);line-height:1.02;letter-spacing:-.045em}
   .policy-card__intro{margin:0 0 1.5rem;color:var(--store-muted)}
   .policy-page__body{margin-top:1.75rem;padding-top:1.25rem;border-top:1px solid var(--store-line);line-height:1.65}
