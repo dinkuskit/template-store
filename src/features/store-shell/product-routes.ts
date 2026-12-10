@@ -31,10 +31,13 @@ export type ProductCollection = Readonly<{
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
+/** Read every reference page for the entries this view will render. Keep other entries for catalog validation. */
 export async function hydrateProductCollectionMembership(
   entries: readonly { id: string; data: Record<string, unknown> }[],
+  include: (id: string) => boolean = () => true,
 ): Promise<readonly { id: string; data: Record<string, unknown> }[]> {
   return Promise.all(entries.map(async (entry) => {
+    if (!include(entry.id)) return entry;
     const memberships = new Set<string>();
     const seenCursors = new Set<string>();
     let cursor: string | undefined;

@@ -1,4 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
+import { addPageProduct, sellProduct } from "./helpers/product-page";
 
 async function expectTarget(control: Locator) {
   const box = await control.boundingBox();
@@ -67,6 +68,54 @@ test("native search still shows results without script and fits a long no-match 
     await expect(page.locator("[data-search-empty]")).toContainText(longQuery);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
   } finally {
+    await context.close();
+  }
+});
+
+// Published, unpriced product pages can rank ahead of a product that's on sale.
+// The native form should still find that product without a browser script.
+test("search looks past an entire page of published products that are off the shop", async ({ request, browser, baseURL }, testInfo) => {
+  test.setTimeout(120_000);
+  const headers = { "X-EmDash-Request": "1" };
+  const suffix = testInfo.project.name.includes("mobile") ? "mobile" : "desktop";
+  const term = `saddlebag${suffix}`;
+  const ids: string[] = [];
+  const context = await browser.newContext({ baseURL, javaScriptEnabled: false });
+  try {
+    expect((await request.get("/_emdash/api/setup/dev-bypass")).ok()).toBe(true);
+    const targetSlug = `canvas-pouch-${suffix}`;
+    const target = await sellProduct(request, {
+      title: "Canvas pouch", sku: targetSlug.toUpperCase(), slug: targetSlug, regular: "29",
+      data: { description: `Fits a ${term} with the included strap.` },
+    });
+    ids.push(target.pageId);
+    for (let i = 1; i <= 20; i++) {
+      const slug = `${term}-${i}`;
+      const title = `${term} ${i}`;
+      const created = await request.post("/_emdash/api/content/products", {
+        headers, data: { slug, status: "draft", data: { title } },
+      });
+      expect(created.status(), await created.text()).toBe(201);
+      const { id } = (await created.json()).data.item as { id: string };
+      ids.push(id);
+      await addPageProduct(request, id, { name: title, sku: slug.toUpperCase() });
+      const published = await request.post(`/_emdash/api/content/products/${id}/publish`, { headers });
+      expect(published.ok(), await published.text()).toBe(true);
+    }
+    const page = await context.newPage();
+    await page.goto("/search");
+    await page.locator("[data-search-form]").getByRole("searchbox").fill(term);
+    await page.locator("[data-search-form]").getByRole("button").click();
+    await expect(page.locator("[data-search-results-count]")).toHaveText("1 match");
+    const result = page.locator("[data-search-result]");
+    await expect(result).toHaveCount(1);
+    const link = result.getByRole("link", { name: /Canvas pouch/ });
+    await expect(link).toHaveAttribute("href", `/products/${targetSlug}`);
+    await link.click();
+    await expect(page.getByRole("heading", { name: "Canvas pouch", level: 1 })).toBeVisible();
+    await expect(page.locator("[data-variant-price]")).toHaveText("$29.00");
+  } finally {
+    for (const id of ids.reverse()) await request.delete(`/_emdash/api/content/products/${id}`, { headers });
     await context.close();
   }
 });

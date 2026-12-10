@@ -293,7 +293,8 @@ async function inspect(path, from = "crawl") {
   const body = await response.text();
   if (type.includes("html")) {
     parseLinks(body, url);
-    pages.set(url.pathname, {
+    // A review or variant query can render different HTML at the same pathname.
+    pages.set(url.pathname + url.search, {
       url,
       body,
       canonical: parseCanonical(body, url),
@@ -638,23 +639,22 @@ if (sitemapPaths.size) {
   result("Sitemap canonical", "SKIP", "No sitemap URLs were available to compare on this test origin");
 }
 
-const productPaths = [...pages.keys()].filter((path) => path.startsWith("/products/"));
+const productPages = [...pages].filter(([, page]) => page.url.pathname.startsWith("/products/"));
+const productPaths = new Set(productPages.map(([, page]) => page.url.pathname));
 requiredOrSkip(
   "Canonical product routes (#34)",
   "Product/category canonical routes are not landed",
-  productPaths.every((path) => !path.endsWith("/")),
+  [...productPaths].every((path) => !path.endsWith("/")),
 );
 let jsonLdFailures = 0;
-let commerceLinkedPages = 0;
-for (const path of productPaths) {
-  const page = pages.get(path);
-  if (!page) continue;
+const commerceLinkedPaths = new Set();
+for (const [path, page] of productPages) {
   const products = page.jsonLd.filter((node) => node && typeof node === "object" && node["@type"] === "Product");
   const skuAttribute = page.body.match(/\bdata-product-sku\s*=\s*(?:"([^"]*)"|'([^']*)')/u);
   const sku = skuAttribute ? decodeHTMLAttribute(skuAttribute[1] ?? skuAttribute[2]) : undefined;
   const commerceLinked = Boolean(sku);
   const variantPage = /\bdata-variant-members(?:\s|=|>)/u.test(page.body);
-  if (commerceLinked) commerceLinkedPages += 1;
+  if (commerceLinked) commerceLinkedPaths.add(page.url.pathname);
   if (products.length !== 1) {
     jsonLdFailures += 1;
     result("Product JSON-LD (#35)", "FAIL", `${path} ${commerceLinked ? `shows SKU ${sku}` : "is an editorial preview"} but has ${products.length} Product JSON-LD block(s)`);
@@ -690,13 +690,14 @@ for (const path of productPaths) {
     result("Product JSON-LD (#35)", "FAIL", `${path} Offer url does not match canonical ${canonical}`);
   }
 }
-if (productPaths.length === 0) {
+const commerceLinkedPages = commerceLinkedPaths.size;
+if (productPaths.size === 0) {
   result("Product JSON-LD (#35)", "PASS", "no product URL on this origin; that absence is not a failure");
 } else if (jsonLdFailures === 0) {
   result(
     "Product JSON-LD (#35)",
     "PASS",
-    `${commerceLinkedPages} commerce-linked product page(s) and ${productPaths.length - commerceLinkedPages} editorial page(s) of ${productPaths.length}`,
+    `${commerceLinkedPages} commerce-linked product page(s) and ${productPaths.size - commerceLinkedPages} editorial page(s) of ${productPaths.size}`,
   );
 }
 function validFeedDocument(path, body) {
@@ -761,7 +762,7 @@ for (const feedPath of ["/feeds/google-merchant.xml", "/feeds/meta-catalog.csv"]
   } else if (feedResponse.status === 503) {
     const body = await feedResponse.text();
     result("Feeds (#35)", "PASS", `${feedPath} fails closed (${feedResponse.status}) with no installed catalog; ${body.length} byte(s)`);
-  } else if (productPaths.length === 0 && feedResponse.status === 404) {
+  } else if (productPaths.size === 0 && feedResponse.status === 404) {
     result("Feeds (#35)", "PASS", `no product URL or ${feedPath} on this origin; that absence is not a failure`);
   } else {
     result("Feeds (#35)", "FAIL", `${feedPath} returned ${feedResponse.status} with no commerce-linked product page; expected a valid 200 feed or fail-closed 503`);
