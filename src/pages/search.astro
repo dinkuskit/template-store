@@ -13,6 +13,7 @@ import {
   readStorefrontProfile,
   renderHighlightedSnippetParts,
 } from "../features/store-shell/index.js";
+import { readStorefrontSearchPage } from "../features/store-shell/search-result-page.js";
 import { canonicalUrl } from "../features/store-shell/structured-data.js";
 import "../features/store-shell/global.css";
 
@@ -36,35 +37,34 @@ const routeMap: Record<string, string> = {
   pages: "/:slug",
 };
 
-interface SsrSearchHit {
-  collection: string;
-  id: string;
-  slug: string | null;
-  title?: string;
-  snippet?: string;
-  score: number;
-}
-
-const rawResults: SsrSearchHit[] =
-  query.length >= 2
-    ? await search(query, {
+type SsrSearchHit = Awaited<ReturnType<typeof search>>["items"][number];
+const cursor = Astro.url.searchParams.get("cursor") || undefined;
+let visibleProductSlugs: Promise<Set<string>> | undefined;
+const resultPage = query.length >= 2
+  ? await readStorefrontSearchPage(
+      (pageCursor) => search(query, {
         collections: searchableCollections,
         status: "published",
         limit: 20,
-      })
-        .then((res) => (res.items ?? []) as SsrSearchHit[])
-        .catch(() => [])
-    : [];
-
-const visibleProductSlugs =
-  rawResults.some((hit) => hit.collection === "products")
-    ? await loadVisibleStorefrontProductSlugs({
-        runtime: Astro.locals.emdash,
-        request: Astro.request,
-      })
-    : new Set<string>();
-
-const ssrResults = filterStorefrontSearchHits(rawResults, visibleProductSlugs);
+        cursor: pageCursor,
+      }),
+      async (hits) => {
+        const visible = hits.some((hit) => hit.collection === "products")
+          ? await (visibleProductSlugs ??= loadVisibleStorefrontProductSlugs({
+              runtime: Astro.locals.emdash,
+              request: Astro.request,
+            }))
+          : new Set<string>();
+        return filterStorefrontSearchHits(hits, visible);
+      },
+      cursor,
+    ).catch(() => null)
+  : null;
+const ssrResults = resultPage?.items ?? [];
+const firstHref = `/search?${new URLSearchParams({ q: query })}`;
+const nextHref = resultPage?.nextCursor
+  ? `/search?${new URLSearchParams({ q: query, cursor: resultPage.nextCursor })}`
+  : null;
 
 function resultHref(hit: SsrSearchHit): string {
   const slug = hit.slug ?? hit.id;
@@ -151,7 +151,13 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
               </header>
               {ssrResults.length === 0 ? (
                 <p class="search-results__empty" role="status" data-search-empty>
-                  No published products, categories, or pages matched <q>{query}</q>.
+                  {!resultPage
+                    ? <>Search results couldn’t load. Try again.</>
+                    : nextHref
+                      ? <>No storefront matches on this page for <q>{query}</q>. Check the next results or try a more specific search.</>
+                      : cursor
+                        ? <>No more storefront matches for <q>{query}</q>.</>
+                        : <>No published products, categories, or pages matched <q>{query}</q>.</>}
                 </p>
               ) : (
                 <ul class="search-results__list">
@@ -173,6 +179,12 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
                     </li>
                   ))}
                 </ul>
+              )}
+              {(cursor || nextHref) && (
+                <nav class="search-results__paging" aria-label="Search result pages">
+                  {cursor && <a href={firstHref}>First results</a>}
+                  {nextHref && <a href={nextHref} rel="next">Next results</a>}
+                </nav>
               )}
             </div>
           ) : (
@@ -389,6 +401,26 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
     font-size: 0.78rem;
     font-weight: 800;
     text-transform: uppercase;
+  }
+  .search-results__paging {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.25rem;
+    margin-top: 1rem;
+    border-top: 1px solid var(--store-line);
+    padding-top: 0.5rem;
+  }
+  .search-results__paging a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    color: var(--store-ink);
+    font-weight: 700;
+    text-underline-offset: 0.2em;
+  }
+  .search-results__paging a:focus-visible {
+    outline: 3px solid var(--store-ink);
+    outline-offset: 2px;
   }
   .search-results__list {
     list-style: none;
