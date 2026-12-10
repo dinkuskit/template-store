@@ -107,6 +107,8 @@ Restart and confirm Sections shows Home opener. `pnpm search:upgrade` enables FT
 
 A running store does the `pnpm search:upgrade` part itself: on the first request after a deploy it runs the storefront upgrades its database (D1 on Cloudflare, SQLite locally) has not recorded, the way EmDash runs its own migrations. A brand-new store waits until EmDash has seeded it, so it keeps the seed's schema as is. `pnpm search:upgrade` reruns every step on a local database, which also repairs one. See [Existing installations](docs/v1-setup.md#existing-installations).
 
+Full storefront search leaves off-shop products out of the results. If they fill the first search page, the store checks one more page and offers **Next results** while more matches may remain. Shoppers can press Enter in the instant search to open these full results.
+
 ## Editorial query cards
 
 A shop owner can add a versioned Query Card to Pages `layout` to list at most
