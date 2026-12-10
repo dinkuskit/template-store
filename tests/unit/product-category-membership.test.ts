@@ -20,6 +20,29 @@ it("follows a reference cursor even when no public categories resolved on the fi
   ]);
 });
 
+it("reads only the selected product for a detail view, without dropping other catalog records", async () => {
+  const mug = { id: "camp-mug", data: { title: "Camp mug" } };
+  const pouch = { id: "trail-pouch", data: { title: "Trail pouch" } };
+  const entries = [mug, pouch];
+  const select = (id: string) => id === mug.id;
+  readReferences.mockReset().mockImplementation(async (_collection, id, _field, { cursor }) => {
+    if (id === pouch.id) return { entries: [{ id: "trail-bags" }] };
+    return cursor ? { entries: [{ id: "camp-kitchen" }] } : { entries: [], nextCursor: "next" };
+  });
+
+  const [selected, sibling] = await hydrateProductCollectionMembership(entries, select);
+  expect(readReferences.mock.calls).toEqual([
+    ["products", "camp-mug", "categories", { cursor: undefined }],
+    ["products", "camp-mug", "categories", { cursor: "next" }],
+  ]);
+  expect(selected).toEqual({ ...mug, data: { ...mug.data, categories: ["camp-kitchen"] } });
+  expect(sibling).toBe(pouch);
+
+  readReferences.mockClear();
+  expect(await hydrateProductCollectionMembership(entries, () => false)).toEqual(entries);
+  expect(readReferences).not.toHaveBeenCalled();
+});
+
 it("does not repeat a category or follow the same cursor twice", async () => {
   readReferences.mockReset()
     .mockResolvedValueOnce({ entries: [{ id: "camp-kitchen" }], nextCursor: "next" })
