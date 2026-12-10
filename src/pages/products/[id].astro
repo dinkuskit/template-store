@@ -28,7 +28,12 @@ import { ProductRating, ProductReviews } from "../../features/product-reviews/ui
 import "../../features/store-shell/global.css";
 
 const productCollection = await getEmDashCollection<"products", Record<string, unknown>>("products", { status: "published" });
-const products = { ...productCollection, entries: await hydrateProductCollectionMembership(productCollection.entries) };
+// The detail page only shows this product's category. Keep the other entries
+// for catalog validation, but don't read their references on every visit.
+const products = { ...productCollection, entries: await hydrateProductCollectionMembership(
+  productCollection.entries,
+  (id) => productPath(id) === Astro.url.pathname,
+) };
 const categoryEntries = await getEmDashCollection<"categories", Record<string, unknown>>("categories", { status: "published" });
 // Commerce keeps which page sells each product (template-no-commerce-box-20261029): this page's product is
 // found by the page's entry id; the store never reads an older store's field (template-drop-older-store-box-20261101).

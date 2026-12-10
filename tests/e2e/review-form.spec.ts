@@ -99,6 +99,49 @@ test("the emailed link opens a plain form, keeps one review per product and keep
   console.log(JSON.stringify({ project: testInfo.project.name, trace }));
 });
 
+test.describe("script-free review correction", () => {
+  test.use({ javaScriptEnabled: false });
+
+  test("a refused review brings keyboard focus to the reason and keeps the draft", async ({ page }, testInfo) => {
+    requireReviews();
+    const tag = tagOf(testInfo.project.name);
+    const mug = `correction-mug-${tag}`;
+    const order = seedAskedOrder(`correction-${tag}`, [{ productId: mug, productName: "Camp mug" }]);
+    expect((await page.goto(order.link(mug)))?.status()).toBe(200);
+    await expect(page.locator("[data-review-error]")).toHaveCount(0);
+    const stars = page.getByRole("radio", { name: "4 of 5, Very good" });
+    const body = page.getByLabel("Your review (optional)");
+    const name = page.getByLabel("Name shown with your review");
+    await stars.check();
+    // A pasted note can contain an invisible control character rejected by Reviews.
+    await body.fill("Good\u007f handle.");
+    await name.fill("Camp cook");
+    const submit = async () => {
+      const [response] = await Promise.all([
+        page.waitForResponse((result) => result.request().method() === "POST"),
+        page.getByRole("button", { name: "Send review" }).press("Enter"),
+      ]);
+      return response;
+    };
+    expect((await submit()).status()).toBe(422);
+    const refusal = page.getByRole("alert");
+    await expect(refusal).toHaveAttribute("data-review-error", "CHARS");
+    await expect(body).toHaveValue("Good\u007f handle.");
+    await expect(name).toHaveValue("Camp cook");
+    await expect(stars).toBeChecked();
+    expect(keptReviews(order.orderId)).toHaveLength(0);
+    await expect(refusal).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(stars).toBeFocused();
+
+    await body.fill("Good handle.");
+    expect((await submit()).status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Thank you for your review");
+    expect(keptReviews(order.orderId)).toHaveLength(1);
+    expect(keptReviews(order.orderId)[0]).toMatchObject({ stars: 4, body: "Good handle.", name: "Camp cook" });
+  });
+});
+
 test("refused posts keep nothing, and the longest allowed review is kept whole", async ({ page }, testInfo) => {
   test.setTimeout(240_000);
   await warm(page);

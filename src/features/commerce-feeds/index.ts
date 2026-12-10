@@ -3,7 +3,6 @@ import { getDb } from "emdash/runtime";
 import {
   buildGoogleMerchantFeed,
   buildMetaCatalogFeed,
-  type ProductFeedFacts,
 } from "@dinkuskit/commerce/features/feeds";
 import {
   readInstalledCommerceCatalog,
@@ -13,6 +12,7 @@ import type { PublicCommerceProduct } from "../commerce-catalog/index.js";
 import { resolveCommerceImage } from "../commerce-catalog/media.js";
 import { canonicalProductPath, commercePageLinks, readProductEntries } from "../store-shell/product-routes.js";
 import { canonicalUrl } from "../store-shell/structured-data.js";
+import type { AgentProductFeedFacts } from "./agent-feeds.js";
 
 export interface CommerceFeedContext extends InstalledCatalogContext {
   /** Same `Astro.site` value the product page uses for its canonical link. */
@@ -27,13 +27,8 @@ async function publishedLinks(links: ReadonlyMap<string, string>) {
   return readProductEntries(productsCollection.entries, categories.entries, links).products;
 }
 
-/**
- * Native installs do not receive channel eligibility on `catalog/public`.
- * The public feeds export reads the same eligibility record the authenticated
- * `catalog-items/set-feed-eligibility` route writes. Shipping/registry stays
- * on the public projection and does not open this collection.
- */
-function catalogProduct(product: PublicCommerceProduct): ProductFeedFacts["product"] {
+/** Adapt the installed public projection without opening Commerce's storage. */
+function catalogProduct(product: PublicCommerceProduct): AgentProductFeedFacts["product"] {
   const variants = product.variants?.length
     ? {
         schema: "dinkuskit.commerce.product-variants/v1" as const,
@@ -63,7 +58,9 @@ function catalogProduct(product: PublicCommerceProduct): ProductFeedFacts["produ
     ...(product.price.unitMinor
       ? { price: { currency: "USD" as const, minor: product.price.unitMinor } }
       : {}),
-    ...(variants ? { variants } : {}),
+    // Simple items have no picker; their fulfillment came from the concrete default member.
+    // A family must still infer fulfillment from its listable members, not the simple-item fallback.
+    ...(variants ? { variants } : product.fulfillment ? { fulfillment: product.fulfillment } : {}),
     ...(product.gtin ? { gtin: product.gtin } : {}),
     ...(product.mpn ? { mpn: product.mpn } : {}),
     ...(product.brand ? { brand: product.brand } : {}),
@@ -88,12 +85,12 @@ async function publicImageUrls(product: PublicCommerceProduct, context: Commerce
 
 export async function buildInstalledCommerceFeedFacts(
   context: CommerceFeedContext,
-): Promise<ProductFeedFacts[]> {
+): Promise<AgentProductFeedFacts[]> {
   const products = await readInstalledCommerceCatalog(context);
   // Commerce keeps which page sells each product (template-no-commerce-box-20261029).
   const links = await publishedLinks(commercePageLinks(products));
   const byCommerceId = new Map(links.map((entry) => [entry.commerceItemId, entry]));
-  const facts: ProductFeedFacts[] = [];
+  const facts: AgentProductFeedFacts[] = [];
   for (const product of products) {
     const entry = byCommerceId.get(product.id);
     // A catalog item with no published CMS page has no canonical storefront URL.
