@@ -24,7 +24,11 @@ import {
   playgroundCheckoutConfigured,
   withCheckoutVisitor,
 } from "./features/playground-checkout/payments-port.js";
-import { playgroundAttemptBelongsToVisitor } from "./features/playground-checkout/binding-auth.js";
+import {
+  bindPlaygroundAttemptIfAbsent,
+  isZeroDollarCompletedCheckout,
+  playgroundAttemptBelongsToVisitor,
+} from "./features/playground-checkout/binding-auth.js";
 import { playgroundCheckoutBindingsFor } from "./features/playground-checkout/binding-store.js";
 import { storedUser, withProductOnSale, type OnSaleRuntime } from "./features/product-on-sale/index.js";
 import { isStorefrontPath, siteIsStaging, withStagingRobots } from "./features/site-visibility/index.js";
@@ -233,9 +237,15 @@ const storeRequest = defineMiddleware(async (context, next) => {
     const sessionId = context.cookies.get("emdash_playground")?.value ?? "";
     const response = await withCheckoutVisitor(clientIp ?? "", sessionId, async () => {
       const commerceResponse = await next();
-      // A cart read is also the status check: a paid order shows only to the visitor who paid.
-      if (checkoutKind === "cart") {
-        return authorizePlaygroundStatusResponse(commerceResponse, sessionId, playgroundBindings, playgroundEnv);
+      // A cart read is also the status check; start can also finish a $0 order directly without Payments.
+      if (checkoutKind === "cart" || checkoutKind === "start") {
+        return authorizePlaygroundCheckoutResponse(
+          commerceResponse,
+          sessionId,
+          playgroundBindings,
+          playgroundEnv,
+          checkoutKind === "start",
+        );
       }
       return commerceResponse;
     }, playgroundBindings);
@@ -409,13 +419,19 @@ type PublicPluginResult = {
 };
 type PublicPluginDispatcher = (pluginId: string, method: string, path: string, request: Request) => Promise<PublicPluginResult>;
 
-/** A terminal status is shown only to the visitor whose session started that payment. */
-async function authorizePlaygroundStatusResponse(
+/**
+ * A terminal checkout status is shown only to the visitor whose session owns the attempt.
+ * On `start`, a completed $0 order (which bypasses Payments) binds the starting visitor
+ * atomically if absent before enforcing ownership.
+ */
+async function authorizePlaygroundCheckoutResponse(
   response: Response,
   sessionId: string,
   bindings: Parameters<typeof playgroundAttemptBelongsToVisitor>[2],
   env: Record<string, unknown>,
+  allowZeroDollarBind: boolean,
 ): Promise<Response> {
+  if (allowZeroDollarBind && !response.ok) return response;
   try {
     const body = await response.clone().json() as {
       data?: { checkout?: { state?: unknown; attemptId?: unknown; order?: unknown } };
@@ -424,8 +440,13 @@ async function authorizePlaygroundStatusResponse(
     const checkout = body.data?.checkout ?? body.checkout;
     const terminal = checkout?.state === "paid" || checkout?.order !== null && checkout?.order !== undefined;
     if (!terminal) return response;
-    if (typeof checkout?.attemptId !== "string" ||
-        !(await playgroundAttemptBelongsToVisitor(checkout.attemptId, sessionId, bindings, env))) {
+    if (typeof checkout?.attemptId !== "string") {
+      return checkoutJsonError(403, "Checkout visitor session is not authorized.");
+    }
+    if (allowZeroDollarBind && isZeroDollarCompletedCheckout(checkout)) {
+      await bindPlaygroundAttemptIfAbsent(checkout.attemptId, sessionId, bindings, env);
+    }
+    if (!(await playgroundAttemptBelongsToVisitor(checkout.attemptId, sessionId, bindings, env))) {
       return checkoutJsonError(403, "Checkout visitor session is not authorized.");
     }
     return response;

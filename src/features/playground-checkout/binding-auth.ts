@@ -70,6 +70,74 @@ export function playgroundNow(env: Record<string, unknown> = (globalThis as {
   return Number.isFinite(override) ? override : Date.now();
 }
 
+export const ZERO_DOLLAR_BINDING_TTL_MS = 24 * 60 * 60_000;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isZeroMoney(value: unknown): boolean {
+  return isRecord(value)
+    && typeof value.currency === "string"
+    && value.currency.length > 0
+    && value.currency.length <= 16
+    && typeof value.minor === "string"
+    && value.minor === "0";
+}
+
+/**
+ * True only when a checkout projection is a completed ($0) order with no payment redirect.
+ * Every present total field must agree on zero minor units, and at least one total must be present.
+ */
+export function isZeroDollarCompletedCheckout(checkout: unknown): boolean {
+  if (!isRecord(checkout)) return false;
+  if (checkout.state !== "paid") return false;
+  if (typeof checkout.attemptId !== "string" || checkout.attemptId.length === 0) return false;
+  if (checkout.redirectUrl !== null && checkout.redirectUrl !== undefined) return false;
+  if (!isRecord(checkout.order)) return false;
+  const order = checkout.order;
+  const totals: unknown[] = [];
+  if (order.total !== undefined && order.total !== null) totals.push(order.total);
+  if (checkout.total !== undefined && checkout.total !== null) totals.push(checkout.total);
+  if (isRecord(checkout.pricing) && checkout.pricing.finalTotal !== undefined && checkout.pricing.finalTotal !== null) {
+    totals.push(checkout.pricing.finalTotal);
+  }
+  if (isRecord(order.pricing) && order.pricing.finalTotal !== undefined && order.pricing.finalTotal !== null) {
+    totals.push(order.pricing.finalTotal);
+  }
+  return totals.length > 0 && totals.every(isZeroMoney);
+}
+
+/**
+ * Atomically binds an unbound attempt to the starting visitor session (insert-if-absent).
+ * Never overwrites another visitor's binding or resurrects an expired binding.
+ */
+export async function bindPlaygroundAttemptIfAbsent(
+  attemptId: string,
+  sessionId: string,
+  bindings?: PlaygroundCheckoutBindingStore,
+  env?: Record<string, unknown>,
+  ttlMs: number = ZERO_DOLLAR_BINDING_TTL_MS,
+): Promise<boolean> {
+  if (!bindings || !attemptId || !sessionId || !Number.isFinite(ttlMs) || ttlMs <= 0) return false;
+  const existing = await bindings.get(attemptId);
+  const now = playgroundNow(env);
+  if (existing) {
+    return existing.sessionId === sessionId && existing.expiresAt > now;
+  }
+  const record: PlaygroundCheckoutBindingRecord = {
+    recordKind: "playground-checkout-binding",
+    attemptId,
+    sessionId,
+    expiresAt: now + ttlMs,
+  };
+  const written = await bindings.compareAndSet(attemptId, null, record);
+  if (written.applied) return true;
+  const current = await bindings.get(attemptId);
+  const nowAfter = playgroundNow(env);
+  return Boolean(current && current.sessionId === sessionId && current.expiresAt > nowAfter);
+}
+
 export async function playgroundAttemptBelongsToVisitor(
   attemptId: string,
   sessionId: string,

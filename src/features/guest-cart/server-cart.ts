@@ -18,6 +18,8 @@ import { GUEST_CART_MAX_LINES, GUEST_CART_MAX_QUANTITY } from "./intent.js";
 import { checkoutLimited, playgroundCheckoutConfigured, visitorIp } from "../playground-checkout/index.js";
 import { withCheckoutVisitor } from "../playground-checkout/payments-port.js";
 import {
+  bindPlaygroundAttemptIfAbsent,
+  isZeroDollarCompletedCheckout,
   playgroundAttemptBelongsToVisitor,
   playgroundCheckoutBindingsFromLocals,
 } from "../playground-checkout/binding-auth.js";
@@ -228,8 +230,23 @@ async function callCommerce(
   const value = unwrap(raw) as { cart?: unknown };
   const cart = value.cart === undefined ? null : parseCart(value.cart);
   if (value.cart !== undefined && !cart) return { ok: false, code: "UNAVAILABLE" };
-  if (isPlayground(ctx.locals) && !(await playgroundSeesCheckout(ctx, parsed.checkout))) {
-    return { ok: false, code: "UNAVAILABLE" };
+  if (isPlayground(ctx.locals)) {
+    const isStart = route === "start" || route === "addons";
+    if (isStart && isZeroDollarCompletedCheckout(parsed.checkout) && parsed.checkout.attemptId) {
+      try {
+        await bindPlaygroundAttemptIfAbsent(
+          parsed.checkout.attemptId,
+          ctx.cookies.get("emdash_playground")?.value ?? "",
+          playgroundCheckoutBindingsFromLocals(ctx.locals),
+          envOf(ctx.locals),
+        );
+      } catch {
+        return { ok: false, code: "UNAVAILABLE" };
+      }
+    }
+    if (!(await playgroundSeesCheckout(ctx, parsed.checkout))) {
+      return { ok: false, code: "UNAVAILABLE" };
+    }
   }
   return {
     ok: true,
