@@ -199,13 +199,15 @@ const defaultProvenance = `Transactional facts remain in Commerce${isProofRoute 
             <div class="store-footer__fallback-widgets">
               <div class="store-footer__stamp-card">
                 <h2 class="store-footer__heading">Search catalog</h2>
-                <form class="widget-search" method="get" action="/search" role="search">
+                <form class="widget-search" method="get" action="/search" role="search" aria-label="Footer search">
+                  <label class="store-sr-only" for="store-footer-search-input">Search products</label>
                   <input
+                    id="store-footer-search-input"
                     class="widget-search__input"
                     type="search"
                     name="q"
                     placeholder="Search products..."
-                    aria-label="Search"
+                    aria-label="Search products"
                   />
                   <button class="widget-search__button" type="submit">GO</button>
                 </form>

@@ -68,7 +68,7 @@ if (!composed && import.meta.env.DEV) {
   <body data-storefront-profile={profile}>
     {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>}
     <StoreHeader profile={profile} />
-    <main>
+    <main id="main-content" tabindex="-1">
       {
         layout?.length ? (
           <div class="cms-composition" data-cms-composition data-layout="blocks">

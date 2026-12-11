@@ -97,7 +97,7 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
       </div>
     )}
     <StoreHeader profile={profile} />
-    <main class="search-page" data-search-page>
+    <main id="main-content" tabindex="-1" class="search-page" data-search-page>
       <div class="search-vault">
         <aside class="search-rail" aria-label="Search scope and shortcuts">
           <p class="search-rail__eyebrow">EmDash FTS5 Discovery</p>
@@ -106,20 +106,21 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
             Instant live search and server-rendered FTS5 results across published products, product categories, and storefront pages.
           </p>
 
-          <form method="get" action="/search" class="search-pill-bar" role="search" data-search-form>
+          <form method="get" action="/search" class="search-pill-bar" role="search" aria-label="Catalog search" data-search-form>
+            <label class="store-sr-only" for="store-search-query">Search products</label>
             <input
               id="store-search-query"
               type="search"
               name="q"
               value={query}
               placeholder="Search products..."
-              aria-label="Search query"
+              aria-label="Search products"
             />
             <button type="submit">Search</button>
           </form>
 
-          <div class="search-rail__live" data-live-search-stage>
-            <span class="search-rail__live-label">Instant dropdown (&lt;LiveSearch /&gt;)</span>
+          <div class="search-rail__live" role="search" aria-labelledby="store-live-search-label" data-live-search-stage>
+            <span id="store-live-search-label" class="search-rail__live-label">Instant dropdown (&lt;LiveSearch /&gt;)</span>
             <LiveSearch
               placeholder="Type to see suggestions"
               collections={searchableCollections}
@@ -205,6 +206,12 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
       </div>
     </main>
     <StoreFooter profile={profile} />
+    <script>
+      const liveInput = document.querySelector<HTMLInputElement>("[data-live-search-stage] .emdash-live-search-input");
+      if (liveInput && !liveInput.getAttribute("aria-label") && !liveInput.getAttribute("aria-labelledby")) {
+        liveInput.setAttribute("aria-labelledby", "store-live-search-label");
+      }
+    </script>
   </body>
 </html>
 <style>

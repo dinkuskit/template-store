@@ -37,7 +37,7 @@ const canonical = entry ? canonicalUrl(`/${slug}`, Astro.site, Astro.url) : null
   </head>
   <body data-storefront-profile={profile}>
     <StoreHeader profile={profile} />
-    <main class="cms-page" data-cms-page={entry ? slug : undefined}>
+    <main id="main-content" tabindex="-1" class="cms-page" data-cms-page={entry ? slug : undefined}>
       {entry ? (
         <>
           {layout.length === 0 && <h1 class="cms-page__title">{title}</h1>}
