@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { lookUpOrder, orderLookupView, ORDER_LOOKUP_TEXT } from "../../src/features/order-lookup/index.js";
 import { COMMERCE_REGISTRY_RUNTIME_ID } from "../../src/features/guest-cart/checkout-protocol.js";
+import { confirmedOrderView } from "../../src/features/guest-cart/order-view.js";
 
 const STORE = "https://store.example.test";
 
@@ -53,6 +54,16 @@ function page(answer: unknown, { form = "orderNumber=%231004&email=Pat%40Example
     body: form,
   });
   return { ctx: { locals, request, url: new URL(request.url) }, calls };
+}
+
+function confirmationTotals(pricing: Record<string, unknown>, total = ORDER.total) {
+  return confirmedOrderView({
+    state: "paid",
+    attemptId: "attempt_1004",
+    total,
+    pricing,
+    order: { orderId: ORDER.orderId, total, lines: [{ id: "item-tee-m", name: "Trail Tee", quantity: 2, unitPrice: { currency: "USD", minor: "1500" } }] },
+  } as never)?.totals;
 }
 
 describe("order lookup page", () => {
@@ -186,5 +197,48 @@ describe("order lookup page", () => {
       { label: "Shipping", amount: "Free" },
       { label: "Total", amount: "$37.00" },
     ]);
+  });
+
+  it("shows sales tax between Shipping and Total on a taxed order, matching /checkout/success", () => {
+    const pricing = {
+      ...ORDER.pricing,
+      tax: { currency: "USD", minor: "293" },
+      finalTotal: { currency: "USD", minor: "3993" },
+    };
+    const total = { currency: "USD", minor: "3993" };
+    const expected = [
+      { label: "Subtotal", amount: "$30.00" },
+      { label: "Shipping", amount: "$7.00" },
+      { label: "Tax", amount: "$2.93" },
+      { label: "Total", amount: "$39.93" },
+    ];
+    expect(orderLookupView({ ...ORDER, total, pricing })?.totals).toEqual(expected);
+    expect(confirmationTotals(pricing, total)).toEqual(expected);
+  });
+
+  it("matches /checkout/success for untaxed orders, taxTotal fallback, $0.00 taxed orders, and malformed tax", () => {
+    // Untaxed order (Commerce omits pricing.tax): no Tax row.
+    expect(orderLookupView(ORDER)?.totals).toEqual(confirmationTotals(ORDER.pricing));
+    expect(orderLookupView(ORDER)?.totals.map((row) => row.label)).toEqual(["Subtotal", "Shipping", "Total"]);
+
+    // Legacy taxTotal fallback when pricing.tax is absent.
+    const withTaxTotal = { ...ORDER.pricing, taxTotal: { currency: "USD", minor: "293" }, finalTotal: { currency: "USD", minor: "3993" } };
+    const taxedTotal = { currency: "USD", minor: "3993" };
+    expect(orderLookupView({ ...ORDER, total: taxedTotal, pricing: withTaxTotal })?.totals).toEqual(confirmationTotals(withTaxTotal, taxedTotal));
+
+    // Taxed order with $0.00 tax: Commerce only sets pricing.tax when a tax answer priced the order.
+    const zeroTaxed = { ...ORDER.pricing, tax: { currency: "USD", minor: "0" } };
+    expect(orderLookupView({ ...ORDER, pricing: zeroTaxed })?.totals).toEqual(confirmationTotals(zeroTaxed));
+    expect(orderLookupView({ ...ORDER, pricing: zeroTaxed })?.totals).toEqual([
+      { label: "Subtotal", amount: "$30.00" },
+      { label: "Shipping", amount: "$7.00" },
+      { label: "Tax", amount: "$0.00" },
+      { label: "Total", amount: "$37.00" },
+    ]);
+
+    // Malformed pricing.tax is omitted safely without dropping the order view.
+    const malformed = { ...ORDER.pricing, tax: { currency: "USD", minor: "bad" } };
+    expect(orderLookupView({ ...ORDER, pricing: malformed })?.totals).toEqual(confirmationTotals(malformed));
+    expect(orderLookupView({ ...ORDER, pricing: malformed })?.totals.map((row) => row.label)).toEqual(["Subtotal", "Shipping", "Total"]);
   });
 });
