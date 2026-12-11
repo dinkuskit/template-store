@@ -8,6 +8,7 @@ import { installStorefrontWebMcp } from "./webmcp.js";
  * like Shopify's Section Rendering, and reads the item count from the readable cookie with no request.
  */
 const BOUND = Symbol.for("dinkuskit.server-cart.bound");
+const pendingAdds = new WeakSet<HTMLFormElement>();
 
 export function readCartCount(cookie: string = typeof document === "undefined" ? "" : document.cookie): number {
   const match = new RegExp(`(?:^|;\\s*)${CART_COUNT_COOKIE_NAME}=(\\d{1,4})(?:;|$)`, "u").exec(cookie);
@@ -47,7 +48,10 @@ function setStatus(form: Element, message: string, isError: boolean): void {
 
 async function submitAdd(form: HTMLFormElement, submitter: HTMLElement | null): Promise<void> {
   const button = submitter instanceof HTMLButtonElement ? submitter : form.querySelector<HTMLButtonElement>("button[type=submit]");
-  if (button) button.disabled = true;
+  if (pendingAdds.has(form) || button?.disabled) return;
+  // A native disabled button drops focus. Keep it focusable while guarding repeat submissions here.
+  pendingAdds.add(form);
+  button?.setAttribute("aria-disabled", "true");
   // Clear prior message before the network round-trip so consecutive adds still announce in the mounted live region.
   setStatus(form, "", false);
   try {
@@ -70,7 +74,8 @@ async function submitAdd(form: HTMLFormElement, submitter: HTMLElement | null): 
     // The answer was lost, so the add may have been saved. Sending it again could add it twice: point to the cart instead.
     setStatus(form, "We could not tell whether that was added. Check your cart before adding it again.", true);
   } finally {
-    if (button) button.disabled = false;
+    button?.removeAttribute("aria-disabled");
+    pendingAdds.delete(form);
   }
 }
 
