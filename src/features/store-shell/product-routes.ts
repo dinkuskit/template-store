@@ -1,4 +1,5 @@
 import { getEmDashReferences } from "emdash";
+import { sql, type Kysely } from "kysely";
 import type { PublicCommerceProduct } from "../commerce-catalog/index.js";
 import { readInstalledCommerceProduct, type InstalledCatalogContext } from "../commerce-catalog/installed.js";
 import { offersCheckout, type CheckoutGateInput } from "../playground-checkout/index.js";
@@ -30,21 +31,171 @@ export type ProductCollection = Readonly<{
 }>;
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const PRODUCT_CATEGORIES_RELATION = "product_categories";
 
-/** Read every reference page for the entries this view will render. Keep other entries for catalog validation. */
+type ContentRecord = Readonly<{ id: string; data: Record<string, unknown> }>;
+
+export type HydrateProductMembershipOptions = Readonly<{
+  /** Published category entries to map against; enables one batched relation query on public reads. */
+  categories?: readonly ContentRecord[];
+  /** Optional entry filter; unselected entries are returned untouched. */
+  include?: (id: string) => boolean;
+  /** Optional Kysely database handle (defaults to the EmDash runtime DB). */
+  db?: unknown;
+}>;
+
+type ReferenceEdgeRow = Readonly<{
+  parent_group: string;
+  child_group: string;
+}>;
+
+function translationGroupOf(entry: ContentRecord): string | null {
+  const value = entry.data.translationGroup;
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+async function isDraftOrPreviewRequest(): Promise<boolean> {
+  try {
+    const emdashModule = await import("emdash");
+    const ctx = typeof emdashModule.getRequestContext === "function"
+      ? emdashModule.getRequestContext()
+      : undefined;
+    return ctx?.editMode === true || ctx?.preview !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve product-to-category edges in one query against `_emdash_content_references`.
+ * Returns `null` when edit/preview staged references may apply, translation groups are
+ * absent, or the runtime database is unavailable, letting the caller fall back safely.
+ */
+async function readBatchedProductCategories(
+  entries: readonly ContentRecord[],
+  selected: readonly boolean[],
+  categories: readonly ContentRecord[],
+  providedDb?: unknown,
+): Promise<readonly ContentRecord[] | null> {
+  if (await isDraftOrPreviewRequest()) return null;
+
+  const categorySlugsByGroup = new Map<string, string[]>();
+  for (const category of categories) {
+    const group = translationGroupOf(category);
+    if (!group) return null;
+    const slugs = categorySlugsByGroup.get(group);
+    if (slugs) {
+      if (!slugs.includes(category.id)) slugs.push(category.id);
+    } else {
+      categorySlugsByGroup.set(group, [category.id]);
+    }
+  }
+
+  const selectedGroups = new Set<string>();
+  for (let index = 0; index < entries.length; index++) {
+    if (!selected[index]) continue;
+    const group = translationGroupOf(entries[index]!);
+    if (!group) return null;
+    selectedGroups.add(group);
+  }
+
+  let db = providedDb;
+  if (!db) {
+    try {
+      db = await (await import("emdash/runtime")).getDb();
+    } catch {
+      return null;
+    }
+  }
+  if (!db) return null;
+
+  const kyselyDb = db as Kysely<never>;
+  const onlyParentGroup = categorySlugsByGroup.size === 1
+    ? categorySlugsByGroup.keys().next().value
+    : undefined;
+
+  let rows: readonly ReferenceEdgeRow[];
+  try {
+    const parentFilter = onlyParentGroup ? sql`and cr.parent_group = ${onlyParentGroup}` : sql``;
+    rows = (await sql<ReferenceEdgeRow>`
+      select cr.parent_group, cr.child_group
+      from _emdash_content_references cr
+      inner join _emdash_relations r on r.id = cr.relation_id
+      where r.slug = ${PRODUCT_CATEGORIES_RELATION}
+        and r.parent_collection = 'categories'
+        and r.child_collection = 'products'
+        ${parentFilter}
+      order by cr.id asc
+    `.execute(kyselyDb)).rows;
+  } catch {
+    return null;
+  }
+
+  const membershipsByChildGroup = new Map<string, Set<string>>();
+  for (const row of rows) {
+    if (!selectedGroups.has(row.child_group)) continue;
+    const slugs = categorySlugsByGroup.get(row.parent_group);
+    if (!slugs) continue;
+    let memberships = membershipsByChildGroup.get(row.child_group);
+    if (!memberships) {
+      memberships = new Set<string>();
+      membershipsByChildGroup.set(row.child_group, memberships);
+    }
+    for (const slug of slugs) memberships.add(slug);
+  }
+
+  return entries.map((entry, index) => {
+    if (!selected[index]) return entry;
+    const group = translationGroupOf(entry)!;
+    const memberships = membershipsByChildGroup.get(group);
+    return {
+      ...entry,
+      data: { ...entry.data, categories: memberships ? [...memberships] : [] },
+    };
+  });
+}
+
+/**
+ * Hydrate category membership for the entries this view will render.
+ * Passing published `categories` resolves memberships in a single batched query on public
+ * requests; passing a predicate (like the product detail page) reads only matching entries.
+ */
 export async function hydrateProductCollectionMembership(
-  entries: readonly { id: string; data: Record<string, unknown> }[],
-  include: (id: string) => boolean = () => true,
-): Promise<readonly { id: string; data: Record<string, unknown> }[]> {
-  return Promise.all(entries.map(async (entry) => {
-    if (!include(entry.id)) return entry;
+  entries: readonly ContentRecord[],
+  includeOrOptions: ((id: string) => boolean) | HydrateProductMembershipOptions = () => true,
+): Promise<readonly ContentRecord[]> {
+  const options: HydrateProductMembershipOptions = typeof includeOrOptions === "function"
+    ? { include: includeOrOptions }
+    : includeOrOptions;
+  const include = options.include ?? (() => true);
+  const selected = entries.map((entry) => include(entry.id));
+  if (!selected.some(Boolean)) return entries;
+
+  if (options.categories !== undefined) {
+    if (options.categories.length === 0) {
+      return entries.map((entry, index) =>
+        selected[index] ? { ...entry, data: { ...entry.data, categories: [] } } : entry,
+      );
+    }
+    const batched = await readBatchedProductCategories(entries, selected, options.categories, options.db);
+    if (batched) return batched;
+  }
+
+  const allowedCategories = options.categories
+    ? new Set(options.categories.map((category) => category.id))
+    : null;
+
+  return Promise.all(entries.map(async (entry, index) => {
+    if (!selected[index]) return entry;
     const memberships = new Set<string>();
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
     do {
       const page = await getEmDashReferences("products", entry.id, "categories", { cursor });
       if (page.error) break;
-      for (const category of page.entries) memberships.add(category.id);
+      for (const category of page.entries) {
+        if (!allowedCategories || allowedCategories.has(category.id)) memberships.add(category.id);
+      }
       // A page can be empty after EmDash hides draft references and still have a next cursor.
       cursor = page.nextCursor;
       if (!cursor || seenCursors.has(cursor)) break;
