@@ -135,7 +135,7 @@ const hasDestination = Boolean(order && (order.email || order.recipient || order
   {result.kind === "confirming" && (
     <div class="guest-checkout-confirm-controls" data-guest-checkout-confirm-controls>
       <a class="guest-checkout-check-now" data-guest-checkout-status-retry href={result.refreshUrl}>Check now</a>
-      <button type="button" class="guest-checkout-poll-toggle" data-guest-checkout-poll-toggle aria-pressed="false" hidden>Pause auto-check</button>
+      <button type="button" class="guest-checkout-poll-toggle" data-guest-checkout-poll-toggle hidden>Pause auto-check</button>
     </div>
   )}
   <p class="guest-checkout-poll-live" data-guest-checkout-poll-live role="status" aria-live="polite" aria-atomic="true"></p>
