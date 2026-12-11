@@ -9,7 +9,7 @@ import { isCheckoutEnabled, playgroundCheckoutAdmission, showsSandboxCheckoutNot
 import { playgroundCheckoutConfigured, playgroundEnvOf } from "../../features/playground-checkout/payments-port.js";
 import { isDemoCatalogProfile } from "../../features/playground/demo-products.js";
 import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../../features/playground/flat-rate-shipping.js";
-import { storeBannerText } from "../../features/store-shell/checkout-copy.js";
+import { isDemoStoreNoticeEnabled, storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { DEFAULT_CONTACT_REQUIREMENTS } from "../../features/guest-cart/index.js";
 import { loadServerCartPage, openPaymentUrl } from "../../features/guest-cart/server-view.js";
 import { checkoutStartError, readBoundedForm, readContactForm, readContactRequirements, sameStoreRequest, startServerCheckout, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
@@ -27,6 +27,7 @@ const checkoutAdmission = await acquireGuestCheckoutAdmission({
 const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
 const gate = { profile, isPlayground, isDemo: isDemoCatalogProfile(), checkoutEnabled: isCheckoutEnabled() };
 const sandboxCheckout = showsSandboxCheckoutNotice(gate);
+const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 // Only a configured playground session admits checkout; everything else stays closed.
 const playgroundAdmission = playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)));
 const effectiveAdmission = playgroundAdmission ?? checkoutAdmission;
@@ -129,7 +130,7 @@ if (Astro.request.method === "POST") {
     <title>Checkout | {STORE_TITLE}</title>
   </head>
   <body data-storefront-profile={profile}>
-    <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(Boolean(effectiveAdmission))} role="status">{storeBannerText(Boolean(effectiveAdmission))}</div>
+    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(Boolean(effectiveAdmission))} role="status">{storeBannerText(Boolean(effectiveAdmission))}</div>}
     <StoreHeader profile={profile} />
     <main>
       {sandboxCheckout && <SandboxCheckoutNotice />}

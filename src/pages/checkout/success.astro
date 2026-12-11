@@ -6,6 +6,7 @@ import { GuestCheckoutReturn } from "../../features/guest-cart/ui.ts";
 import { STORE_TITLE, readStorefrontProfile } from "../../features/store-shell/index.js";
 import { isCheckoutEnabled, SANDBOX_SESSION_NOTICE, showsSandboxCheckoutNotice } from "../../features/playground-checkout/index.js";
 import { isDemoCatalogProfile } from "../../features/playground/demo-products.js";
+import { isDemoStoreNoticeEnabled } from "../../features/store-shell/checkout-copy.js";
 import { loadCheckoutReturn } from "../../features/guest-cart/server-return.js";
 import "../../features/store-shell/global.css";
 
@@ -30,6 +31,7 @@ const contactHref = (() => {
 Astro.response.headers.set("Cache-Control", "no-store");
 const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
 const sandboxCheckout = showsSandboxCheckoutNotice({ profile, isPlayground, isDemo: isDemoCatalogProfile(), checkoutEnabled: isCheckoutEnabled() });
+const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 // The page is drawn on the server from the cart cookie: only Commerce's durable paid order confirms, and
 // the Stripe session named in the URL is never looked up or trusted (template-thank-you-server-20261113).
 const result = await loadCheckoutReturn({ locals: Astro.locals, request: Astro.request, url: Astro.url, cookies: Astro.cookies })
@@ -46,7 +48,7 @@ if (result.kind === "not-paid") return Astro.redirect(result.redirect, 303);
     {result.kind === "confirming" && <meta http-equiv="refresh" content={`${result.refreshSeconds};url=${result.refreshUrl}`} />}
   </head>
   <body data-storefront-profile={profile}>
-    <div class="store-demo-banner" data-store-demo-banner role="status">Demo checkout &mdash; No real payments or fulfillment.</div>
+    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner role="status">Demo checkout &mdash; No real payments or fulfillment.</div>}
     <StoreHeader profile={profile} />
     <main>
       {sandboxCheckout && <p class="store-sandbox-notice" role="note" data-sandbox-checkout-return>Test mode checkout. {SANDBOX_SESSION_NOTICE}</p>}

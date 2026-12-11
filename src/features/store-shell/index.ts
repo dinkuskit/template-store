@@ -3,6 +3,12 @@ export const STORE_DESCRIPTION =
   "A neutral storefront for EmDash and Commerce.";
 export const PROOF_STORE_DESCRIPTION =
   "A neutral proof storefront for EmDash, Commerce, and Inventory.";
+
+export function resolveStoreBrandTitle(
+  siteSettings?: { title?: string | null } | null,
+): string {
+  return siteSettings?.title?.trim() || STORE_TITLE;
+}
 export {
   formatUsdMinor,
   presentStorefrontPrice,

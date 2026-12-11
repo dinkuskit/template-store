@@ -5,7 +5,7 @@ import StoreHeader from "../features/store-shell/StoreHeader.astro";
 import StoreFooter from "../features/store-shell/StoreFooter.astro";
 import { acquireGuestCheckoutAdmission } from "../features/guest-cart/checkout-admission.js";
 import { playgroundCheckoutAdmission, playgroundCheckoutConfigured, playgroundEnvOf } from "../features/playground-checkout/index.js";
-import { storeBannerText } from "../features/store-shell/checkout-copy.js";
+import { isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
 import {
   STORE_TITLE,
   filterStorefrontSearchHits,
@@ -19,6 +19,7 @@ import "../features/store-shell/global.css";
 
 const profile = readStorefrontProfile();
 const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
+const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 const checkoutAvailable =
   Boolean(playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)))) ||
   Boolean(
@@ -85,14 +86,16 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
     <title>{query ? `Search: ${query} | ${STORE_TITLE}` : `Search | ${STORE_TITLE}`}</title>
   </head>
   <body data-storefront-profile={profile}>
-    <div
-      class="store-demo-banner"
-      data-store-demo-banner
-      data-checkout-available={String(checkoutAvailable)}
-      role="status"
-    >
-      {storeBannerText(checkoutAvailable)}
-    </div>
+    {showDemoBanner && (
+      <div
+        class="store-demo-banner"
+        data-store-demo-banner
+        data-checkout-available={String(checkoutAvailable)}
+        role="status"
+      >
+        {storeBannerText(checkoutAvailable)}
+      </div>
+    )}
     <StoreHeader profile={profile} />
     <main class="search-page" data-search-page>
       <div class="search-vault">

@@ -4,9 +4,12 @@ import { describe, expect, it } from "vitest";
 import {
   catalogGuidanceCopy,
   catalogNoticeText,
+  isDemoStoreNoticeEnabled,
   linkedProductPurchaseNotice,
+  showsDemoStoreNotice,
   storeBannerText,
 } from "../../src/features/store-shell/checkout-copy.js";
+import { STORE_TITLE, resolveStoreBrandTitle } from "../../src/features/store-shell/index.js";
 
 const STOREFRONT_PAGES = [
   "src/pages/index.astro",
@@ -16,25 +19,61 @@ const STOREFRONT_PAGES = [
   "src/pages/categories/[slug].astro",
 ] as const;
 
+const ALL_BANNER_PAGES = [
+  ...STOREFRONT_PAGES,
+  "src/pages/checkout/success.astro",
+  "src/pages/search.astro",
+  "src/pages/track-order.astro",
+  "src/pages/review.astro",
+  "src/pages/proof.astro",
+] as const;
+
 describe("storefront checkout wording", () => {
   it("banner follows installed checkout admission", () => {
     expect(storeBannerText(true)).toBe("Test checkout is available. No live purchases.");
     expect(storeBannerText(false)).toBe("Demo / Test Store — Purchases and checkout are unavailable.");
   });
 
-  it("every storefront page reads checkout admission for its banner", () => {
+  it("gates demo and test-checkout banners behind playground, demo, proof, or test mode", () => {
+    expect(showsDemoStoreNotice({ profile: "shipping", isPlayground: false })).toBe(false);
+    expect(showsDemoStoreNotice({ profile: "shipping", isPlayground: true })).toBe(true);
+    expect(showsDemoStoreNotice({ profile: "proof", isPlayground: false })).toBe(true);
+    expect(showsDemoStoreNotice({ profile: "shipping", isPlayground: false, isDemo: true })).toBe(true);
+    expect(showsDemoStoreNotice({ profile: "shipping", isPlayground: false, proofMode: true })).toBe(true);
+    expect(showsDemoStoreNotice({ profile: "shipping", isPlayground: false, testMode: true })).toBe(true);
+
+    expect(isDemoStoreNoticeEnabled("shipping", {}, {})).toBe(false);
+    expect(isDemoStoreNoticeEnabled("shipping", {}, { DINKUS_PROOF_MODE: "0" })).toBe(false);
+    expect(isDemoStoreNoticeEnabled("shipping", { __playgroundDb: {} }, {})).toBe(true);
+    expect(isDemoStoreNoticeEnabled("proof", {}, {})).toBe(true);
+    expect(isDemoStoreNoticeEnabled("shipping", {}, { DINKUS_STOREFRONT_PROFILE: "proof" })).toBe(true);
+    expect(isDemoStoreNoticeEnabled("shipping", {}, { DINKUS_PROOF_MODE: "1" })).toBe(true);
+    expect(isDemoStoreNoticeEnabled("shipping", {}, { DINKUS_LOCAL_PROOF: "1" })).toBe(true);
+    expect(isDemoStoreNoticeEnabled("shipping", {}, { DINKUS_TEST_MODE: "1" })).toBe(true);
+  });
+
+  it("every storefront page reads checkout admission and gates its demo banner", () => {
     for (const path of STOREFRONT_PAGES) {
       const page = readFileSync(path, "utf8");
       expect(page, path).toContain("acquireGuestCheckoutAdmission");
       expect(page, path).toContain("playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)))");
-      expect(page, path).toMatch(/data-store-demo-banner data-checkout-available=\{String\(/);
+      expect(page, path).toMatch(/\{showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available=\{String\(/);
       expect(page, path).toContain("{storeBannerText(");
       expect(page, path).not.toContain("Synthetic demonstration. Purchases and checkout are unavailable.");
     }
+    for (const path of ALL_BANNER_PAGES) {
+      const page = readFileSync(path, "utf8");
+      expect(page, path).toContain("const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);");
+      expect(page, path).toMatch(/\{showDemoBanner &&[\s\S]*data-store-demo-banner/);
+    }
   });
 
-  it("homepage guidance only mentions checkout when products can be bought", () => {
+  it("homepage guidance omits test-payment wording on ordinary stores and keeps it in demo/proof/playground mode", () => {
     expect(catalogGuidanceCopy("ready", true).detail).toBe(
+      "Eligible products can be added to your cart and checked out.",
+    );
+    expect(catalogGuidanceCopy("ready", true, false).detail).not.toMatch(/test payment/i);
+    expect(catalogGuidanceCopy("ready", true, true).detail).toBe(
       "Eligible products can be added to your cart and checked out with test payments.",
     );
     expect(catalogGuidanceCopy("ready", false).detail).toContain("Checkout is unavailable");
@@ -45,6 +84,28 @@ describe("storefront checkout wording", () => {
     expect(catalogGuidanceCopy("unavailable", true).detail).toContain(
       "Products are not shown until the connected store can be reached",
     );
+    const home = readFileSync("src/pages/index.astro", "utf8");
+    expect(home).toContain("catalogGuidanceCopy(guidanceState, checkoutAvailable, showDemoBanner)");
+  });
+
+  it("resolves header and footer brand title from EmDash site settings and keeps developer file paths out of StoreFooter", () => {
+    expect(resolveStoreBrandTitle({ title: "Cedar & Clay" })).toBe("Cedar & Clay");
+    expect(resolveStoreBrandTitle({ title: "  Northwind Goods  " })).toBe("Northwind Goods");
+    expect(resolveStoreBrandTitle({ title: "   " })).toBe(STORE_TITLE);
+    expect(resolveStoreBrandTitle(null)).toBe(STORE_TITLE);
+    expect(resolveStoreBrandTitle(undefined)).toBe(STORE_TITLE);
+
+    const header = readFileSync("src/features/store-shell/StoreHeader.astro", "utf8");
+    expect(header).toContain("getSiteSettingsWithCacheHint");
+    expect(header).toContain("Astro.cache.set(settingsResult.cacheHint)");
+    expect(header).toContain("resolveStoreBrandTitle(settingsResult?.data)");
+    expect(header).toContain('<a class="store-header__mark" href="/">{brandTitle}</a>');
+    expect(header).not.toContain("DinkusKit / Store");
+
+    const footer = readFileSync("src/features/store-shell/StoreFooter.astro", "utf8");
+    expect(footer).toContain("resolveStoreBrandTitle(siteSettings)");
+    expect(footer).not.toContain("tokens.css");
+    expect(footer).not.toContain("theme.css");
   });
 
   it("catalog footnote stays quiet when checkout works", () => {

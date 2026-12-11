@@ -5,7 +5,7 @@ import { getEmDashCollection, type PortableTextBlock } from "emdash";
 import { Blocks, PortableText, type BlockValue } from "emdash/ui";
 import { acquireGuestCheckoutAdmission } from "../../features/guest-cart/checkout-admission.js";
 import { canAddCommerceProductToCart } from "../../features/guest-cart/index.js";
-import { linkedProductPurchaseNotice, storeBannerText } from "../../features/store-shell/checkout-copy.js";
+import { isDemoStoreNoticeEnabled, linkedProductPurchaseNotice, storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { AddToCart } from "../../features/guest-cart/ui.ts";
 import ProductGallery from "../../features/commerce-catalog/ProductGallery.astro";
 import { productDetailComponents } from "../../features/store-shell/blocks/index.js";
@@ -108,6 +108,7 @@ const isDemo = isDemoCatalogProfile();
 const checkoutEnabled = playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals));
 const offersCart = productPageOffersCart({ profile, isPlayground, isDemo, checkoutEnabled });
 const sandboxCheckout = showsSandboxCheckoutNotice({ profile, isPlayground, isDemo, checkoutEnabled });
+const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 const variants = linkedProduct?.variants ?? [];
 // ?variant=<id> opens the page on that variant, like Shopify (template-cart-size-picker-20261113).
 const askedVariant = Astro.url.searchParams.get("variant");
@@ -216,7 +217,7 @@ const variantJsonLd = productJsonLd && linkedProduct && item && productName && v
     {variantJsonLd && <script type="application/json" data-variant-product-jsonld set:html={jsonLdScript(variantJsonLd)} />}
   </head>
   <body data-storefront-profile={profile}>
-    <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>
+    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>}
     <StoreHeader profile={profile} />
     <main class="product-page">
     <nav class="browse-breadcrumb" aria-label="Breadcrumb"><a href="/">Catalog</a><span aria-hidden="true">/</span>{category && <><a href={categoryPath(category.slug)}>{category.name}</a><span aria-hidden="true">/</span></>}<span aria-current="page">{noLongerAvailable ? "No longer available" : productName ?? "Not found"}</span></nav>

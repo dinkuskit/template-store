@@ -6,7 +6,7 @@ import {
   sanitizeHref,
 } from "emdash";
 import { WidgetArea } from "emdash/ui";
-import { PROOF_DEMONSTRATIONS_PATH, STORE_DESCRIPTION, STORE_TITLE } from "./index.js";
+import { PROOF_DEMONSTRATIONS_PATH, STORE_DESCRIPTION, resolveStoreBrandTitle } from "./index.js";
 import {
   FALLBACK_FOOTER_POLICIES_LINKS,
   FALLBACK_FOOTER_SHOP_LINKS,
@@ -37,7 +37,7 @@ if (settingsResult?.cacheHint && Astro.cache?.enabled) {
   Astro.cache.set(settingsResult.cacheHint);
 }
 const siteSettings = settingsResult?.data ?? null;
-const brandTitle = siteSettings?.title?.trim() || STORE_TITLE;
+const brandTitle = resolveStoreBrandTitle(siteSettings);
 const brandTagline = siteSettings?.tagline?.trim() || STORE_DESCRIPTION;
 
 const shopMenuResult = await getMenuWithCacheHint(FOOTER_SHOP_MENU_NAME).catch(() => null);
@@ -221,7 +221,6 @@ const defaultProvenance = `Transactional facts remain in Commerce${isProofRoute 
     <div class="store-footer__inner store-footer__meta">
       <div class="store-footer__copyright">
         <p>&copy; {new Date().getUTCFullYear()} {brandTitle}. Powered by EmDash &amp; DinkusKit Commerce.</p>
-        <p>Theme tokens via <code>src/styles/tokens.css</code> &middot; Brand overrides in <code>src/styles/theme.css</code></p>
       </div>
 
       <div class="store-theme-dock" data-footer-theme-dock>

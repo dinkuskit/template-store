@@ -16,7 +16,7 @@ import {
   STORE_TITLE,
   readStorefrontProfile,
 } from "../features/store-shell/index.js";
-import { catalogGuidanceCopy, storeBannerText } from "../features/store-shell/checkout-copy.js";
+import { catalogGuidanceCopy, isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
 import { canonicalProductPath, commercePageLinks, hydrateProductCollectionMembership, readProductEntries } from "../features/store-shell/product-routes.js";
 import "../features/store-shell/global.css";
 
@@ -43,8 +43,9 @@ const checkoutAvailable = Boolean(playgroundCheckoutAdmission(isPlayground, play
     runtime: Astro.locals.emdash,
     request: Astro.request,
   }).catch(() => null));
+const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 const guidanceState = catalogUnavailable ? "unavailable" : commerceProducts.length === 0 ? "empty" : "ready";
-const guidance = catalogGuidanceCopy(guidanceState, checkoutAvailable);
+const guidance = catalogGuidanceCopy(guidanceState, checkoutAvailable, showDemoBanner);
 // A store with no published "home" page still greets shoppers with its name
 // and the shop; the seed hint is for developers only.
 const composed = Boolean(layout?.length || content?.length);
@@ -65,7 +66,7 @@ if (!composed && import.meta.env.DEV) {
     <title>{STORE_TITLE}</title>
   </head>
   <body data-storefront-profile={profile}>
-    <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>
+    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>}
     <StoreHeader profile={profile} />
     <main>
       {

@@ -1,14 +1,19 @@
 ---
-import { getMenu } from "emdash";
+import { getMenu, getSiteSettingsWithCacheHint } from "emdash";
 import { GuestCartNav } from "../guest-cart/ui.ts";
 import PlaygroundGuide from "../playground-tour/PlaygroundGuide.astro";
-import { PROOF_DEMONSTRATIONS_PATH } from "./profile.js";
+import { PROOF_DEMONSTRATIONS_PATH, resolveStoreBrandTitle } from "./index.js";
 import { MAIN_MENU_NAME, isCurrentMenuItem, type StoreMenuItem } from "./store-menu.js";
 
 interface Props {
   profile: string;
 }
 const { profile } = Astro.props;
+const settingsResult = await getSiteSettingsWithCacheHint().catch(() => null);
+if (settingsResult?.cacheHint && Astro.cache?.enabled) {
+  Astro.cache.set(settingsResult.cacheHint);
+}
+const brandTitle = resolveStoreBrandTitle(settingsResult?.data);
 // The main menu is EmDash content: the seed creates it and owners edit it in
 // the admin under Menus. A store without it keeps the brand and cart only.
 const menu = await getMenu(MAIN_MENU_NAME).catch(() => null);
@@ -42,7 +47,7 @@ const linkProps = (item: StoreMenuItem) => ({
   })();
 </script>
 <header class="store-header" data-store-header>
-  <a class="store-header__mark" href="/">DinkusKit / Store</a>
+  <a class="store-header__mark" href="/">{brandTitle}</a>
   {items.length > 0 && (
     <button class="store-menu-toggle" type="button" aria-expanded="false" aria-controls="store-main-nav" data-store-menu-toggle hidden>
       <span class="store-menu-toggle__bars" aria-hidden="true"></span>Menu

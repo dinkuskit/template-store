@@ -3,6 +3,41 @@
  * installed checkout admission the cart uses, so the banner, homepage copy and
  * product notices never claim checkout is off when the cart can check out.
  */
+export interface StoreDemoNoticeInput {
+  profile: string;
+  isPlayground: boolean;
+  isDemo?: boolean;
+  proofMode?: boolean;
+  testMode?: boolean;
+}
+
+/**
+ * True only in Playground, demo, proof, or explicit test-mode storefronts.
+ * Ordinary merchant shipping storefronts stay white-label and omit demo and
+ * test-checkout banners.
+ */
+export function showsDemoStoreNotice({
+  profile,
+  isPlayground,
+  isDemo = false,
+  proofMode = false,
+  testMode = false,
+}: StoreDemoNoticeInput): boolean {
+  return isPlayground || profile === "proof" || isDemo || proofMode || testMode;
+}
+
+export function isDemoStoreNoticeEnabled(
+  profile: string,
+  locals: unknown,
+  env: Record<string, unknown> = process.env,
+): boolean {
+  const isPlayground = Boolean((locals as { __playgroundDb?: unknown } | undefined)?.__playgroundDb);
+  const proofMode = env.DINKUS_PROOF_MODE === "1" || env.DINKUS_LOCAL_PROOF === "1";
+  const isDemo = env.DINKUS_STOREFRONT_PROFILE === "proof";
+  const testMode = env.DINKUS_TEST_MODE === "1";
+  return showsDemoStoreNotice({ profile, isPlayground, isDemo, proofMode, testMode });
+}
+
 export function storeBannerText(checkoutAvailable: boolean): string {
   return checkoutAvailable
     ? "Test checkout is available. No live purchases."
@@ -14,6 +49,7 @@ export type CatalogGuidanceState = "unavailable" | "empty" | "ready";
 export function catalogGuidanceCopy(
   state: CatalogGuidanceState,
   checkoutAvailable: boolean,
+  demoNotice = false,
 ): { heading: string; detail: string } {
   if (state === "unavailable") {
     return {
@@ -30,7 +66,9 @@ export function catalogGuidanceCopy(
   return {
     heading: "Browse the current catalog.",
     detail: checkoutAvailable
-      ? "Eligible products can be added to your cart and checked out with test payments."
+      ? demoNotice
+        ? "Eligible products can be added to your cart and checked out with test payments."
+        : "Eligible products can be added to your cart and checked out."
       : "Eligible products can be added to your cart. Checkout is unavailable, so no purchase will be completed.",
   };
 }
