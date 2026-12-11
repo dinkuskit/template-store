@@ -217,7 +217,8 @@ export function hydrateServerCartForms(): void {
   let savingChange = false;
   let redrawAfterSave = false;
   let checkoutAfterSave = false;
-  let latestRedraw: { passive: boolean } | undefined;
+  let cartEpoch = 0;
+  let latestRedraw: { passive: boolean; epoch: number } | undefined;
 
   function hasQuantityDraft(section: Element): boolean {
     return Array.from(section.querySelectorAll<HTMLInputElement>("[data-guest-cart-qty]"))
@@ -233,15 +234,18 @@ export function hydrateServerCartForms(): void {
       return false;
     }
     // A new redraw supersedes older responses, but a tab return never supersedes a mutation redraw.
-    const redraw = { passive };
+    // Capturing cartEpoch and the current [data-guest-cart-body] preserves stale-response rejection
+    // even though the outer <section> stays connected to keep live regions mounted.
+    const capturedBody = section.querySelector("[data-guest-cart-body]");
+    const redraw = { passive, epoch: cartEpoch };
     latestRedraw = redraw;
     try {
       const response = await fetch("/cart", { headers: { accept: "text/html" }, credentials: "same-origin" });
       const next = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("[data-server-cart]");
-      if (latestRedraw !== redraw || (passive && hasQuantityDraft(section))) return false;
+      if (latestRedraw !== redraw || cartEpoch !== redraw.epoch || (passive && hasQuantityDraft(section))) return false;
       if (savingChange) {
         if (!passive) redrawAfterSave = true;
-      } else if (section.isConnected && response.ok && next) {
+      } else if (section.isConnected && (!capturedBody || capturedBody.isConnected) && response.ok && next) {
         replaceCartSection(section, next);
         return true;
       }
@@ -278,6 +282,9 @@ export function hydrateServerCartForms(): void {
       if (!section || checkout) return;
       event.preventDefault();
       savingChange = true;
+      // Invalidate every pre-save refresh so a delayed response cannot overwrite this save after it finishes.
+      cartEpoch += 1;
+      latestRedraw = undefined;
       // Capture before disabling: disabled inputs are not included in form data.
       const action = form.action;
       const body = new FormData(form);

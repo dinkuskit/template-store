@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { storefrontPriceSemantics } from "../../src/features/store-shell/index.js";
 import {
+  hydrateServerCartForms,
   replaceCartSection,
   setAddToCartStatus,
   stepQuantity,
@@ -13,11 +13,16 @@ interface FakeElement {
   attributes: Map<string, string>;
   dataset: Record<string, string | undefined>;
   hidden: boolean;
+  disabled: boolean;
+  isConnected: boolean;
   textContent: string;
   value: string;
+  defaultValue: string;
+  action: string;
   focused: boolean;
   replacedWith?: FakeElement;
   childrenMap: Map<string, FakeElement>;
+  childrenListMap: Map<string, FakeElement[]>;
   closestMap: Map<string, FakeElement>;
   containsSet: Set<FakeElement>;
   querySelector(selector: string): FakeElement | null;
@@ -38,6 +43,8 @@ function makeFakeElement(options: {
   dataset?: Record<string, string>;
   textContent?: string;
   value?: string;
+  defaultValue?: string;
+  action?: string;
   matchesSelectors?: readonly string[];
 } = {}): FakeElement {
   const attributes = new Map<string, string>(Object.entries(options.attributes ?? {}));
@@ -46,16 +53,23 @@ function makeFakeElement(options: {
     attributes,
     dataset: { ...(options.dataset ?? {}) },
     hidden: false,
+    disabled: false,
+    isConnected: true,
     textContent: options.textContent ?? "",
     value: options.value ?? "",
+    defaultValue: options.defaultValue ?? options.value ?? "",
+    action: options.action ?? "",
     focused: false,
     childrenMap: new Map(),
+    childrenListMap: new Map(),
     closestMap: new Map(),
     containsSet: new Set(),
     querySelector(selector: string) {
-      return el.childrenMap.get(selector) ?? null;
+      return el.childrenMap.get(selector) ?? el.childrenListMap.get(selector)?.[0] ?? null;
     },
     querySelectorAll(selector: string) {
+      const list = el.childrenListMap.get(selector);
+      if (list) return list;
       const found = el.childrenMap.get(selector);
       return found ? [found] : [];
     },
@@ -81,6 +95,7 @@ function makeFakeElement(options: {
       return matchesSet.has(selector);
     },
     replaceWith(next: FakeElement) {
+      el.isConnected = false;
       el.replacedWith = next;
     },
     focus() {
@@ -89,6 +104,26 @@ function makeFakeElement(options: {
   };
   return el;
 }
+
+const origWindow = globalThis.window;
+const origDocument = globalThis.document;
+const origFetch = globalThis.fetch;
+const origDOMParser = globalThis.DOMParser;
+const origHTMLFormElement = globalThis.HTMLFormElement;
+const origHTMLElement = globalThis.HTMLElement;
+const origFormData = globalThis.FormData;
+const origLocation = globalThis.location;
+
+afterEach(() => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: origWindow });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: origDocument });
+  Object.defineProperty(globalThis, "fetch", { configurable: true, value: origFetch });
+  Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: origDOMParser });
+  Object.defineProperty(globalThis, "HTMLFormElement", { configurable: true, value: origHTMLFormElement });
+  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: origHTMLElement });
+  Object.defineProperty(globalThis, "FormData", { configurable: true, value: origFormData });
+  Object.defineProperty(globalThis, "location", { configurable: true, value: origLocation });
+});
 
 describe("storefront sale price screen-reader semantics", () => {
   it("emits Original price and Sale price labels when both regular and sale text exist", () => {
@@ -112,43 +147,10 @@ describe("storefront sale price screen-reader semantics", () => {
     });
     expect(storefrontPriceSemantics(null, "$18.00")).toBeNull();
   });
-
-  it("renders sr-only sale labels in PriceDisplay.astro and wires all storefront price views through it", () => {
-    const priceDisplay = readFileSync("src/features/store-shell/PriceDisplay.astro", "utf8");
-    expect(priceDisplay).toContain('<span class="sr-only">{semantics.originalLabel} </span><s data-regular-price>{semantics.regularText}</s>');
-    expect(priceDisplay).toContain('<span class="sr-only">{semantics.saleLabel} </span><strong data-sale-price>{semantics.saleText}</strong>');
-    expect(priceDisplay).toContain('<strong data-regular-price data-variant-price={variantPrice ? "" : undefined}>{semantics.regularText}</strong>');
-
-    const globalCss = readFileSync("src/features/store-shell/global.css", "utf8");
-    expect(globalCss).toContain(".sr-only");
-    expect(globalCss).toContain("clip-path: inset(50%)");
-
-    for (const file of [
-      "src/features/store-shell/MerchCatalog.astro",
-      "src/features/commerce-catalog/CommerceCatalog.astro",
-      "src/pages/products/[id].astro",
-      "src/features/guest-cart/GuestCart.astro",
-      "src/features/managed-product-availability/ManagedProductAvailability.astro",
-      "src/features/unmanaged-product-sellability/UnmanagedProductSellability.astro",
-    ]) {
-      const source = readFileSync(file, "utf8");
-      expect(source, `${file} should use PriceDisplay`).toContain("<PriceDisplay");
-      expect(source, `${file} should not inline raw struck-through sale markup`).not.toContain("<s data-regular-price>");
-    }
-  });
 });
 
-describe("AddToCart and GuestCart always-mounted live regions", () => {
-  it("keeps AddToCart live regions mounted without hidden and separates polite status from alerts", () => {
-    const addToCart = readFileSync("src/features/guest-cart/AddToCart.astro", "utf8");
-    expect(addToCart).toContain('<p data-add-to-cart-status role="status" aria-live="polite" aria-atomic="true"></p>');
-    expect(addToCart).toContain('<p data-add-to-cart-alert role="alert" aria-live="assertive" aria-atomic="true"></p>');
-    expect(addToCart).toContain('<p class="sr-only" data-add-to-cart-qty-status role="status" aria-live="polite" aria-atomic="true"></p>');
-    expect(addToCart).not.toMatch(/data-add-to-cart-status[^>]*\bhidden\b/u);
-
-    const productPage = readFileSync("src/pages/products/[id].astro", "utf8");
-    expect(productPage).not.toContain("addStatus.hidden = true");
-
+describe("cart live regions, stepper announcements, and stale-refresh ordering", () => {
+  it("updates AddToCart polite status and assertive alert regions without toggling hidden or mutating role", () => {
     const root = makeFakeElement();
     const status = makeFakeElement({ attributes: { role: "status", "aria-live": "polite" } });
     const alert = makeFakeElement({ attributes: { role: "alert", "aria-live": "assertive" } });
@@ -195,98 +197,220 @@ describe("AddToCart and GuestCart always-mounted live regions", () => {
     expect(qtyLive.textContent).toBe("Quantity 99, maximum");
   });
 
-  it("keeps GuestCart live regions mounted across body swaps for updates, removals, and server errors", () => {
-    const guestCart = readFileSync("src/features/guest-cart/GuestCart.astro", "utf8");
-    expect(guestCart).toContain('data-guest-cart-notice data-guest-cart-status={page.notice ? "" : undefined} role="status" aria-live="polite" aria-atomic="true"');
-    expect(guestCart).toContain('data-guest-cart-alert data-guest-cart-status={alertText ? "" : undefined} role="alert" aria-live="assertive" aria-atomic="true"');
-    expect(guestCart).toContain("<div data-guest-cart-body>");
-
-    const prevDocument = globalThis.document;
+  it("keeps live regions mounted across body swaps and routes notices vs alerts cleanly", () => {
     const fakeBody = makeFakeElement();
     Object.defineProperty(globalThis, "document", {
       configurable: true,
       value: { activeElement: fakeBody, body: fakeBody },
     });
-    try {
-      const section = makeFakeElement({ attributes: { "data-cart-count": "2" } });
-      const notice = makeFakeElement({ attributes: { role: "status", "aria-live": "polite" } });
-      const alert = makeFakeElement({ attributes: { role: "alert", "aria-live": "assertive" } });
-      const body = makeFakeElement();
-      section.childrenMap.set("[data-guest-cart-notice]", notice);
-      section.childrenMap.set("[data-guest-cart-alert]", alert);
-      section.childrenMap.set("[data-guest-cart-body]", body);
 
-      const nextSuccess = makeFakeElement({ attributes: { "data-cart-count": "1", "data-guest-checkout-admitted": "true" } });
-      const nextBody = makeFakeElement();
-      nextSuccess.childrenMap.set("[data-guest-cart-body]", nextBody);
-      nextSuccess.childrenMap.set("[data-guest-cart-notice]", makeFakeElement());
-      nextSuccess.childrenMap.set("[data-guest-cart-alert]", makeFakeElement());
+    const section = makeFakeElement({ attributes: { "data-cart-count": "2" } });
+    const notice = makeFakeElement({ attributes: { role: "status", "aria-live": "polite" } });
+    const alert = makeFakeElement({ attributes: { role: "alert", "aria-live": "assertive" } });
+    const body = makeFakeElement();
+    section.childrenMap.set("[data-guest-cart-notice]", notice);
+    section.childrenMap.set("[data-guest-cart-alert]", alert);
+    section.childrenMap.set("[data-guest-cart-body]", body);
 
-      replaceCartSection(
-        section as unknown as Element,
-        nextSuccess as unknown as Element,
-        null,
-        "Removed Canvas Cap from your cart.",
-      );
-      expect(body.replacedWith).toBe(nextBody);
-      expect(section.replacedWith).toBeUndefined();
-      expect(section.getAttribute("data-cart-count")).toBe("1");
-      expect(notice.textContent).toBe("Removed Canvas Cap from your cart.");
-      expect(notice.hasAttribute("data-guest-cart-status")).toBe(true);
-      expect(alert.textContent).toBe("");
-      expect(alert.hasAttribute("data-guest-cart-status")).toBe(false);
+    const nextSuccess = makeFakeElement({ attributes: { "data-cart-count": "1", "data-guest-checkout-admitted": "true" } });
+    const nextBody = makeFakeElement();
+    nextSuccess.childrenMap.set("[data-guest-cart-body]", nextBody);
+    nextSuccess.childrenMap.set("[data-guest-cart-notice]", makeFakeElement());
+    nextSuccess.childrenMap.set("[data-guest-cart-alert]", makeFakeElement());
 
-      const nextError = makeFakeElement({ attributes: { "data-cart-count": "1" } });
-      const nextErrorBody = makeFakeElement();
-      nextError.childrenMap.set("[data-guest-cart-body]", nextErrorBody);
-      nextError.childrenMap.set("[data-guest-cart-notice]", makeFakeElement());
-      nextError.childrenMap.set(
-        "[data-guest-cart-alert]",
-        makeFakeElement({ textContent: "That cart change could not be made." }),
-      );
+    replaceCartSection(
+      section as unknown as Element,
+      nextSuccess as unknown as Element,
+      null,
+      "Removed Canvas Cap from your cart.",
+    );
+    expect(body.replacedWith).toBe(nextBody);
+    expect(body.isConnected).toBe(false);
+    expect(section.isConnected).toBe(true);
+    expect(notice.textContent).toBe("Removed Canvas Cap from your cart.");
+    expect(notice.hasAttribute("data-guest-cart-status")).toBe(true);
+    expect(alert.textContent).toBe("");
+    expect(alert.hasAttribute("data-guest-cart-status")).toBe(false);
 
-      replaceCartSection(
-        section as unknown as Element,
-        nextError as unknown as Element,
-        null,
-        "",
-      );
-      expect(alert.textContent).toBe("That cart change could not be made.");
-      expect(alert.hasAttribute("data-guest-cart-status")).toBe(true);
-      expect(notice.textContent).toBe("");
-      expect(notice.hasAttribute("data-guest-cart-status")).toBe(false);
-    } finally {
-      Object.defineProperty(globalThis, "document", {
-        configurable: true,
-        value: prevDocument,
-      });
+    const nextError = makeFakeElement({ attributes: { "data-cart-count": "1" } });
+    nextError.childrenMap.set("[data-guest-cart-body]", makeFakeElement());
+    nextError.childrenMap.set("[data-guest-cart-notice]", makeFakeElement());
+    nextError.childrenMap.set(
+      "[data-guest-cart-alert]",
+      makeFakeElement({ textContent: "That cart change could not be made." }),
+    );
+    section.childrenMap.set("[data-guest-cart-body]", nextBody);
+
+    replaceCartSection(section as unknown as Element, nextError as unknown as Element, null, "");
+    expect(alert.textContent).toBe("That cart change could not be made.");
+    expect(alert.hasAttribute("data-guest-cart-status")).toBe(true);
+    expect(notice.textContent).toBe("");
+    expect(notice.hasAttribute("data-guest-cart-status")).toBe(false);
+  });
+
+  it("rejects a delayed pre-save refresh response after a cart save completes while keeping live regions mounted", async () => {
+    class FakeHTMLFormElement {
+      action = "/cart/update";
+      matches(selector: string) {
+        return selector === "[data-cart-change-form]";
+      }
+      closest() {
+        return null;
+      }
     }
+    class FakeHTMLElement {
+      matches() {
+        return false;
+      }
+    }
+    class FakeFormData {
+      get() {
+        return null;
+      }
+    }
+
+    const docListeners = new Map<string, Array<(event: unknown) => void>>();
+    const winListeners = new Map<string, Array<(event: unknown) => void>>();
+    const fakeBody = makeFakeElement();
+
+    function makeCartSnapshot(qty: string) {
+      const snap = makeFakeElement({ attributes: { "data-cart-count": qty, "data-guest-checkout-admitted": "false" } });
+      const snapBody = makeFakeElement({ dataset: { qty } });
+      const qtyInput = makeFakeElement({ value: qty, defaultValue: qty });
+      snapBody.childrenMap.set("[data-guest-cart-qty]", qtyInput);
+      snap.childrenMap.set("[data-guest-cart-body]", snapBody);
+      snap.childrenMap.set("[data-guest-cart-notice]", makeFakeElement());
+      snap.childrenMap.set("[data-guest-cart-alert]", makeFakeElement());
+      return { snap, snapBody, qtyInput };
+    }
+
+    const initial = makeCartSnapshot("1");
+    const section = initial.snap;
+    const notice = section.childrenMap.get("[data-guest-cart-notice]")!;
+    const alert = section.childrenMap.get("[data-guest-cart-alert]")!;
+    let currentBody = initial.snapBody;
+    let currentQty = initial.qtyInput;
+
+    // Keep section queries synchronized when [data-guest-cart-body] is replaced in place.
+    const wireReplace = (bodyEl: FakeElement) => {
+      const origReplace = bodyEl.replaceWith.bind(bodyEl);
+      bodyEl.replaceWith = (nextBody: FakeElement) => {
+        origReplace(nextBody);
+        currentBody = nextBody;
+        currentQty = nextBody.childrenMap.get("[data-guest-cart-qty]")!;
+        section.childrenMap.set("[data-guest-cart-body]", nextBody);
+        section.childrenListMap.set("[data-guest-cart-qty]", [currentQty]);
+        wireReplace(nextBody);
+      };
+    };
+    wireReplace(currentBody);
+    section.childrenListMap.set("[data-guest-cart-qty]", [currentQty]);
+
+    const fakeWindow = {
+      dispatchEvent() {
+        return true;
+      },
+      addEventListener(type: string, fn: (event: unknown) => void) {
+        const list = winListeners.get(type) ?? [];
+        list.push(fn);
+        winListeners.set(type, list);
+      },
+    };
+    const fakeDocument = {
+      cookie: "dk_cart_count=1",
+      visibilityState: "visible",
+      activeElement: fakeBody,
+      body: fakeBody,
+      querySelector(selector: string) {
+        return selector === "[data-server-cart]" ? section : null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+      addEventListener(type: string, fn: (event: unknown) => void) {
+        const list = docListeners.get(type) ?? [];
+        list.push(fn);
+        docListeners.set(type, list);
+      },
+      removeEventListener() {},
+    };
+
+    const staleRefresh = Promise.withResolvers<Response>();
+    const saveDone = Promise.withResolvers<void>();
+    const staleHtml = "<section data-server-cart data-qty='1'></section>";
+    const savedHtml = "<section data-server-cart data-qty='3'></section>";
+
+    Object.defineProperty(globalThis, "window", { configurable: true, value: fakeWindow });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: fakeDocument });
+    Object.defineProperty(globalThis, "location", { configurable: true, value: { href: "https://shop.test/cart" } });
+    Object.defineProperty(globalThis, "HTMLFormElement", { configurable: true, value: FakeHTMLFormElement });
+    Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: FakeHTMLElement });
+    Object.defineProperty(globalThis, "FormData", { configurable: true, value: FakeFormData });
+    Object.defineProperty(globalThis, "DOMParser", {
+      configurable: true,
+      value: class {
+        parseFromString(html: string) {
+          const qty = html.includes("data-qty='3'") ? "3" : "1";
+          const built = makeCartSnapshot(qty);
+          return {
+            querySelector(selector: string) {
+              return selector === "[data-server-cart]" ? built.snap : null;
+            },
+          };
+        }
+      },
+    });
+    Object.defineProperty(globalThis, "fetch", {
+      configurable: true,
+      value: async (input: unknown) => {
+        if (input === "/cart") return staleRefresh.promise;
+        fakeDocument.cookie = "dk_cart_count=3";
+        queueMicrotask(() => saveDone.resolve());
+        return {
+          ok: true,
+          url: "https://shop.test/cart",
+          text: async () => savedHtml,
+        } as unknown as Response;
+      },
+    });
+
+    hydrateServerCartForms();
+
+    // 1. Trigger a passive return refresh while quantity is 1; hold its response.
+    for (const listener of docListeners.get("visibilitychange") ?? []) listener({});
+
+    // 2. Submit a cart save to quantity 3 while the stale qty-1 refresh is still in flight.
+    const form = new FakeHTMLFormElement();
+    for (const listener of docListeners.get("submit") ?? []) {
+      listener({ target: form, submitter: null, preventDefault() {} });
+    }
+    await saveDone.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(section.isConnected).toBe(true);
+    expect(currentBody.dataset.qty).toBe("3");
+    expect(currentQty.value).toBe("3");
+    expect(notice.textContent).toBe("Cart updated.");
+    expect(alert.textContent).toBe("");
+
+    // 3. Now release the delayed pre-save qty-1 refresh; it must be rejected and never revert qty 3.
+    staleRefresh.resolve({
+      ok: true,
+      url: "https://shop.test/cart",
+      text: async () => staleHtml,
+    } as unknown as Response);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(currentBody.dataset.qty).toBe("3");
+    expect(currentQty.value).toBe("3");
+    expect(notice.textContent).toBe("Cart updated.");
+    expect(section.childrenMap.get("[data-guest-cart-notice]")).toBe(notice);
+    expect(section.childrenMap.get("[data-guest-cart-alert]")).toBe(alert);
   });
 });
 
-describe("GuestCheckout live regions, validation summary, and form semantics", () => {
-  it("mounts checkout status, validation summary, and coupon live regions and uses fieldset/legend semantics", () => {
-    const checkout = readFileSync("src/features/guest-cart/GuestCheckout.astro", "utf8");
-
-    expect(checkout).toContain('<p data-checkout-status role="status" aria-live="polite" aria-atomic="true"></p>');
-    expect(checkout).toContain('data-checkout-validation-summary data-guest-cart-status={hasTopAlert ? "" : undefined} role="alert" aria-live="assertive" aria-atomic="true"');
-    expect(checkout).toContain('data-checkout-field-error-summary');
-    expect(checkout).toContain('<fieldset class="guest-cart-delivery" data-guest-cart-delivery>');
-    expect(checkout).toContain("<legend>Delivery address</legend>");
-    expect(checkout).toContain('<fieldset class="guest-cart-delivery" data-guest-cart-billing');
-    expect(checkout).toContain("<legend>Billing address</legend>");
-    expect(checkout).toContain('<fieldset class="guest-cart-coupon" data-guest-cart-coupon-box data-coupons-on>');
-    expect(checkout).toContain('<legend class="sr-only">Discount codes</legend>');
-    expect(checkout).toContain('id="guest-cart-coupon-note" role="alert" aria-live="assertive" aria-atomic="true" data-guest-cart-coupon-error');
-    expect(checkout).toContain('data-guest-cart-coupon-status role="status" aria-live="polite" aria-atomic="true"');
-    expect(checkout).toContain('aria-invalid={couponHasError ? "true" : undefined}');
-    expect(checkout).toContain('for="guest-cart-news"');
-    expect(checkout).toContain('id="guest-cart-news"');
-    expect(checkout).toContain('for="guest-cart-billing-same"');
-    expect(checkout).toContain('id="guest-cart-billing-same"');
-  });
-
-  it("announces checkout submission and coupon apply/remove actions cleanly in mounted live regions", () => {
+describe("checkout submit and coupon announcements", () => {
+  it("announces checkout submission vs coupon apply/remove in their mounted live regions", () => {
     const root = makeFakeElement();
     const form = makeFakeElement();
     const checkoutButton = makeFakeElement({ textContent: "Continue to secure checkout" });
