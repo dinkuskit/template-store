@@ -16,7 +16,7 @@ export type CheckoutReturnSnapshot<TNode = unknown> = Readonly<{
 }>;
 
 export type CheckoutConfirmPollerState = Readonly<{
-  status: "active" | "paused" | "stopped";
+  status: "active" | "paused" | "suspended" | "stopped";
   inFlight: boolean;
   nextUrl: string;
   refreshSeconds: number;
@@ -49,6 +49,8 @@ export interface CheckoutConfirmPoller {
   toggle(): void;
   checkNow(): Promise<void>;
   handleVisibilityChange(): void;
+  suspend(): void;
+  restore(): void;
   destroy(): void;
   getState(): CheckoutConfirmPollerState;
 }
@@ -107,6 +109,7 @@ export function createCheckoutConfirmPoller<TNode = unknown, TTimer = ReturnType
   let nextUrl = resolveSameOriginPollUrl(options.initialUrl, origin) ?? CHECKOUT_SUCCESS_PATH;
   let refreshSeconds = parseRefreshSeconds(String(options.refreshSeconds));
   let paused = false;
+  let suspended = false;
   let stopped = false;
   let inFlight = false;
   let inFlightSource: "auto" | "manual" | null = null;
@@ -134,7 +137,7 @@ export function createCheckoutConfirmPoller<TNode = unknown, TTimer = ReturnType
 
   function scheduleNext(): void {
     clearPendingTimer();
-    if (stopped || paused || inFlight || isHidden()) return;
+    if (stopped || suspended || paused || inFlight || isHidden()) return;
     timerHandle = setTimer(() => {
       timerHandle = null;
       void runCheck("auto");
@@ -144,6 +147,7 @@ export function createCheckoutConfirmPoller<TNode = unknown, TTimer = ReturnType
   function stopPermanently(): void {
     if (stopped) return;
     stopped = true;
+    suspended = false;
     clearPendingTimer();
     abortInFlight();
     options.onDestroy?.();
@@ -158,7 +162,7 @@ export function createCheckoutConfirmPoller<TNode = unknown, TTimer = ReturnType
 
   async function runCheck(source: "auto" | "manual"): Promise<void> {
     if (stopped) return;
-    if (source === "auto" && (paused || isHidden())) return;
+    if (source === "auto" && (paused || suspended || isHidden())) return;
     if (inFlight) {
       if (source === "manual" && inFlightSource === "auto") {
         requestToken += 1;
@@ -258,7 +262,7 @@ export function createCheckoutConfirmPoller<TNode = unknown, TTimer = ReturnType
           inFlightSource = null;
           options.onBusyChange?.(false);
         }
-        if (!stopped && !paused && !isHidden()) scheduleNext();
+        if (!stopped && !suspended && !paused && !isHidden()) scheduleNext();
       }
     }
   }
@@ -295,7 +299,7 @@ export function createCheckoutConfirmPoller<TNode = unknown, TTimer = ReturnType
       await runCheck("manual");
     },
     handleVisibilityChange() {
-      if (stopped) return;
+      if (stopped || suspended) return;
       if (isHidden()) {
         clearPendingTimer();
         if (inFlight && inFlightSource === "auto") {
@@ -306,12 +310,26 @@ export function createCheckoutConfirmPoller<TNode = unknown, TTimer = ReturnType
       }
       if (!paused) scheduleNext();
     },
+    suspend() {
+      if (stopped) return;
+      suspended = true;
+      clearPendingTimer();
+      if (inFlight) {
+        requestToken += 1;
+        abortInFlight();
+      }
+    },
+    restore() {
+      if (stopped) return;
+      suspended = false;
+      if (!paused && !isHidden()) scheduleNext();
+    },
     destroy() {
       stopPermanently();
     },
     getState() {
       return {
-        status: stopped ? "stopped" : paused ? "paused" : "active",
+        status: stopped ? "stopped" : paused ? "paused" : suspended ? "suspended" : "active",
         inFlight,
         nextUrl,
         refreshSeconds,
@@ -403,7 +421,13 @@ export function hydrateCheckoutReturn(
     void poller.checkNow();
   };
   const onVisibilityChange = () => poller.handleVisibilityChange();
-  const onPageHide = () => poller.destroy();
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (event.persisted) poller.suspend();
+    else poller.destroy();
+  };
+  const onPageShow = (event: PageTransitionEvent) => {
+    if (event.persisted) poller.restore();
+  };
 
   const poller = createCheckoutConfirmPoller<Element, number>({
     initialUrl,
@@ -441,6 +465,7 @@ export function hydrateCheckoutReturn(
       checkNowLink?.removeEventListener("click", onCheckNowClick);
       doc.removeEventListener("visibilitychange", onVisibilityChange);
       win.removeEventListener("pagehide", onPageHide);
+      win.removeEventListener("pageshow", onPageShow);
     },
   });
 
@@ -448,6 +473,7 @@ export function hydrateCheckoutReturn(
   checkNowLink?.addEventListener("click", onCheckNowClick);
   doc.addEventListener("visibilitychange", onVisibilityChange);
   win.addEventListener("pagehide", onPageHide);
+  win.addEventListener("pageshow", onPageShow);
   poller.start();
 
   return () => poller.destroy();
