@@ -13,7 +13,8 @@ const refused = outcome && !outcome.ok ? outcome : null;
 const values = refused?.form ?? { orderNumber: "", email: "" };
 ---
 <section class="order-lookup" data-order-lookup aria-labelledby="order-lookup-title">
-  <h1 id="order-lookup-title">{order ? `Order #${order.number}` : "Track your order"}</h1>
+  {/* Put focus at the result of a successful POST; leave the first visit alone. */}
+  <h1 id="order-lookup-title" tabindex={order ? -1 : undefined} autofocus={Boolean(order)}>{order ? `Order #${order.number}` : "Track your order"}</h1>
   {order ? (
     <div class="order-lookup__order" data-order-lookup-order={order.number}>
       <p class="order-lookup__status" data-order-lookup-status={order.status.toLowerCase()}>
@@ -71,7 +72,7 @@ const values = refused?.form ?? { orderNumber: "", email: "" };
   .order-lookup__form{display:grid;gap:.5rem;max-width:24rem}
   label{font-weight:700;margin-top:.5rem}
   input{width:100%;box-sizing:border-box;padding:.65rem;border:1.5px solid var(--store-ink-border);border-radius:.35rem;background:var(--store-surface);color:var(--store-ink);font:inherit}
-  .order-lookup__alert:focus,input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--store-focus-ring);outline-offset:2px}
+  h1[autofocus]:focus,.order-lookup__alert:focus,input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid var(--store-focus-ring);outline-offset:2px}
   button{justify-self:start;margin-top:1rem;min-height:44px;padding:.7rem 1.2rem;border:1.5px solid var(--store-ink);border-radius:.4rem;background:var(--store-ink);color:var(--store-surface);font:inherit;font-weight:800;cursor:pointer}
   .order-lookup__lines{list-style:none;margin:0;padding:0;border-top:1px solid var(--store-line)}
   .order-lookup__lines li{display:flex;justify-content:space-between;gap:1rem;padding:.75rem 0;border-bottom:1px solid var(--store-line)}

@@ -44,7 +44,7 @@ test("the header's Track order link opens a plain order lookup form that keeps w
 test.describe("keyboard recovery without JavaScript", () => {
   test.use({ javaScriptEnabled: false });
 
-  test("a refused lookup focuses the reason and lets the shopper correct the form", async ({ page }, testInfo) => {
+  test("a refused lookup focuses the reason and a corrected lookup focuses the order", async ({ page }, testInfo) => {
     const tag = testInfo.project.name.includes("mobile") ? "mobile" : "desktop";
     const order = { id: `ord-recovery-${tag}`, number: tag === "mobile" ? 7601 : 7501, email: `buyer.${tag}@example.test`, name: "Sample Shopper" };
     seedPaidOrders([order]);
@@ -58,7 +58,9 @@ test.describe("keyboard recovery without JavaScript", () => {
       return response.status();
     };
 
+    const heading = page.getByRole("heading", { level: 1 });
     await page.goto("/track-order");
+    await expect(heading).not.toBeFocused();
     await expect(number).not.toBeFocused();
     await number.fill(`#${order.number}`);
     await email.fill("nobody@example.test");
@@ -75,8 +77,16 @@ test.describe("keyboard recovery without JavaScript", () => {
 
     await email.fill(order.email);
     expect(await submit()).toBe(200);
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText(`Order #${order.number}`);
+    await expect(heading).toHaveText(`Order #${order.number}`);
     await expect(page.locator("[data-order-lookup-line]")).toContainText("Red hat × 2");
+    await expect(heading).toBeFocused({ timeout: 2_000 });
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("link", { name: "Look up another order" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(heading).toHaveText("Track your order");
+    await expect(heading).not.toBeFocused();
+    await expect(number).toHaveValue("");
+    await expect(email).toHaveValue("");
   });
 });
 
