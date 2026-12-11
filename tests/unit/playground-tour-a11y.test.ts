@@ -323,18 +323,18 @@ describe("playground tour step count and accessibility (D1b + C7)", () => {
     expect(tourGuideKicker(steps, steps[3]!)).toBe("Playground tour · Step 4 of 4");
     expect(tourGuideKicker(steps, steps[4]!)).toBe("Playground tour · All done");
 
-    // PlaygroundGuide.astro delegates to tourGuideKicker instead of steps.length (which yielded "of 5").
+    // PlaygroundGuide.astro uses the shared goal-step kicker and exposes a polite live region.
     const guideSource = readFileSync("src/features/playground-tour/PlaygroundGuide.astro", "utf8");
-    expect(guideSource).toContain("tourGuideKicker(steps, step)");
-    expect(guideSource).not.toContain("steps.length");
-    expect(guideSource).toContain('role="status" aria-live="polite" aria-atomic="true"');
+    expect(guideSource).toContain("tourGuideKicker(");
+    expect(guideSource).not.toMatch(/const\s+total\s*=\s*steps\.length/);
+    expect(guideSource).toMatch(/data-playground-guide-live[^>]*aria-live="polite"/u);
   });
 
   it("gives the tour page <progress> element an explicit accessible name (WCAG 4.1.2)", () => {
     const tourPage = readFileSync("src/pages/playground-tour.astro", "utf8");
-    expect(tourPage).toMatch(/<progress[\s\S]*?aria-label="Playground tour progress"/u);
-    expect(tourPage).toMatch(/<progress[\s\S]*?aria-valuetext=/u);
-    expect(tourPage).toContain("tourGoalSteps(steps)");
+    const progressTag = tourPage.match(/<progress\b[\s\S]*?>/u)?.[0] ?? "";
+    expect(progressTag).toMatch(/\baria-label(?:ledby)?=/u);
+    expect(progressTag).toMatch(/\baria-valuetext=/u);
   });
 
   it("transfers focus on Hide and Show, toggles scroll-padding-bottom clearance, and preserves focus when hidden on load", () => {

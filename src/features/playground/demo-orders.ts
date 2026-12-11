@@ -69,7 +69,7 @@ export async function ensurePlaygroundSampleOrders(db: Db, items: ReadonlyMap<st
     numbers.get("next"),
   ]);
   let number = Math.max(FIRST_NUMBER, counter?.next ?? FIRST_NUMBER);
-  const writes: Promise<unknown>[] = [];
+  const sampleWrites: Promise<unknown>[] = [];
   for (const sample of seedable) {
     if (present.has(sample.orderId)) continue;
     while (taken.has(number)) number += 1;
@@ -93,21 +93,29 @@ export async function ensurePlaygroundSampleOrders(db: Db, items: ReadonlyMap<st
       number: assignedNumber,
       revision: 1,
     };
+    let labelWrite: { id: string; label: Label } | undefined;
     if (sample.shippedHoursAgo !== undefined) {
       const at = new Date(now - sample.shippedHoursAgo * HOUR).toISOString();
       const tracking = `TEST${assignedNumber}0000000`;
       const box = BOXES[0]!;
-      writes.push(labels.put(`practice_${sample.orderId}`, {
-        labelId: `practice_${sample.orderId}`, orderId: sample.orderId, version: 1, test: true, service: "GA", box, weightOz: 20,
-        carrier: "USPS", tracking, status: "bought", createdAt: at, cancelledAt: null, practice: true, priceCents: null, refund: null, delivery: null,
-      }));
+      labelWrite = {
+        id: `practice_${sample.orderId}`,
+        label: {
+          labelId: `practice_${sample.orderId}`, orderId: sample.orderId, version: 1, test: true, service: "GA", box, weightOz: 20,
+          carrier: "USPS", tracking, status: "bought", createdAt: at, cancelledAt: null, practice: true, priceCents: null, refund: null, delivery: null,
+        },
+      };
       record.revision = 2;
       record.completed = { at, carrier: "USPS", tracking };
     }
-    writes.push(orders.put(sample.orderId, record));
+    sampleWrites.push((async () => {
+      // Persist the practice label before its completed order so a label write failure leaves the order retryable.
+      if (labelWrite) await labels.put(labelWrite.id, labelWrite.label);
+      await orders.put(sample.orderId, record);
+    })());
   }
+  await Promise.all(sampleWrites);
   // The prospect's own first order comes after the samples.
   while (taken.has(number)) number += 1;
-  if (!counter || counter.next < number) writes.push(numbers.put("next", { next: number }));
-  await Promise.all(writes);
+  if (!counter || counter.next < number) await numbers.put("next", { next: number });
 }

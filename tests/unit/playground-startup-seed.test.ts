@@ -448,4 +448,153 @@ describe("playground startup seeding (D1a)", () => {
     ).toEqual({ created: [], connected: true });
     expect(healthyHttps.routeCalls).toEqual([]);
   });
+
+  it("persists the practice label before its completed sample order so a label write failure leaves the order unwritten and recovers on retry", async () => {
+    const fake = createFakeCommerceRuntime(db);
+    let labelFailures = 0;
+    const failLabelOnceDb = new Proxy(db as object, {
+      get(target, prop, receiver) {
+        if (prop === "insertInto") {
+          return (table: string) => {
+            const origInsert = (target as { insertInto: (t: string) => Record<string, unknown> }).insertInto;
+            const builder = origInsert.call(target, table);
+            if (table !== "_plugin_storage") return builder;
+            const wrap = (obj: Record<string, unknown>, isLabelWrite = false): Record<string, unknown> =>
+              new Proxy(obj, {
+                get(bTarget, bProp, bRecv) {
+                  const value: unknown = Reflect.get(bTarget, bProp, bRecv);
+                  if (typeof value !== "function") return value;
+                  return (...args: unknown[]) => {
+                    const touchesLabel =
+                      isLabelWrite ||
+                      args.some(
+                        (arg) =>
+                          arg !== null &&
+                          typeof arg === "object" &&
+                          (arg as { collection?: unknown }).collection === STAND_IN_STORAGE.labels,
+                      );
+                    if ((bProp === "execute" || bProp === "executeTakeFirst") && touchesLabel && labelFailures === 0) {
+                      labelFailures += 1;
+                      return Promise.reject(new Error("transient practice label write failure"));
+                    }
+                    const next = (value as (...a: unknown[]) => unknown).apply(bTarget, args);
+                    if (next && typeof next === "object" && !("then" in next)) {
+                      return wrap(next as Record<string, unknown>, touchesLabel);
+                    }
+                    return next;
+                  };
+                },
+              });
+            return wrap(builder);
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+
+    await expect(
+      ensurePlaygroundDemoCatalog(failLabelOnceDb as never, {
+        runtime: fake.runtime,
+        origin: "https://playground.dinkuskit.com",
+      }),
+    ).rejects.toThrow("transient practice label write failure");
+    expect(labelFailures).toBe(1);
+
+    const orders = new PluginStorageRepository<OrderRecord>(db as never, PLAYGROUND_COMMERCE_ID, ORDERS_COLLECTION, []);
+    const labels = new PluginStorageRepository<Label>(db as never, STAND_IN_STORAGE.pluginId, STAND_IN_STORAGE.labels, []);
+    // The shipped sample order MUST NOT exist without its practice label, and the seed marker MUST NOT be persisted.
+    expect(await labels.get(`practice_${PLAYGROUND_SAMPLE_ORDER_IDS[0]!}`)).toBeNull();
+    expect(await orders.get(PLAYGROUND_SAMPLE_ORDER_IDS[0]!)).toBeNull();
+    expect(await new OptionsRepository(db as never).get(PLAYGROUND_SEED_MARKER_OPTION)).toBeNull();
+
+    // Retry succeeds cleanly: both the practice label and completed sample order exist, and the marker is persisted.
+    await ensurePlaygroundDemoCatalog(db as never, {
+      runtime: fake.runtime,
+      origin: "https://playground.dinkuskit.com",
+    });
+    expect(await labels.get(`practice_${PLAYGROUND_SAMPLE_ORDER_IDS[0]!}`)).toMatchObject({ status: "bought", practice: true });
+    expect(await orders.get(PLAYGROUND_SAMPLE_ORDER_IDS[0]!)).toMatchObject({ revision: 2 });
+    expect(await orders.get(PLAYGROUND_SAMPLE_ORDER_IDS[1]!)).toBeDefined();
+    expect(await new OptionsRepository(db as never).get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION)).toEqual({
+      version: PLAYGROUND_SEED_VERSION,
+      connected: true,
+    });
+  });
+
+  it("upgrades an existing pre-marker playground database without clobbering products, settings, or orders, then skips on next cold start", async () => {
+    // Seed a store first, then delete the seed marker to simulate a live pre-upgrade Playground DB.
+    const fake = createFakeCommerceRuntime(db);
+    await ensurePlaygroundDemoCatalog(db as never, {
+      runtime: fake.runtime,
+      origin: "https://playground.dinkuskit.com",
+    });
+
+    // Populate catalog_items rows (as real Commerce holds them, including variant members like DEMO-HOSTED-HOODIE-M).
+    const catalog = new PluginStorageRepository<Record<string, unknown>>(db as never, PLAYGROUND_COMMERCE_ID, "catalog_items", []);
+    for (const product of fake.products.values()) {
+      for (const member of product.members) {
+        await catalog.put(member.catalogItemId, {
+          recordKind: "catalog-item",
+          itemId: member.catalogItemId,
+          sku: member.sku,
+          name: product.name,
+        });
+      }
+    }
+
+    // Record visitor edits: custom merchant settings and a visitor-placed order.
+    const settings = createSettingsAccess(new OptionsRepository(db as never), PLAYGROUND_COMMERCE_ID);
+    const savedBefore = await loadMerchantStoreSettings(settings);
+    await saveMerchantStoreSettings(settings, {
+      expectedRevision: savedBefore.revision,
+      storeCountry: "US",
+      sellingCountries: ["US"],
+      shippingCountries: [],
+      requirePhoneNumber: true,
+    });
+    const orders = new PluginStorageRepository<Record<string, unknown>>(db as never, PLAYGROUND_COMMERCE_ID, ORDERS_COLLECTION, []);
+    await orders.put("ord_visitor_existing", {
+      number: 1003,
+      revision: 1,
+      paidOrder: { orderId: "ord_visitor_existing" },
+    });
+    const shippedBefore = await orders.get(PLAYGROUND_SAMPLE_ORDER_IDS[0]!);
+    const paidBefore = await orders.get(PLAYGROUND_SAMPLE_ORDER_IDS[1]!);
+
+    // Remove the durable seed marker to reproduce a pre-upgrade DB created before this release.
+    const optionsRepo = new OptionsRepository(db as never);
+    await optionsRepo.delete(PLAYGROUND_SEED_MARKER_OPTION);
+    expect(await optionsRepo.get(PLAYGROUND_SEED_MARKER_OPTION)).toBeNull();
+
+    // First cold start after upgrade: does not recreate products or clobber edits/orders, and persists the marker.
+    fake.routeCalls.length = 0;
+    const upgraded = await ensurePlaygroundDemoCatalog(db as never, {
+      runtime: fake.runtime,
+      origin: "https://playground.dinkuskit.com",
+    });
+    expect(upgraded).toEqual({ created: [], connected: true });
+    expect(fake.routeCalls.some((call) => call.op === "create")).toBe(false);
+    expect((await loadMerchantStoreSettings(settings)).settings).toMatchObject({
+      shippingCountries: [],
+      requirePhoneNumber: true,
+    });
+    expect(await orders.get("ord_visitor_existing")).toMatchObject({ number: 1003 });
+    expect(await orders.get(PLAYGROUND_SAMPLE_ORDER_IDS[0]!)).toEqual(shippedBefore);
+    expect(await orders.get(PLAYGROUND_SAMPLE_ORDER_IDS[1]!)).toEqual(paidBefore);
+    expect(await optionsRepo.get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION)).toEqual({
+      version: PLAYGROUND_SEED_VERSION,
+      connected: true,
+    });
+
+    // Subsequent cold start skips completely with zero Commerce route calls.
+    fake.routeCalls.length = 0;
+    expect(
+      await ensurePlaygroundDemoCatalog(db as never, {
+        runtime: fake.runtime,
+        origin: "https://playground.dinkuskit.com",
+      }),
+    ).toEqual({ created: [], connected: true });
+    expect(fake.routeCalls).toEqual([]);
+  });
 });
