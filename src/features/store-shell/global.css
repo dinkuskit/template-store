@@ -463,6 +463,12 @@
     color: var(--store-vault-muted);
   }
 
+  .store-header__search-pill :focus-visible,
+  .store-footer :focus-visible {
+    outline: 3px solid var(--store-vault-focus-ring);
+    outline-offset: 3px;
+  }
+
   .store-header__search-go {
     flex-shrink: 0;
     min-width: 2.75rem;
@@ -470,8 +476,7 @@
     padding: 0.28rem 0.68rem;
     border: 0;
     border-radius: 999px;
-    /* Small labels need a deeper accent than decorative brand marks. */
-    background: color-mix(in srgb, var(--store-accent) 80%, var(--store-vault-bg));
+    background: var(--store-accent);
     color: var(--store-accent-ink);
     font-family: var(--font-mono);
     font-size: 0.68rem;
@@ -695,7 +700,7 @@
     padding: 0.36rem 0.8rem;
     border: 0;
     border-radius: 999px;
-    background: color-mix(in srgb, var(--store-accent) 80%, var(--store-vault-bg));
+    background: var(--store-accent);
     color: var(--store-accent-ink);
     font-family: var(--font-mono);
     font-size: 0.72rem;
@@ -884,8 +889,9 @@
     width: min(70rem, calc(100% - 2rem));
     margin: 2rem auto;
     padding: 1rem;
-    border: 2px solid #991b1b;
-    background: #fff1f2;
+    border: 2px solid var(--store-alert-ink);
+    background: var(--store-alert);
+    color: var(--store-alert-ink);
   }
 
   .store-default-home {
@@ -915,17 +921,17 @@
   .store-unknown-block {
     margin: 1.5rem 0;
     padding: 1rem;
-    border: 2px solid #8a5a00;
-    background: #fff8df;
-    color: #4b3200;
+    border: 2px solid var(--store-backorder-ink);
+    background: var(--store-backorder);
+    color: var(--store-backorder-ink);
   }
 
   .store-unknown-portable-text {
     margin: 1rem 0;
     padding: 0.75rem 1rem;
-    border-left: 3px solid #8a5a00;
-    background: #fff8df;
-    color: #4b3200;
+    border-left: 3px solid var(--store-backorder-ink);
+    background: var(--store-backorder);
+    color: var(--store-backorder-ink);
   }
 
   @media (max-width: 44rem) {
@@ -1030,7 +1036,7 @@
   height: 3.5rem;
   border-radius: 0.5rem;
   object-fit: cover;
-  background: #e9e8df;
+  background: var(--store-surface-subtle);
   border: 1.5px solid var(--store-ink-border);
   display: block;
 }
