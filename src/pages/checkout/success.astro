@@ -45,7 +45,6 @@ if (result.kind === "not-paid") return Astro.redirect(result.redirect, 303);
     <meta name="viewport" content="width=device-width" />
     <meta name="robots" content="noindex, nofollow" />
     <title>Order confirmation | {STORE_TITLE}</title>
-    {result.kind === "confirming" && <meta http-equiv="refresh" content={`${result.refreshSeconds};url=${result.refreshUrl}`} />}
   </head>
   <body data-storefront-profile={profile}>
     {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner role="status">Demo checkout &mdash; No real payments or fulfillment.</div>}

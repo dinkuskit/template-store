@@ -99,14 +99,14 @@ const alertText = [page.error, view.snapshotError].filter(Boolean).join(" ");
   .guest-cart-checkout{margin-top:2rem}
   .guest-cart-stop{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;padding:.8rem 1rem;border:1.5px solid var(--store-ink-border);border-radius:.6rem;background:var(--store-surface)}
   .guest-cart-stop p{margin:0}
-  .guest-cart-stop button{padding:.6rem .9rem;border:1px solid var(--store-line);border-radius:.4rem;background:var(--store-surface);font:inherit;font-weight:800;cursor:pointer}
+  .guest-cart-stop button{padding:.6rem .9rem;border:1.5px solid var(--store-ink-border);border-radius:.4rem;background:var(--store-surface);color:var(--store-ink);font:inherit;font-weight:800;cursor:pointer}
   .guest-cart-checkout button,.guest-cart-checkout a{display:inline-block;margin:.4rem .6rem .4rem 0;padding:.75rem 1.1rem;border:1.5px solid var(--store-ink-border);border-radius:.4rem;background:var(--store-surface);color:inherit;font:inherit;font-weight:800;box-shadow:3px 3px 0 var(--store-shadow);cursor:pointer;text-decoration:none}
   .guest-cart-checkout .guest-cart-checkout__go{background:var(--dinkus-action-background);color:var(--dinkus-action-color);border-color:var(--dinkus-action-background)}
   .guest-cart-checkout a{text-decoration:underline;text-underline-offset:.2em}
   [data-guest-cart-checkout]:disabled{color:var(--store-muted);box-shadow:none;cursor:not-allowed}
   [data-guest-cart-line]{display:grid;grid-template-columns:auto minmax(0,1fr);gap:1rem 1.25rem;align-items:start;padding:1.5rem;border:1.5px solid var(--store-ink-border);border-radius:var(--store-radius-card);background:var(--store-surface);box-shadow:4px 4px 0 var(--store-shadow);min-width:0;overflow-wrap:anywhere}
-  .guest-cart-line-media{width:clamp(5.5rem,18vw,8.5rem);aspect-ratio:4/3;box-sizing:border-box;padding:.35rem;border:1.5px solid var(--store-ink-border);border-radius:.65rem;background:#f7f4ec;box-shadow:inset 0 0 0 1px rgba(25,25,22,.06);overflow:hidden}
-  .guest-cart-line-media img{display:block;width:100%;height:100%;object-fit:cover;border-radius:.4rem;background:#e9e8df}
+  .guest-cart-line-media{width:clamp(5.5rem,18vw,8.5rem);aspect-ratio:4/3;box-sizing:border-box;padding:.35rem;border:1.5px solid var(--store-ink-border);border-radius:.65rem;background:var(--store-surface-subtle);box-shadow:inset 0 0 0 1px rgba(25,25,22,.06);overflow:hidden}
+  .guest-cart-line-media img{display:block;width:100%;height:100%;object-fit:cover;border-radius:.4rem;background:var(--store-surface-subtle)}
   [data-guest-cart-thumbnail-placeholder]{display:grid;place-items:center;height:100%;margin:0;border-radius:.4rem;background:var(--store-surface-subtle);color:var(--store-muted);font-size:.85rem;font-weight:700;text-align:center}
   [data-guest-cart-line-copy]{min-width:0}
   [data-guest-cart-line] h2{font-size:1.5rem;margin:0 0 1rem}
@@ -114,11 +114,11 @@ const alertText = [page.error, view.snapshotError].filter(Boolean).join(" ");
   s{color:var(--store-muted)}
   [data-guest-cart-line-reason]{color:var(--store-muted);line-height:1.5}
   .guest-cart-qty{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;margin:.25rem 0 0;min-width:0}
-  [data-guest-cart-qty]{width:4.5rem;max-width:100%;min-height:44px;padding:.45rem .55rem;border:1px solid var(--store-line);border-radius:.4rem;font:inherit;background:var(--store-surface)}
-  [data-guest-cart-line] button{min-height:44px;padding:.6rem .9rem;border:1px solid var(--store-line);border-radius:.4rem;background:var(--store-surface);font:inherit;font-weight:800;cursor:pointer}
+  [data-guest-cart-qty]{width:4.5rem;max-width:100%;min-height:44px;padding:.45rem .55rem;border:1.5px solid var(--store-ink-border);border-radius:.4rem;font:inherit;background:var(--store-surface);color:var(--store-ink)}
+  [data-guest-cart-line] button{min-height:44px;padding:.6rem .9rem;border:1.5px solid var(--store-ink-border);border-radius:.4rem;background:var(--store-surface);color:var(--store-ink);font:inherit;font-weight:800;cursor:pointer}
   [data-guest-cart-line] form:last-child{grid-column:1/-1;justify-self:start}
   [data-guest-cart-line] button:disabled,[data-guest-cart-qty]:disabled{opacity:.5;cursor:not-allowed}
-  [data-guest-cart-qty]:focus-visible,[data-guest-cart-line] button:focus-visible,.guest-cart-checkout a:focus-visible,[data-guest-cart-empty]:focus-visible{outline:3px solid #215cc8;outline-offset:3px}
+  [data-guest-cart-qty]:focus-visible,[data-guest-cart-line] button:focus-visible,.guest-cart-checkout a:focus-visible,[data-guest-cart-empty]:focus-visible{outline:3px solid var(--store-focus-ring);outline-offset:3px}
 </style>
 <script>
   import { hydrateServerCartForms } from "./cart-script.ts";

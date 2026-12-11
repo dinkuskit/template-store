@@ -353,8 +353,8 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
   .guest-cart-contact [aria-invalid="true"]{border:2px solid #b44536;scroll-margin-block:5rem}
   .guest-cart-contact label{font-weight:700;color:#f7f4ee}
   .guest-cart-contact span{color:#b8c0cf;font-size:.9em;font-weight:500}
-  .guest-cart-contact input,.guest-cart-contact select{width:100%;box-sizing:border-box;padding:.65rem;border:1px solid #3c4c6b;border-radius:.35rem;background:#0b111e;color:#fffefb;font:inherit}
-  .guest-cart-contact input:focus-visible,.guest-cart-contact select:focus-visible{outline:3px solid #60a5fa;outline-offset:2px}
+  .guest-checkout-vault :focus-visible{outline:3px solid var(--store-vault-focus-ring);outline-offset:2px}
+  .guest-cart-contact input,.guest-cart-contact select{width:100%;box-sizing:border-box;padding:.65rem;border:1.5px solid #7e92ad;border-radius:.35rem;background:#0b111e;color:#fffefb;font:inherit}
   .guest-cart-delivery{display:grid;gap:.55rem;margin:.5rem 0 0;padding:.75rem 0 0;border:0;border-top:1px solid #2d3a54;min-width:0}
   .guest-cart-delivery > legend{font-size:1.15rem;font-weight:800;padding:0;margin:0;color:#fffefb}
   .guest-cart-delivery[hidden]{display:none}
@@ -363,29 +363,28 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
   .guest-cart-contact .guest-cart-news{display:flex;gap:.5rem;align-items:center;margin-top:.75rem;font-weight:600}
   .guest-cart-contact .guest-cart-news input{width:auto}
   .guest-cart-contact .guest-cart-billing-same[hidden]{display:none}
-  .guest-cart-coupon{display:grid;gap:.5rem;margin:0 0 1.25rem;padding:1rem;border:1px dashed #3c4c6b;border-radius:.6rem;color:#b8c0cf;background:#11192a;min-width:0}
+  .guest-cart-coupon{display:grid;gap:.5rem;margin:0 0 1.25rem;padding:1rem;border:1px dashed #7e92ad;border-radius:.6rem;color:#b8c0cf;background:#11192a;min-width:0}
   .guest-cart-coupon label{font-weight:700;color:#f7f4ee}
-  .guest-cart-coupon input{width:100%;box-sizing:border-box;padding:.6rem;border:1px solid #2d3a54;border-radius:.35rem;background:#0b111e;color:#94a3b8;font:inherit;cursor:not-allowed}
+  .guest-cart-coupon input{width:100%;box-sizing:border-box;padding:.6rem;border:1.5px solid #7e92ad;border-radius:.35rem;background:#0b111e;color:#94a3b8;font:inherit;cursor:not-allowed}
   .guest-cart-coupon p{margin:0;font-size:.9em}
   .guest-cart-coupon input::placeholder{color:#94a3b8;opacity:1}
   .guest-cart-coupon[data-coupons-on]{border-style:solid;color:#c2cad8}
-  .guest-cart-coupon[data-coupons-on] input{color:#fffefb;cursor:text;border-color:#3c4c6b}
+  .guest-cart-coupon[data-coupons-on] input{color:#fffefb;cursor:text;border-color:#7e92ad}
   .guest-cart-coupon[data-coupons-on] input[aria-invalid="true"]{border:2px solid #b44536}
   .guest-cart-coupon__row{display:flex;gap:.5rem;min-width:0}
   .guest-cart-coupon__row input{flex:1;min-width:0}
-  .guest-cart-coupon button{padding:.6rem .9rem;border:1px solid #3c4c6b;border-radius:.35rem;background:#1e293b;color:#fffefb;font:inherit;font-weight:800;cursor:pointer}
-  .guest-cart-coupon button:focus-visible,.guest-cart-coupon input:focus-visible{outline:3px solid #60a5fa;outline-offset:2px}
+  .guest-cart-coupon button{padding:.6rem .9rem;border:1.5px solid #7e92ad;border-radius:.35rem;background:#1e293b;color:#fffefb;font:inherit;font-weight:800;cursor:pointer}
   .guest-cart-coupon [data-guest-cart-coupon-error]:not(:empty){color:var(--store-alert-ink);background:var(--store-alert);padding:.6rem .8rem;border-radius:.25rem}
   .guest-cart-coupon__applied{list-style:none;margin:0;padding:0;display:grid;gap:.4rem}
   .guest-cart-coupon__applied li{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.4rem .6rem;border:1px solid #2d3a54;border-radius:.35rem;background:#0b111e;color:#fffefb}
   .guest-cart-coupon__applied button{padding:.3rem .6rem;font-size:.85rem;flex:none;white-space:nowrap}
   .guest-cart-coupon__applied span{min-width:0;overflow-wrap:anywhere}
   .guest-checkout-handoff-note{margin:0 0 .65rem;color:#c2cad8;font-size:.9rem;line-height:1.45}
-  .guest-checkout-actions button{margin:.4rem .6rem .4rem 0;padding:.75rem 1.15rem;border:1px solid #3c4c6b;border-radius:.4rem;background:#1e293b;color:#fffefb;font:inherit;font-weight:800;cursor:pointer}
+  .guest-checkout-actions button{margin:.4rem .6rem .4rem 0;padding:.75rem 1.15rem;border:1.5px solid #7e92ad;border-radius:.4rem;background:#1e293b;color:#fffefb;font:inherit;font-weight:800;cursor:pointer}
   .guest-checkout-actions [data-guest-cart-checkout]:not(:disabled){background:#c83e2b;border-color:#c83e2b;color:#fffefb}
-  .guest-checkout-actions [data-guest-cart-checkout]:disabled{background:#1e293b;border-color:#2d3a54;color:#94a3b8;cursor:not-allowed}
+  .guest-checkout-actions [data-guest-cart-checkout]:disabled{background:#1e293b;border-color:#7e92ad;color:#94a3b8;cursor:not-allowed}
   .guest-checkout-actions [data-guest-cart-checkout-reason]{margin:.5rem 0 0;color:#c2cad8;line-height:1.5}
-  .guest-checkout-actions a{display:inline-block;margin:.4rem .6rem .4rem 0;padding:.7rem 1rem;border:1px solid #3c4c6b;border-radius:.4rem;background:#11192a;color:#fffefb;font-weight:800;text-decoration:underline;text-underline-offset:.2em}
+  .guest-checkout-actions a{display:inline-block;margin:.4rem .6rem .4rem 0;padding:.7rem 1rem;border:1.5px solid #7e92ad;border-radius:.4rem;background:#11192a;color:#fffefb;font-weight:800;text-decoration:underline;text-underline-offset:.2em}
   .guest-checkout-actions [data-guest-cart-resume][hidden]{display:none}
   .guest-checkout-manifest{padding:1.25rem;border:1.5px solid var(--store-ink-border);border-radius:var(--store-radius-card);background:var(--store-surface);box-shadow:4px 4px 0 var(--store-shadow);min-width:0}
   .guest-checkout-manifest[hidden]{display:none}
@@ -394,9 +393,9 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
   .guest-checkout-manifest__header a{color:inherit;font-size:.9rem;font-weight:700;text-underline-offset:.2em}
   .guest-checkout-manifest__lines{display:grid;gap:.85rem;margin:0 0 1rem}
   .guest-checkout :global([data-guest-cart-line]){display:grid;grid-template-columns:auto minmax(0,1fr);gap:.5rem .85rem;align-items:start;padding:1rem;border:1.5px solid var(--store-ink-border);border-radius:var(--store-radius-card);background:var(--store-surface);box-shadow:3px 3px 0 var(--store-shadow);min-width:0;overflow-wrap:anywhere}
-  .guest-checkout :global(.guest-cart-line-media){width:4.5rem;aspect-ratio:4/3;box-sizing:border-box;padding:.25rem;border:1.5px solid var(--store-ink-border);border-radius:.5rem;background:#f7f4ec;overflow:hidden}
-  .guest-checkout :global(.guest-cart-line-media img){display:block;width:100%;height:100%;object-fit:cover;border-radius:.3rem;background:#e9e8df}
-  .guest-checkout :global([data-guest-cart-thumbnail-placeholder]){display:grid;place-items:center;height:100%;margin:0;border-radius:.3rem;background:#e9e8df;color:var(--store-muted);font-size:.7rem;font-weight:700;text-align:center}
+  .guest-checkout :global(.guest-cart-line-media){width:4.5rem;aspect-ratio:4/3;box-sizing:border-box;padding:.25rem;border:1.5px solid var(--store-ink-border);border-radius:.5rem;background:var(--store-surface-subtle);overflow:hidden}
+  .guest-checkout :global(.guest-cart-line-media img){display:block;width:100%;height:100%;object-fit:cover;border-radius:.3rem;background:var(--store-surface-subtle)}
+  .guest-checkout :global([data-guest-cart-thumbnail-placeholder]){display:grid;place-items:center;height:100%;margin:0;border-radius:.3rem;background:var(--store-surface-subtle);color:var(--store-muted);font-size:.7rem;font-weight:700;text-align:center}
   .guest-checkout :global([data-guest-cart-line-copy]){min-width:0}
   .guest-checkout :global([data-guest-cart-line] h2){font-size:1.1rem;margin:0 0 .4rem}
   .guest-checkout :global([data-guest-cart-line] p){margin:.25rem 0;font-size:.92rem}
@@ -404,8 +403,8 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
   .guest-checkout :global(s){color:var(--store-muted)}
   .guest-checkout :global([data-guest-cart-line-reason]){color:var(--store-muted);line-height:1.45}
   .guest-checkout :global(.guest-cart-qty){grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.65rem 0;min-width:0}
-  .guest-checkout :global([data-guest-cart-qty]){width:4rem;max-width:100%;padding:.35rem .5rem;border:1px solid var(--store-line);border-radius:.35rem;font:inherit;background:var(--store-surface)}
-  .guest-checkout :global([data-guest-cart-remove]){grid-column:1/-1;justify-self:start;padding:.45rem .75rem;border:1px solid var(--store-line);border-radius:.35rem;background:var(--store-surface);font:inherit;font-size:.88rem;font-weight:700;cursor:pointer}
+  .guest-checkout :global([data-guest-cart-qty]){width:4rem;max-width:100%;padding:.35rem .5rem;border:1.5px solid var(--store-ink-border);border-radius:.35rem;font:inherit;background:var(--store-surface);color:var(--store-ink)}
+  .guest-checkout :global([data-guest-cart-remove]){grid-column:1/-1;justify-self:start;padding:.45rem .75rem;border:1.5px solid var(--store-ink-border);border-radius:.35rem;background:var(--store-surface);color:var(--store-ink);font:inherit;font-size:.88rem;font-weight:700;cursor:pointer}
   .guest-checkout-breakdown{margin:0;padding-top:.85rem;border-top:1px solid var(--store-line);display:grid;gap:.45rem}
   .guest-checkout-breakdown[hidden]{display:none}
   .guest-checkout-breakdown__row{display:flex;justify-content:space-between;gap:1rem;align-items:baseline}

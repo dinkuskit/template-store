@@ -29,6 +29,7 @@
     --store-radius-pill: 0.375rem;
     --store-border-width: 1.5px;
     --store-focus-ring: light-dark(#215cc8, #60a5fa);
+    --store-vault-focus-ring: #60a5fa;
   }
 
   :root[data-theme="light"] {
@@ -50,11 +51,11 @@
     --store-surface: light-dark(#fcfbf8, #141e30);
     --store-surface-subtle: light-dark(#ebe6dc, #1b2840);
     --store-ink: light-dark(#101827, #f4f1ea);
-    --store-ink-border: light-dark(#101827, #334155);
+    --store-ink-border: light-dark(#101827, #6d819e);
     --store-line: light-dark(#d8d4c8, #26354d);
     --store-muted: light-dark(#525b6c, #9ca6b8);
-    --store-accent: light-dark(#d1492f, #e05a40);
-    --store-accent-ink: #fffefb;
+    --store-accent: light-dark(#ba381e, #f47a5e);
+    --store-accent-ink: light-dark(#fffefb, #101827);
     --store-vault-bg: #101827;
     --store-vault-surface: #172236;
     --store-vault-line: #283752;
@@ -67,7 +68,7 @@
     --store-alert-ink: light-dark(#7f1d1d, #fca5a5);
     --store-backorder: light-dark(#f8ecd3, #3b2a11);
     --store-backorder-ink: light-dark(#6b3f08, #fcd34d);
-    --dinkus-action-background: light-dark(#172033, #ce482e);
+    --dinkus-action-background: light-dark(#172033, #c64127);
     --dinkus-action-color: light-dark(#fffefb, #fffefb);
     --pigment-stop-1: light-dark(#1f3b82, #2b4fa8);
     --pigment-stop-2: light-dark(#6b2d7a, #883ca0);
@@ -88,18 +89,18 @@
     --store-surface: light-dark(#fcfbf7, #12221a);
     --store-surface-subtle: light-dark(#eae3d5, #192f24);
     --store-ink: light-dark(#0f1f18, #f4efe6);
-    --store-ink-border: light-dark(#0f1f18, #2d4a3e);
+    --store-ink-border: light-dark(#0f1f18, #668a7b);
     --store-line: light-dark(#d8d0c0, #233b30);
     --store-muted: light-dark(#526058, #9bb0a5);
-    --store-accent: light-dark(#c85a32, #db6b42);
-    --store-accent-ink: #fffefb;
+    --store-accent: light-dark(#ac4520, #ee8358);
+    --store-accent-ink: light-dark(#fffefb, #0f1f18);
     --store-vault-bg: #0f1f18;
     --store-vault-surface: #162b22;
     --store-vault-line: #264538;
     --store-vault-ink: #fcfbf7;
     --store-vault-muted: #9bb0a5;
     --store-shadow: light-dark(#0f1f18, #040907);
-    --dinkus-action-background: light-dark(#172033, #c85a32);
+    --dinkus-action-background: light-dark(#172033, #b84c26);
     --dinkus-action-color: light-dark(#fffefb, #fffefb);
     --pigment-stop-1: light-dark(#184734, #24684d);
     --pigment-stop-2: light-dark(#1f5c68, #2b7b8a);
@@ -113,11 +114,11 @@
     --store-surface: light-dark(#ffffff, #161922);
     --store-surface-subtle: light-dark(#e5e7eb, #1f2430);
     --store-ink: light-dark(#111318, #f3f4f6);
-    --store-ink-border: light-dark(#111318, #374151);
+    --store-ink-border: light-dark(#111318, #707b8d);
     --store-line: light-dark(#d1d5db, #262b38);
     --store-muted: light-dark(#525866, #9ca3af);
-    --store-accent: light-dark(#2554d9, #4b7bf5);
-    --store-accent-ink: #fffefb;
+    --store-accent: light-dark(#2554d9, #7ba2ff);
+    --store-accent-ink: light-dark(#fffefb, #111318);
     --store-vault-bg: #111318;
     --store-vault-surface: #191d28;
     --store-vault-line: #2b3245;
