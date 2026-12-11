@@ -13,7 +13,7 @@ import { isDemoStoreNoticeEnabled, storeBannerText } from "../../features/store-
 import { DEFAULT_CONTACT_REQUIREMENTS } from "../../features/guest-cart/index.js";
 import { loadServerCartPage, openPaymentUrl } from "../../features/guest-cart/server-view.js";
 import { checkoutStartError, readBoundedForm, readContactForm, readContactRequirements, sameStoreRequest, startServerCheckout, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
-import { COUPONS_OFF, blockCouponPay, checkCoupons, couponBoxOn, type CouponBox } from "../../features/coupons/checkout.js";
+import { COUPONS_OFF, blockCouponPay, checkCoupons, couponBoxOn, redrawCouponsAfterStop, type CouponBox } from "../../features/coupons/checkout.js";
 import { readCouponForm } from "../../features/coupons/index.js";
 import { TAX_UNAVAILABLE, checkTax } from "../../features/tax/index.js";
 import "../../features/store-shell/global.css";
@@ -61,6 +61,7 @@ if (Astro.request.method === "POST") {
   // applied must never drop into a full-price checkout (template-store#286).
   const typed = form ? readCouponForm(form) : null;
   const read = form ? readContactForm(form, page.view.needsDelivery, contactRequirements.phoneMode) : null;
+  let cartReloaded = false;
   if (form && typed?.applying) {
     // Remove carries a draft forward without sending it to Coupons. Apply checks the typed code.
     couponDraft = typed.draft;
@@ -109,15 +110,21 @@ if (Astro.request.method === "POST") {
         values = read.values;
         error = checkoutStartError(started);
         page = await loadServerCartPage(cartContext, admitted);
+        cartReloaded = true;
       }
     }
   }
-  // Pay stopped before Coupons was asked (a contact field, or checkout closed): keep the codes and redraw what they
-  // take off, holding nothing, so the next Pay still carries them. An open payment resumes without a recheck.
-  if (typed && !typed.applying && typed.codes.length && !page.openPayment && !coupons.results.length && !coupons.message) {
-    const email = read?.values.email ?? "";
-    coupons = (await checkCoupons(cartContext, page, typed.codes, /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) ? email : undefined, false)).box;
-  }
+  // Redraw posted codes without holding a use when Pay stopped before Coupons was asked (a contact field,
+  // checkout closed, or Tax unavailable) or after a failed checkout start reloaded the cart.
+  const email = read?.values.email ?? "";
+  coupons = await redrawCouponsAfterStop(
+    cartContext,
+    page,
+    typed,
+    coupons,
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) ? email : undefined,
+    cartReloaded,
+  );
   if (!typed?.applying) Astro.response.status = 422;
 }
 ---

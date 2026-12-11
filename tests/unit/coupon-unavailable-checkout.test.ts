@@ -158,7 +158,7 @@ describe("Pay with discount codes while Coupons is unavailable (#286)", () => {
     expect(checkIdx).toBeLessThan(startIdx);
     // startServerCheckout is never reachable with a skipped coupon recheck for an open payment.
     expect(pageAstro).not.toContain("typed && !page.openPayment ? await checkCoupons");
-    // The redraw after a stopped Pay likewise never rechecks codes for an open payment.
-    expect(pageAstro).toContain("typed.codes.length && !page.openPayment && !coupons.results.length");
+    // The redraw after a stopped Pay delegates to redrawCouponsAfterStop, which never rechecks an open payment.
+    expect(pageAstro).toContain("redrawCouponsAfterStop(");
   });
 });
