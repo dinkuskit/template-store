@@ -1,6 +1,7 @@
 ---
 import StoreFooter from "../../features/store-shell/StoreFooter.astro";
 import StoreHeader from "../../features/store-shell/StoreHeader.astro";
+import PriceDisplay from "../../features/store-shell/PriceDisplay.astro";
 import { getEmDashCollection, type PortableTextBlock } from "emdash";
 import { Blocks, PortableText, type BlockValue } from "emdash/ui";
 import { acquireGuestCheckoutAdmission } from "../../features/guest-cart/checkout-admission.js";
@@ -237,7 +238,7 @@ const variantJsonLd = productJsonLd && linkedProduct && item && productName && v
             {linkedProduct?.gtin && <p class="product-detail__identifier" data-product-gtin={linkedProduct.gtin}>GTIN {linkedProduct.gtin}</p>}
             {linkedProduct?.mpn && <p class="product-detail__identifier" data-product-mpn={linkedProduct.mpn}>MPN {linkedProduct.mpn}</p>}
             {linkedProduct?.brand && <p class="product-detail__identifier" data-product-brand={linkedProduct.brand}>Brand {linkedProduct.brand}</p>}
-            {linkedProduct && <p class="product-detail__price" data-product-price>{linkedProduct.price.saleText ? <><s data-regular-price>{linkedProduct.price.regularText}</s> <strong data-sale-price>{linkedProduct.price.saleText}</strong></> : <strong data-regular-price data-variant-price>{selectedVariant?.priceText ?? linkedProduct.price.regularText}</strong>}</p>}
+            {linkedProduct && <p class="product-detail__price" data-product-price><PriceDisplay regularText={linkedProduct.price.saleText ? linkedProduct.price.regularText : selectedVariant?.priceText ?? linkedProduct.price.regularText} saleText={linkedProduct.price.saleText} variantPrice={!linkedProduct.price.saleText} /></p>}
             {variantOptions.map((option) => <fieldset class="product-variants" data-product-variants data-variant-option={option.label}>
               <legend>{option.label}</legend>
               {option.values.map((value) => <label class="product-variant">
@@ -261,8 +262,8 @@ const variantJsonLd = productJsonLd && linkedProduct && item && productName && v
               </form>
             </noscript>}
             {variantMembers.length > 0 && <script type="application/json" data-variant-members set:html={jsonLdScript(variantMembers)} />}
-            {managed && <p class="product-detail__price" data-product-price><strong data-regular-price>{managed.price.regularText}</strong></p>}
-            {unmanaged && <p class="product-detail__price" data-product-price>{unmanaged.price.saleText ? <><s data-regular-price>{unmanaged.price.regularText}</s> <strong data-sale-price>{unmanaged.price.saleText}</strong></> : <strong data-regular-price>{unmanaged.price.regularText}</strong>}</p>}
+            {managed && <p class="product-detail__price" data-product-price><PriceDisplay regularText={managed.price.regularText} saleText={managed.price.saleText} /></p>}
+            {unmanaged && <p class="product-detail__price" data-product-price><PriceDisplay regularText={unmanaged.price.regularText} saleText={unmanaged.price.saleText} /></p>}
             <p class="product-detail__status" data-product-status data-availability-status={linkedStatus ?? unmanaged?.storefront.status}
               role={variantOptions.length ? "status" : undefined} aria-atomic={variantOptions.length ? "true" : undefined}>{status}</p>
             {cartProduct && offersCart && <AddToCart product={cartProduct} variants={variants} productId={linkedProduct?.id} formId={addFormId} />}
@@ -315,8 +316,7 @@ const variantJsonLd = productJsonLd && linkedProduct && item && productName && v
     }
     // The earlier Add belongs to the previous selection; keep actionable persistence alerts.
     const addStatus = document.querySelector<HTMLElement>("[data-add-to-cart-status]");
-    if (addStatus?.getAttribute("role") === "status") {
-      addStatus.hidden = true;
+    if (addStatus) {
       addStatus.textContent = "";
     }
   }

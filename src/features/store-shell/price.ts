@@ -32,3 +32,33 @@ export function presentStorefrontPrice(
     saleText: price.sale ? formatUsdMinor(price.sale.minor) : null,
   };
 }
+
+export type StorefrontPriceSemantics =
+  | Readonly<{
+      isSale: true;
+      originalLabel: "Original price";
+      regularText: string;
+      saleLabel: "Sale price";
+      saleText: string;
+    }>
+  | Readonly<{
+      isSale: false;
+      regularText: string;
+    }>;
+
+export function storefrontPriceSemantics(
+  regularText: string | null | undefined,
+  saleText?: string | null,
+): StorefrontPriceSemantics | null {
+  if (!regularText) return null;
+  if (saleText) {
+    return {
+      isSale: true,
+      originalLabel: "Original price",
+      regularText,
+      saleLabel: "Sale price",
+      saleText,
+    };
+  }
+  return { isSale: false, regularText };
+}
