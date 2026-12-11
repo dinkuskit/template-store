@@ -1,5 +1,5 @@
 import { formatUsdMinor } from "../store-shell/price.js";
-import { isSafeGuestCartProductId, type GuestCartIntent, type GuestCartReadNotice } from "./intent.js";
+import { GUEST_CART_VERSION, isSafeGuestCartProductId, type GuestCartIntent, type GuestCartReadNotice } from "./intent.js";
 
 const availabilityLabels: Record<string, string> = {
   "in-stock": "In stock",
@@ -68,6 +68,11 @@ export type GuestCheckoutBreakdownView = Readonly<{
   taxMinor: "0";
   totalMinor: string | null;
   currency: "USD";
+}>;
+
+export type GuestCheckoutManifestSummary = Readonly<{
+  breakdown: GuestCheckoutBreakdownView;
+  shippingMode: "free" | "flat" | null;
 }>;
 
 export type GuestCartLineReason =
@@ -403,6 +408,8 @@ export function presentGuestCheckoutBreakdown(options: {
   snapshotFailed?: boolean;
   retrying?: boolean;
   shippingPolicy?: GuestCheckoutShippingPolicyInput | null;
+  discountMinor?: string | null;
+  freeShipping?: boolean;
 }): GuestCheckoutBreakdownView {
   const totalsUnconfirmed = options.snapshotFailed === true || options.retrying === true;
   const subtotalMinor = totalsUnconfirmed
@@ -419,7 +426,7 @@ export function presentGuestCheckoutBreakdown(options: {
   let shippingMinor: bigint | null = null;
   let shippingText = "Calculated at checkout";
   if (options.intent.lines.length > 0 && !totalsUnconfirmed && options.snapshots) {
-    if (!needsDelivery || options.shippingPolicy?.mode === "free") {
+    if (!needsDelivery || options.freeShipping === true || options.shippingPolicy?.mode === "free") {
       shippingMinor = 0n;
       shippingText = "Free";
     } else if (
@@ -433,9 +440,17 @@ export function presentGuestCheckoutBreakdown(options: {
   }
 
   const taxText = "Calculated at checkout";
-  const totalMinor = subtotalMinor === null || (needsDelivery && shippingMinor === null)
+  const discountMinor = typeof options.discountMinor === "string" && UNIT_MINOR.test(options.discountMinor)
+    ? BigInt(options.discountMinor)
+    : 0n;
+  const discountedSubtotal = subtotalMinor === null
     ? null
-    : subtotalMinor + (shippingMinor ?? 0n);
+    : subtotalMinor > discountMinor
+      ? subtotalMinor - discountMinor
+      : 0n;
+  const totalMinor = discountedSubtotal === null || (needsDelivery && shippingMinor === null)
+    ? null
+    : discountedSubtotal + (shippingMinor ?? 0n);
   const totalText = minorText(totalMinor) ?? "Calculated at checkout";
 
   return {
@@ -449,6 +464,45 @@ export function presentGuestCheckoutBreakdown(options: {
     totalMinor: totalMinor !== null ? totalMinor.toString() : null,
     currency: "USD",
   };
+}
+
+/**
+ * Derives the server-rendered checkout manifest breakdown and effective shipping
+ * mode from the cart lines, snapshots, store shipping policy, and applied coupons.
+ */
+export function presentGuestCheckoutManifest(options: {
+  lines: readonly Readonly<{ id: string; quantity: number }>[];
+  snapshots?: readonly GuestCartCatalogSnapshot[] | null;
+  snapshotFailed?: boolean;
+  shippingMode?: "free" | "flat" | null;
+  shippingMinor?: string | null;
+  discountMinor?: string | null;
+  freeShipping?: boolean;
+}): GuestCheckoutManifestSummary {
+  const shippingPolicy: GuestCheckoutShippingPolicyInput | null =
+    options.shippingMode === "free"
+      ? { mode: "free" }
+      : options.shippingMode === "flat"
+        ? { mode: "flat", flatRateMinor: options.shippingMinor ?? null }
+        : null;
+  const breakdown = presentGuestCheckoutBreakdown({
+    intent: {
+      version: GUEST_CART_VERSION,
+      lines: options.lines.map((line) => ({ id: line.id, quantity: line.quantity })),
+    },
+    snapshots: options.snapshots,
+    snapshotFailed: options.snapshotFailed,
+    shippingPolicy,
+    discountMinor: options.discountMinor,
+    freeShipping: options.freeShipping,
+  });
+  const shippingMode: "free" | "flat" | null =
+    breakdown.shippingMinor === null
+      ? null
+      : breakdown.shippingMinor === "0"
+        ? "free"
+        : "flat";
+  return { breakdown, shippingMode };
 }
 
 function projectPublicPrice(value: unknown): GuestCartPublicPrice | null {

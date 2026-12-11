@@ -1,5 +1,10 @@
 ---
-import { GUEST_CHECKOUT_LABEL, GUEST_CHECKOUT_REASON, GUEST_CHECKOUT_READY_LABEL } from "./index.js";
+import {
+  GUEST_CHECKOUT_LABEL,
+  GUEST_CHECKOUT_REASON,
+  GUEST_CHECKOUT_READY_LABEL,
+  presentGuestCheckoutManifest,
+} from "./index.js";
 import type { GuestCheckoutAdmission, GuestCheckoutPhoneMode } from "./index.js";
 import type { ServerCartPage } from "./server-view.js";
 import { resolveCheckoutPhoneField, type ContactFieldError, type ContactFormValues } from "./server-cart.js";
@@ -72,8 +77,16 @@ const invalidAttrs = (name: string) => error && error.field === name
   ? { "aria-invalid": "true" as const, "aria-describedby": errorId(name), autofocus: true }
   : {};
 const canStart = Boolean(checkoutAdmission) && view.checkoutEnabled && !page.paymentHeld;
-const shippingText = shippingMode === "free" ? "Free"
-  : shippingMode === "flat" && shippingMinor ? formatUsdMinor(shippingMinor) : "Calculated at checkout";
+const manifest = presentGuestCheckoutManifest({
+  lines: view.lines,
+  snapshots: page.snapshots,
+  snapshotFailed: Boolean(view.snapshotError),
+  shippingMode,
+  shippingMinor,
+  discountMinor: coupons?.discountMinor ?? null,
+  freeShipping: Boolean(coupons?.freeShipping),
+});
+const { breakdown } = manifest;
 const address = (kind: "delivery" | "billing") => [
   { field: "name", label: kind === "delivery" ? "Recipient" : "Billing name", auto: "name", required: true },
   { field: "line1", label: kind === "delivery" ? "Address line 1" : "Billing address line 1", auto: "address-line1", required: true },
@@ -91,8 +104,8 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
   data-guest-checkout-page
   data-server-checkout
   data-guest-checkout-admitted={checkoutAdmission ? "true" : "false"}
-  data-checkout-shipping-mode={shippingMode ?? undefined}
-  data-checkout-shipping-minor={shippingMinor ?? undefined}
+  data-checkout-shipping-mode={manifest.shippingMode ?? undefined}
+  data-checkout-shipping-minor={breakdown.shippingMinor ?? undefined}
 >
   <div class="guest-checkout-header">
     <h1 id="guest-checkout-title">Checkout</h1>
@@ -252,7 +265,15 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
           </article>
         ))}
       </div>
-      <dl class="guest-checkout-breakdown" data-checkout-breakdown data-checkout-currency="USD" data-checkout-tax-minor="0">
+      <dl
+        class="guest-checkout-breakdown"
+        data-checkout-breakdown
+        data-checkout-currency={breakdown.currency}
+        data-checkout-subtotal-minor={breakdown.subtotalMinor ?? undefined}
+        data-checkout-shipping-minor={breakdown.shippingMinor ?? undefined}
+        data-checkout-tax-minor={breakdown.taxMinor}
+        data-checkout-total-minor={breakdown.totalMinor ?? undefined}
+      >
         {view.subtotalText && (
           <div class="guest-checkout-breakdown__row" data-guest-cart-subtotal>
             <dt>Subtotal</dt>
@@ -267,15 +288,15 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
         )}
         <div class="guest-checkout-breakdown__row" data-checkout-shipping>
           <dt>Shipping</dt>
-          <dd data-checkout-shipping-amount>{coupons?.freeShipping ? "Free" : shippingText}</dd>
+          <dd data-checkout-shipping-amount>{breakdown.shippingText}</dd>
         </div>
         <div class="guest-checkout-breakdown__row" data-checkout-tax>
           <dt>Tax</dt>
-          <dd data-checkout-tax-amount>Calculated at checkout</dd>
+          <dd data-checkout-tax-amount>{breakdown.taxText}</dd>
         </div>
         <div class="guest-checkout-breakdown__row guest-checkout-breakdown__total" data-checkout-total>
           <dt>Estimated total <span class="guest-checkout-breakdown__note">before tax</span></dt>
-          <dd><strong data-checkout-total-amount>Calculated at checkout</strong></dd>
+          <dd><strong data-checkout-total-amount>{breakdown.totalText}</strong></dd>
         </div>
       </dl>
     </aside>
