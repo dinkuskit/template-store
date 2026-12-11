@@ -9,7 +9,7 @@ import SandboxCheckoutNotice from "../features/playground-checkout/SandboxChecko
 import { isCheckoutEnabled, playgroundCheckoutAdmission, showsSandboxCheckoutNotice } from "../features/playground-checkout/index.js";
 import { playgroundCheckoutConfigured, playgroundEnvOf } from "../features/playground-checkout/payments-port.js";
 import { isDemoCatalogProfile } from "../features/playground/demo-products.js";
-import { storeBannerText } from "../features/store-shell/checkout-copy.js";
+import { isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
 import "../features/store-shell/global.css";
 
 const profile = readStorefrontProfile();
@@ -21,6 +21,7 @@ const checkoutAdmission = await acquireGuestCheckoutAdmission({
 const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
 const gate = { profile, isPlayground, isDemo: isDemoCatalogProfile(), checkoutEnabled: isCheckoutEnabled() };
 const sandboxCheckout = showsSandboxCheckoutNotice(gate);
+const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 // Only a configured playground session admits checkout; everything else stays closed.
 const playgroundAdmission = playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)));
 const effectiveAdmission = playgroundAdmission ?? checkoutAdmission;
@@ -40,7 +41,7 @@ const cartPage = await loadServerCartPage(
     <title>Cart | {STORE_TITLE}</title>
   </head>
   <body data-storefront-profile={profile}>
-    <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(Boolean(effectiveAdmission))} role="status">{storeBannerText(Boolean(effectiveAdmission))}</div>
+    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(Boolean(effectiveAdmission))} role="status">{storeBannerText(Boolean(effectiveAdmission))}</div>}
     <StoreHeader profile={profile} />
     <main>
       {sandboxCheckout && <SandboxCheckoutNotice />}

@@ -7,7 +7,7 @@ import { acquireGuestCheckoutAdmission } from "../features/guest-cart/checkout-a
 import { STORE_TITLE, readStorefrontProfile } from "../features/store-shell/index.js";
 import { playgroundCheckoutAdmission } from "../features/playground-checkout/index.js";
 import { playgroundCheckoutConfigured, playgroundEnvOf } from "../features/playground-checkout/payments-port.js";
-import { storeBannerText } from "../features/store-shell/checkout-copy.js";
+import { isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
 import "../features/store-shell/global.css";
 
 const profile = readStorefrontProfile();
@@ -19,6 +19,7 @@ const checkoutAdmission = await acquireGuestCheckoutAdmission({
   request: Astro.request,
 }).catch(() => null);
 const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
+const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 const playgroundAdmission = playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)));
 const effectiveAdmission = playgroundAdmission ?? checkoutAdmission;
 // The buyer's review page (dinkuskit/reviews, reviews-review-page-on-store-20261122): Reviews answers what the
@@ -37,7 +38,7 @@ Astro.response.status = reviewPageStatus(view);
     <title>{view.kind === "form" ? `Review ${view.productName}` : view.kind === "stop" || view.kind === "stopped" ? "Stop review emails" : "Write a review"} | {STORE_TITLE}</title>
   </head>
   <body data-storefront-profile={profile}>
-    <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(Boolean(effectiveAdmission))} role="status">{storeBannerText(Boolean(effectiveAdmission))}</div>
+    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(Boolean(effectiveAdmission))} role="status">{storeBannerText(Boolean(effectiveAdmission))}</div>}
     <StoreHeader profile={profile} />
     <main>
       <ReviewForm view={view} />

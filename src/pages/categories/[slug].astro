@@ -5,7 +5,7 @@ import { getEmDashCollection } from "emdash";
 import MerchCatalog from "../../features/store-shell/MerchCatalog.astro";
 import { acquireGuestCheckoutAdmission } from "../../features/guest-cart/checkout-admission.js";
 import { playgroundCheckoutAdmission, playgroundCheckoutConfigured, playgroundEnvOf } from "../../features/playground-checkout/index.js";
-import { storeBannerText } from "../../features/store-shell/checkout-copy.js";
+import { isDemoStoreNoticeEnabled, storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { readCommerceCatalog } from "../../features/commerce-catalog/index.js";
 import { STORE_TITLE, categoryPath, loadStorefrontRouteContext } from "../../features/store-shell/index.js";
 import { leftCommerceCatalog, withoutRemovedProducts } from "../../features/store-shell/merch-catalog.js";
@@ -29,6 +29,7 @@ const { profile, demonstrations, collections } = await loadStorefrontRouteContex
 const listedCategory = collections.find((group) => group.slug === Astro.params.slug);
 if (!listedCategory) Astro.response.status = 404;
 const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
+const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 // A configured playground admits its sandbox checkout, as the cart page does.
 const checkoutAvailable = Boolean(playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)))) ||
   Boolean(await acquireGuestCheckoutAdmission({
@@ -65,7 +66,7 @@ const unmanaged = demonstrations?.unmanaged;
     <title>{category ? `${category.name} | ${STORE_TITLE}` : `Category not found | ${STORE_TITLE}`}</title>
   </head>
   <body data-storefront-profile={profile}>
-    <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>
+    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>}
     <StoreHeader profile={profile} />
     <main class="browse-page">
       <nav class="browse-breadcrumb" aria-label="Breadcrumb"><a href="/">Catalog</a><span aria-hidden="true">/</span><span aria-current="page">{category?.name ?? "Not found"}</span></nav>
