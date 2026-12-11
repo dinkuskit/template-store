@@ -1,5 +1,6 @@
 ---
 import type { ManagedProductAvailability } from "./types.js";
+import PriceDisplay from "../store-shell/PriceDisplay.astro";
 
 interface Props {
   availability: ManagedProductAvailability;
@@ -23,7 +24,7 @@ const { product, inventory, provenance } = availability;
       <p class="managed-product__eyebrow">Current availability</p>
       <h2 id="managed-product-title">{product.name}</h2>
       {availability.price.listable && availability.price.regularText && <p class="managed-product__price" data-product-price>
-        {availability.price.saleText ? <><s data-regular-price>{availability.price.regularText}</s> <strong data-sale-price>{availability.price.saleText}</strong></> : <strong data-regular-price>{availability.price.regularText}</strong>}
+        <PriceDisplay regularText={availability.price.regularText} saleText={availability.price.saleText} />
       </p>}
     </div>
     <p class="managed-product__stock" role="status" aria-live="polite">

@@ -3,6 +3,7 @@ import { GUEST_CHECKOUT_LABEL, GUEST_CHECKOUT_REASON } from "./index.js";
 import type { GuestCheckoutAdmission } from "./index.js";
 import type { loadServerCartPage } from "./server-view.js";
 import { GUEST_CART_MAX_QUANTITY } from "./intent.js";
+import PriceDisplay from "../store-shell/PriceDisplay.astro";
 
 interface Props {
   checkoutAdmission?: GuestCheckoutAdmission | null;
@@ -15,11 +16,13 @@ const { checkoutAdmission = null, page } = Astro.props;
 // page script only swaps in a fresh copy of this section after a change.
 const { view } = page;
 const canCheckout = view.checkoutEnabled && !page.paymentHeld;
+const alertText = [page.error, view.snapshotError].filter(Boolean).join(" ");
 ---
 <section class="guest-cart" aria-labelledby="guest-cart-title" data-guest-cart data-guest-cart-page="cart" data-server-cart data-guest-checkout-admitted={checkoutAdmission ? "true" : "false"} data-cart-count={String(page.result.cart?.itemCount ?? 0)}>
   <h1 id="guest-cart-title">Cart</h1>
-  {page.notice && <p data-guest-cart-status role="status">{page.notice}</p>}
-  {page.error && <p data-guest-cart-status role="alert">{page.error}</p>}
+  <p data-guest-cart-notice data-guest-cart-status={page.notice ? "" : undefined} role="status" aria-live="polite" aria-atomic="true">{page.notice ?? ""}</p>
+  <p data-guest-cart-alert data-guest-cart-status={alertText ? "" : undefined} role="alert" aria-live="assertive" aria-atomic="true">{alertText}</p>
+  <div data-guest-cart-body>
   {page.askStop && (
     <form class="guest-cart-stop" method="post" action="/cart/stop" data-guest-cart-stop>
       <input type="hidden" name="cart" value={page.askStop} />
@@ -27,7 +30,6 @@ const canCheckout = view.checkoutEnabled && !page.paymentHeld;
       <button type="submit">Stop emails</button>
     </form>
   )}
-  {view.snapshotError && <p data-guest-cart-status role="alert">{view.snapshotError}</p>}
   {view.empty && <p data-guest-cart-empty tabindex="-1">Your cart is empty. <a href="/">Continue shopping</a>.</p>}
   {/* One cart form, Shopify-style (template-cart-checkout-saves-quantities-20261123): every quantity, Update and
       Check out belong to it, so Check out saves what the shopper typed before it opens checkout. */}
@@ -43,9 +45,7 @@ const canCheckout = view.checkoutEnabled && !page.paymentHeld;
         <div data-guest-cart-line-copy>
           <h2>{line.name}</h2>
           {line.sku && <p data-guest-cart-sku>SKU: {line.sku}</p>}
-          {line.saleText && line.regularText
-            ? <p class="price"><s data-regular-price>{line.regularText}</s><strong data-sale-price>{line.saleText}</strong></p>
-            : line.regularText && <p class="price"><strong data-regular-price>{line.regularText}</strong></p>}
+          {line.regularText && <p class="price"><PriceDisplay regularText={line.regularText} saleText={line.saleText} /></p>}
           {line.lineTotalText && <p data-guest-cart-line-total>Line total <strong>{line.lineTotalText}</strong></p>}
           {line.availabilityLabel && <p data-commerce-availability>{line.availabilityLabel}</p>}
           {line.reason && <p data-guest-cart-line-reason={line.reasonCode ?? ""}>{line.reason}</p>}
@@ -85,12 +85,14 @@ const canCheckout = view.checkoutEnabled && !page.paymentHeld;
       </>
     )}
   </div>
+  </div>
 </section>
 <style>
   .guest-cart{width:min(70rem,calc(100% - 2rem));margin:3rem auto;min-height:65vh;overflow-wrap:anywhere}
   h1{font-size:clamp(2.5rem,6vw,5rem);letter-spacing:-.05em;margin:0 0 1.5rem}
-  [data-guest-cart-status],[data-guest-cart-empty],[data-guest-cart-checkout-reason]{color:var(--store-muted);line-height:1.5}
-  [data-guest-cart-status][role="alert"]{color:var(--store-alert-ink);background:var(--store-alert);padding:.8rem 1rem;border-radius:.6rem}
+  [data-guest-cart-notice],[data-guest-cart-alert],[data-guest-cart-empty],[data-guest-cart-checkout-reason]{color:var(--store-muted);line-height:1.5}
+  [data-guest-cart-notice]:empty,[data-guest-cart-alert]:empty{margin:0;padding:0;background:transparent}
+  [data-guest-cart-alert]:not(:empty){color:var(--store-alert-ink);background:var(--store-alert);padding:.8rem 1rem;border-radius:.6rem}
   [data-guest-cart-lines]{display:grid;gap:1rem;margin:1.5rem 0}
   .guest-cart-subtotal{display:flex;justify-content:space-between;gap:1rem;max-width:32rem;margin:1rem 0 0;padding-top:1rem;border-top:1px solid var(--store-line);font-size:1.25rem;font-variant-numeric:tabular-nums}
   .guest-cart-subtotal strong{font-family:var(--font-mono);font-variant-numeric:tabular-nums}

@@ -28,17 +28,28 @@ export function renderCartCount(count = readCartCount()): void {
   window.dispatchEvent(new CustomEvent("dinkus:cart-count", { detail: { count } }));
 }
 
+export function setAddToCartStatus(root: Element | null, message: string, isError: boolean): void {
+  if (!root) return;
+  const status = root.querySelector<HTMLElement>("[data-add-to-cart-status]");
+  const alert = root.querySelector<HTMLElement>("[data-add-to-cart-alert]");
+  if (isError) {
+    if (status) status.textContent = "";
+    if (alert) alert.textContent = message;
+  } else {
+    if (alert) alert.textContent = "";
+    if (status) status.textContent = message;
+  }
+}
+
 function setStatus(form: Element, message: string, isError: boolean): void {
-  const status = form.closest("[data-add-to-cart-root]")?.querySelector<HTMLElement>("[data-add-to-cart-status]");
-  if (!status) return;
-  status.hidden = false;
-  status.textContent = message;
-  status.setAttribute("role", isError ? "alert" : "status");
+  setAddToCartStatus(form.closest("[data-add-to-cart-root]"), message, isError);
 }
 
 async function submitAdd(form: HTMLFormElement, submitter: HTMLElement | null): Promise<void> {
   const button = submitter instanceof HTMLButtonElement ? submitter : form.querySelector<HTMLButtonElement>("button[type=submit]");
   if (button) button.disabled = true;
+  // Clear prior message before the network round-trip so consecutive adds still announce in the mounted live region.
+  setStatus(form, "", false);
   try {
     const response = await fetch("/cart/add.js", {
       method: "POST",
@@ -81,26 +92,80 @@ function submitPlainChange(action: string, body: FormData): void {
   HTMLFormElement.prototype.submit.call(form);
 }
 
-/** Keep focus on the same line control; if the line is gone, give the keyboard a useful next stop. */
-function replaceCartSection(section: Element, next: Element, beforeLock: Element | null = null): void {
+function syncCartLiveRegions(section: Element, next: Element, fallbackNotice = ""): void {
+  const noticeEl = section.querySelector<HTMLElement>("[data-guest-cart-notice]");
+  const alertEl = section.querySelector<HTMLElement>("[data-guest-cart-alert]");
+  const nextAlert = next.querySelector<HTMLElement>("[data-guest-cart-alert]")?.textContent?.trim() ?? "";
+  const nextNotice = next.querySelector<HTMLElement>("[data-guest-cart-notice]")?.textContent?.trim() ?? "";
+  if (nextAlert) {
+    if (noticeEl) {
+      noticeEl.textContent = "";
+      noticeEl.removeAttribute("data-guest-cart-status");
+    }
+    if (alertEl) {
+      alertEl.textContent = nextAlert;
+      alertEl.setAttribute("data-guest-cart-status", "");
+    }
+    return;
+  }
+  if (alertEl) {
+    alertEl.textContent = "";
+    alertEl.removeAttribute("data-guest-cart-status");
+  }
+  const message = nextNotice || fallbackNotice;
+  if (noticeEl) {
+    noticeEl.textContent = message;
+    if (message) noticeEl.setAttribute("data-guest-cart-status", "");
+    else noticeEl.removeAttribute("data-guest-cart-status");
+  }
+}
+
+/** Keep focus on the same line control and keep live regions mounted across cart refreshes. */
+export function replaceCartSection(
+  section: Element,
+  next: Element,
+  beforeLock: Element | null = null,
+  announcement = "",
+): void {
   const active = document.activeElement === document.body ? beforeLock : document.activeElement;
   const line = active?.closest("[data-guest-cart-line]");
   const control = ["data-guest-cart-qty", "data-guest-cart-update", "data-guest-cart-remove"]
     .find((attribute) => active?.hasAttribute(attribute));
-  section.replaceWith(next);
-  if (!line || !section.contains(line) || !control) return;
-  const sameLine = Array.from(next.querySelectorAll("[data-guest-cart-line]"))
+  const currentBody = section.querySelector("[data-guest-cart-body]");
+  const nextBody = next.querySelector("[data-guest-cart-body]");
+  let targetRoot: Element;
+  const hadLine = Boolean(line && section.contains(line));
+  if (currentBody && nextBody) {
+    for (const attribute of ["data-guest-checkout-admitted", "data-cart-count"]) {
+      const value = next.getAttribute(attribute);
+      if (value === null) section.removeAttribute(attribute);
+      else section.setAttribute(attribute, value);
+    }
+    currentBody.replaceWith(nextBody);
+    syncCartLiveRegions(section, next, announcement);
+    targetRoot = section;
+  } else {
+    section.replaceWith(next);
+    targetRoot = next;
+  }
+  if (!line || !hadLine || !control) return;
+  const sameLine = Array.from(targetRoot.querySelectorAll("[data-guest-cart-line]"))
     .find((row) => row.getAttribute("data-guest-cart-line") === line.getAttribute("data-guest-cart-line"));
   (sameLine?.querySelector<HTMLElement>(`[${control}]`)
-    ?? next.querySelector<HTMLElement>("[data-guest-cart-empty]")
-    ?? next.querySelector<HTMLElement>("[data-guest-cart-qty]"))?.focus();
+    ?? targetRoot.querySelector<HTMLElement>("[data-guest-cart-empty]")
+    ?? targetRoot.querySelector<HTMLElement>("[data-guest-cart-qty]"))?.focus();
 }
 
 /**
- * Send a cart-page form's captured data and replace the currently attached section. True only when the store saved
+ * Send a cart-page form's captured data and update the currently attached section. True only when the store saved
  * the change: a refused change lands on /cart?cart_error=…, which is drawn here with its message but was not saved.
  */
-async function submitChange(action: string, body: FormData, focusBeforeLock: () => Element | null): Promise<boolean> {
+async function submitChange(
+  action: string,
+  body: FormData,
+  focusBeforeLock: () => Element | null,
+  announcement = "",
+): Promise<boolean> {
   try {
     const response = await fetch(action, {
       method: "POST",
@@ -115,22 +180,33 @@ async function submitChange(action: string, body: FormData, focusBeforeLock: () 
       return false;
     }
     const section = document.querySelector("[data-server-cart]");
-    if (section) replaceCartSection(section, next, focusBeforeLock());
+    const refused = new URL(response.url || action, location.href).searchParams.has("cart_error");
+    if (section) replaceCartSection(section, next, focusBeforeLock(), refused ? "" : announcement);
     renderCartCount();
-    return !new URL(response.url || action, location.href).searchParams.has("cart_error");
+    return !refused;
   } catch {
     submitPlainChange(action, body);
     return false;
   }
 }
 
-function stepQuantity(button: HTMLElement): void {
-  const input = button.closest("[data-add-to-cart-root]")?.querySelector<HTMLInputElement>("[data-add-to-cart-qty]");
+export function stepQuantity(button: HTMLElement): void {
+  const root = button.closest("[data-add-to-cart-root]");
+  const input = root?.querySelector<HTMLInputElement>("[data-add-to-cart-qty]");
   if (!input) return;
   const current = Number(input.value);
   const step = Number(button.dataset.addToCartQtyStep ?? "0");
   const next = Number.isSafeInteger(current) ? current + step : 1;
-  input.value = String(Math.min(GUEST_CART_MAX_QUANTITY, Math.max(1, next)));
+  const clamped = Math.min(GUEST_CART_MAX_QUANTITY, Math.max(1, next));
+  input.value = String(clamped);
+  const live = root?.querySelector<HTMLElement>("[data-add-to-cart-qty-status]");
+  if (live) {
+    live.textContent = clamped === 1 && next < 1
+      ? `Quantity ${clamped}, minimum`
+      : clamped === GUEST_CART_MAX_QUANTITY && next > GUEST_CART_MAX_QUANTITY
+        ? `Quantity ${clamped}, maximum`
+        : `Quantity ${clamped}`;
+  }
 }
 
 export function hydrateServerCartForms(): void {
@@ -141,7 +217,8 @@ export function hydrateServerCartForms(): void {
   let savingChange = false;
   let redrawAfterSave = false;
   let checkoutAfterSave = false;
-  let latestRedraw: { passive: boolean } | undefined;
+  let cartEpoch = 0;
+  let latestRedraw: { passive: boolean; epoch: number } | undefined;
 
   function hasQuantityDraft(section: Element): boolean {
     return Array.from(section.querySelectorAll<HTMLInputElement>("[data-guest-cart-qty]"))
@@ -157,15 +234,18 @@ export function hydrateServerCartForms(): void {
       return false;
     }
     // A new redraw supersedes older responses, but a tab return never supersedes a mutation redraw.
-    const redraw = { passive };
+    // Capturing cartEpoch and the current [data-guest-cart-body] preserves stale-response rejection
+    // even though the outer <section> stays connected to keep live regions mounted.
+    const capturedBody = section.querySelector("[data-guest-cart-body]");
+    const redraw = { passive, epoch: cartEpoch };
     latestRedraw = redraw;
     try {
       const response = await fetch("/cart", { headers: { accept: "text/html" }, credentials: "same-origin" });
       const next = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("[data-server-cart]");
-      if (latestRedraw !== redraw || (passive && hasQuantityDraft(section))) return false;
+      if (latestRedraw !== redraw || cartEpoch !== redraw.epoch || (passive && hasQuantityDraft(section))) return false;
       if (savingChange) {
         if (!passive) redrawAfterSave = true;
-      } else if (section.isConnected && response.ok && next) {
+      } else if (section.isConnected && (!capturedBody || capturedBody.isConnected) && response.ok && next) {
         replaceCartSection(section, next);
         return true;
       }
@@ -202,9 +282,21 @@ export function hydrateServerCartForms(): void {
       if (!section || checkout) return;
       event.preventDefault();
       savingChange = true;
+      // Invalidate every pre-save refresh so a delayed response cannot overwrite this save after it finishes.
+      cartEpoch += 1;
+      latestRedraw = undefined;
       // Capture before disabling: disabled inputs are not included in form data.
       const action = form.action;
       const body = new FormData(form);
+      const isRemove = body.get("quantity") === "0";
+      const removedName = isRemove
+        ? form.closest("[data-guest-cart-line]")?.querySelector("h2")?.textContent?.trim() ?? ""
+        : "";
+      const announcement = isRemove
+        ? (removedName ? `Removed ${removedName} from your cart.` : "Item removed from your cart.")
+        : "Cart updated.";
+      const noticeEl = section.querySelector<HTMLElement>("[data-guest-cart-notice]");
+      if (noticeEl && noticeEl.textContent === announcement) noticeEl.textContent = "";
       const controls = section.querySelectorAll<HTMLInputElement | HTMLButtonElement>(
         ":is([data-guest-cart-qty], [data-guest-cart-update], [data-guest-cart-remove]):enabled",
       );
@@ -214,7 +306,7 @@ export function hydrateServerCartForms(): void {
       document.addEventListener("focusin", forgetBeforeLock, { once: true });
       section.setAttribute("aria-busy", "true");
       for (const control of controls) control.disabled = true;
-      void submitChange(action, body, () => beforeLock).catch(() => false).then((saved) => {
+      void submitChange(action, body, () => beforeLock, announcement).catch(() => false).then((saved) => {
         document.removeEventListener("focusin", forgetBeforeLock);
         section.removeAttribute("aria-busy");
         for (const control of controls) control.disabled = false;
