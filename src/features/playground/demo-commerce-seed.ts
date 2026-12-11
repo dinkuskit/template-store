@@ -19,7 +19,7 @@ import { loadMerchantStoreSettings, saveMerchantStoreSettings } from "@dinkuskit
 
 import { DEMO_PRODUCTS } from "../../../scripts/demo-seed-policy.js";
 import { PLAYGROUND_INSTALLED_PLUGIN_IDS } from "../playground-plugins/registry-plugins.mjs";
-import { ensurePlaygroundSampleOrders } from "./demo-orders.js";
+import { ensurePlaygroundSampleOrders, PLAYGROUND_SAMPLE_ORDER_SKUS } from "./demo-orders.js";
 import { callCommerceRoute, ensureDemoCatalogThroughCommerce, type CommerceSeedRuntime } from "./demo-registry-seed.js";
 import { PLAYGROUND_TOUR_PAGE_ENTRY } from "../playground-tour/copy.js";
 
@@ -37,6 +37,15 @@ const commerceStorage = (): Record<string, StorageDeclaration> =>
 /** The id the playground installs Commerce under: its Registry runtime id. */
 export const PLAYGROUND_COMMERCE_ID: string = PLAYGROUND_INSTALLED_PLUGIN_IDS.commerce;
 
+/** Durable versioned marker in `_emdash_options` so cold Worker isolates skip re-seeding an already-seeded store. */
+export const PLAYGROUND_SEED_MARKER_OPTION = "dinkus:playground-demo-seed";
+export const PLAYGROUND_SEED_VERSION = 1;
+
+export interface PlaygroundSeedMarker {
+  version: number;
+  connected: boolean;
+}
+
 const SAFE = /^[A-Za-z0-9_-]+$/;
 
 /**
@@ -51,6 +60,7 @@ export async function ensureCommerceStorageIndexes(
   pluginId: string = PLAYGROUND_COMMERCE_ID,
   declarations: Record<string, StorageDeclaration> = commerceStorage(),
 ): Promise<void> {
+  const pending: Array<{ collection: string; fields: string[]; unique: boolean; name: string }> = [];
   for (const [collection, declaration] of Object.entries(declarations)) {
     const norm = (list: Array<string | string[]> | undefined) => (list ?? []).map((i) => (Array.isArray(i) ? i : [i]));
     const unique = norm(declaration.uniqueIndexes);
@@ -64,14 +74,19 @@ export async function ensureCommerceStorageIndexes(
         throw new Error(`Unsafe Commerce storage index declaration for ${collection}`);
       }
       const name = `${isUnique ? "uidx" : "idx"}_plugin_${pluginId}_${collection}_${fields.join("_")}`.substring(0, 128);
+      pending.push({ collection, fields, unique: isUnique, name });
+    }
+  }
+  await Promise.all(
+    pending.map(async ({ collection, fields, unique: isUnique, name }) => {
       const expressions = fields.map((field) => `json_extract(data, '$.${field}')`).join(", ");
       await sql`${sql.raw(isUnique ? "CREATE UNIQUE INDEX" : "CREATE INDEX")} IF NOT EXISTS ${sql.ref(name)}
         ON _plugin_storage(plugin_id, collection, ${sql.raw(expressions)})`.execute(db);
       await db.insertInto("_plugin_indexes" as never).values({
         plugin_id: pluginId, collection, index_name: name, fields: JSON.stringify(fields),
       } as never).onConflict((oc) => oc.columns(["plugin_id", "collection", "index_name"] as never).doNothing()).execute();
-    }
-  }
+    }),
+  );
 }
 
 const paragraph = (key: string, text: string) => ({
@@ -136,25 +151,50 @@ async function ensureCommerceConnected(runtime: CommerceSeedRuntime, origin: str
  */
 export async function ensurePlaygroundDemoCatalog(
   db: Db,
-  options: { runtime: CommerceSeedRuntime; origin: string },
+  options: { runtime: CommerceSeedRuntime; origin: string; seedVersion?: number },
 ): Promise<{ created: string[]; connected: boolean }> {
-  await ensureCommerceStorageIndexes(db);
-  await ensureMerchantSettings(db);
-  const { created } = await ensureDemoCatalogThroughCommerce(options.runtime, PLAYGROUND_COMMERCE_ID, options.origin);
-  const connected = await ensureCommerceConnected(options.runtime, options.origin);
-  await applySeed(db as Parameters<typeof applySeed>[0], { version: "1", content: { pages: [PLAYGROUND_CONNECT_PAGE_ENTRY, PLAYGROUND_TOUR_PAGE_ENTRY] } } as SeedFile, {
-    includeContent: true, onConflict: "skip", skipMediaDownload: true,
-  });
-  // Sizes are catalog items of their own, so read every item's SKU, not just listed products.
-  const catalog = new PluginStorageRepository<{ itemId: string; sku: string }>(db, PLAYGROUND_COMMERCE_ID, "catalog_items", []);
-  const skus = new Map<string, string>();
-  let cursor: string | undefined;
-  do {
-    const page = await catalog.query({ limit: 100, ...(cursor ? { cursor } : {}) });
-    for (const row of page.items) if (row.data.sku) skus.set(row.data.sku.toUpperCase(), row.data.itemId);
-    cursor = page.cursor;
-  } while (cursor);
+  const seedVersion = options.seedVersion ?? PLAYGROUND_SEED_VERSION;
+  const needsConnect = options.origin.startsWith("https://");
+  const optionsRepo = new OptionsRepository(db);
+  const marker = await optionsRepo.get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION);
+  if (
+    marker &&
+    marker.version === seedVersion &&
+    (!needsConnect || marker.connected)
+  ) {
+    return { created: [], connected: marker.connected };
+  }
+
+  // Phase 1: storage indexes (prerequisite for Commerce writes), merchant settings, and playground CMS pages.
+  await Promise.all([
+    ensureCommerceStorageIndexes(db),
+    ensureMerchantSettings(db),
+    applySeed(db as Parameters<typeof applySeed>[0], { version: "1", content: { pages: [PLAYGROUND_CONNECT_PAGE_ENTRY, PLAYGROUND_TOUR_PAGE_ENTRY] } } as SeedFile, {
+      includeContent: true, onConflict: "skip", skipMediaDownload: true,
+    }),
+  ]);
+
+  // Phase 2: demo catalog creation and pretend DinkusKit connection touch disjoint storage and can run concurrently.
+  const [{ created, skus }, connected] = await Promise.all([
+    ensureDemoCatalogThroughCommerce(options.runtime, PLAYGROUND_COMMERCE_ID, options.origin),
+    ensureCommerceConnected(options.runtime, options.origin),
+  ]);
+
+  // Reuse SKU mappings returned by catalog creation; only scan catalog_items when a needed sample SKU wasn't created here.
+  if (!PLAYGROUND_SAMPLE_ORDER_SKUS.every((sku) => skus.has(sku))) {
+    const catalog = new PluginStorageRepository<{ itemId: string; sku: string }>(db, PLAYGROUND_COMMERCE_ID, "catalog_items", []);
+    let cursor: string | undefined;
+    do {
+      const page = await catalog.query({ limit: 100, ...(cursor ? { cursor } : {}) });
+      for (const row of page.items) if (row.data.sku) skus.set(row.data.sku.toUpperCase(), row.data.itemId);
+      cursor = page.cursor;
+    } while (cursor);
+  }
   await ensurePlaygroundSampleOrders(db, skus);
+
+  if (!needsConnect || connected) {
+    await optionsRepo.set(PLAYGROUND_SEED_MARKER_OPTION, { version: seedVersion, connected });
+  }
   return { created, connected };
 }
 

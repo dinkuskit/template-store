@@ -41,6 +41,10 @@ const SAMPLES: { orderId: string; paidHoursAgo: number; shippedHoursAgo?: number
 
 /** The sample orders' ids, so the playground tour can tell them from the visitor's own orders. */
 export const PLAYGROUND_SAMPLE_ORDER_IDS: readonly string[] = SAMPLES.map((sample) => sample.orderId);
+/** The SKUs referenced by the playground sample orders, upper-cased for catalog lookup. */
+export const PLAYGROUND_SAMPLE_ORDER_SKUS: readonly string[] = [
+  ...new Set(SAMPLES.flatMap((sample) => sample.lines.map((line) => line.sku.toUpperCase()))),
+];
 
 const money = (minor: number) => ({ currency: "USD", minor: String(minor) });
 
@@ -53,18 +57,24 @@ export async function ensurePlaygroundSampleOrders(db: Db, items: ReadonlyMap<st
   const present = await orders.getMany(seedable.map((sample) => sample.orderId));
   if (seedable.every((sample) => present.has(sample.orderId))) return;
   const taken = new Set<number>();
-  let cursor: string | undefined;
-  do {
-    const page = await orders.query({ limit: 100, ...(cursor ? { cursor } : {}) });
-    for (const row of page.items) if (typeof row.data.number === "number") taken.add(row.data.number);
-    cursor = page.cursor;
-  } while (cursor);
-  const counter = await numbers.get("next");
+  const [, counter] = await Promise.all([
+    (async () => {
+      let cursor: string | undefined;
+      do {
+        const page = await orders.query({ limit: 100, ...(cursor ? { cursor } : {}) });
+        for (const row of page.items) if (typeof row.data.number === "number") taken.add(row.data.number);
+        cursor = page.cursor;
+      } while (cursor);
+    })(),
+    numbers.get("next"),
+  ]);
   let number = Math.max(FIRST_NUMBER, counter?.next ?? FIRST_NUMBER);
+  const writes: Promise<unknown>[] = [];
   for (const sample of seedable) {
     if (present.has(sample.orderId)) continue;
     while (taken.has(number)) number += 1;
     taken.add(number);
+    const assignedNumber = number;
     const merchandise = sample.lines.reduce((sum, line) => sum + Number(line.unitMinor) * line.quantity, 0);
     const paidAt = new Date(now - sample.paidHoursAgo * HOUR).toISOString();
     const delivery = { name: sample.name, line1: sample.line1, city: sample.city, region: sample.region, postalCode: sample.postalCode, country: "US" };
@@ -80,23 +90,24 @@ export async function ensurePlaygroundSampleOrders(db: Db, items: ReadonlyMap<st
         total: money(merchandise + SHIPPING_MINOR),
         contactSnapshot: { schema: "dinkuskit.commerce.checkout-contact/v1", contact: { email: sample.email, delivery }, requirePhoneNumber: false, revision: null },
       },
-      number,
+      number: assignedNumber,
       revision: 1,
     };
     if (sample.shippedHoursAgo !== undefined) {
       const at = new Date(now - sample.shippedHoursAgo * HOUR).toISOString();
-      const tracking = `TEST${number}0000000`;
+      const tracking = `TEST${assignedNumber}0000000`;
       const box = BOXES[0]!;
-      await labels.put(`practice_${sample.orderId}`, {
+      writes.push(labels.put(`practice_${sample.orderId}`, {
         labelId: `practice_${sample.orderId}`, orderId: sample.orderId, version: 1, test: true, service: "GA", box, weightOz: 20,
         carrier: "USPS", tracking, status: "bought", createdAt: at, cancelledAt: null, practice: true, priceCents: null, refund: null, delivery: null,
-      });
+      }));
       record.revision = 2;
       record.completed = { at, carrier: "USPS", tracking };
     }
-    await orders.put(sample.orderId, record);
+    writes.push(orders.put(sample.orderId, record));
   }
   // The prospect's own first order comes after the samples.
   while (taken.has(number)) number += 1;
-  if (!counter || counter.next < number) await numbers.put("next", { next: number });
+  if (!counter || counter.next < number) writes.push(numbers.put("next", { next: number }));
+  await Promise.all(writes);
 }

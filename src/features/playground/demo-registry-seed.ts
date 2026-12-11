@@ -86,9 +86,28 @@ function memberSku(product: DemoProductSeed, member: VariantMember): string {
   return match?.sku ?? product.sku;
 }
 
-async function createProduct(runtime: CommerceSeedRuntime, pluginId: string, origin: string, product: DemoProductSeed, entryId: string): Promise<void> {
+async function createProduct(
+  runtime: CommerceSeedRuntime,
+  pluginId: string,
+  origin: string,
+  product: DemoProductSeed,
+  entryId: string,
+): Promise<Map<string, string>> {
   const op = <T>(body: Record<string, unknown>) => callCommerceRoute<T>(runtime, pluginId, origin, CATALOG_ROUTE, body);
-  const { catalogItemId } = await op<{ catalogItemId: string }>({ op: "create", commandId: product.commandId, name: product.name, sku: product.sku, entryId });
+  const pricePayload = (sku: string) => ({
+    regular: dollars(demoRegularMinorForSku(product, sku)),
+    sale: product.saleMinor === null ? "" : dollars(product.saleMinor),
+    stockStatus: STOCK_STATUS[demoAvailabilityForSku(product, sku)] ?? "in-stock",
+  });
+  // Pass the root item's price and stock status on create so simple products need no separate prices roundtrip.
+  const { catalogItemId } = await op<{ catalogItemId: string }>({
+    op: "create",
+    commandId: product.commandId,
+    name: product.name,
+    sku: product.sku,
+    entryId,
+    ...pricePayload(product.sku),
+  });
   const items = new Map<string, string>([[catalogItemId, product.sku]]);
   if (product.variant) {
     // Commerce adds one option at a time; each later option names the revision it read.
@@ -102,18 +121,15 @@ async function createProduct(runtime: CommerceSeedRuntime, pluginId: string, ori
       variant = (await op<{ product: VariantProduct }>({ op: "option", ...input })).product;
     }
     for (const member of variant?.members ?? []) items.set(member.catalogItemId, memberSku(product, member));
-  }
-  for (const [itemId, sku] of items) {
-    await op({
-      op: "prices",
-      catalogItemId: itemId,
-      regular: dollars(demoRegularMinorForSku(product, sku)),
-      sale: product.saleMinor === null ? "" : dollars(product.saleMinor),
-      stockStatus: STOCK_STATUS[demoAvailabilityForSku(product, sku)] ?? "in-stock",
-    });
+    // Commerce saves each member's prices on the root product record via CAS, so member price writes stay sequential.
+    for (const [itemId, sku] of items) {
+      if (itemId === catalogItemId) continue;
+      await op({ op: "prices", catalogItemId: itemId, ...pricePayload(sku) });
+    }
   }
   // The page is published, so its product is on sale, as the store's publish check records it.
   await callCommerceRoute(runtime, pluginId, origin, SET_ON_SALE_ROUTE, { entryId, onSale: true });
+  return items;
 }
 
 /** Each demo product's page slug (`demo-<kind>`), as the seed publishes it. */
@@ -129,7 +145,7 @@ export async function ensureDemoCatalogThroughCommerce(
   runtime: CommerceSeedRuntime,
   pluginId: string,
   origin: string,
-): Promise<{ created: string[] }> {
+): Promise<{ created: string[]; skus: Map<string, string> }> {
   if (!runtime.getPluginRouteMeta(pluginId, CATALOG_ROUTE)) {
     throw new Error(`Commerce ${pluginId} declares no ${CATALOG_ROUTE} route; is the Registry build installed?`);
   }
@@ -137,23 +153,38 @@ export async function ensureDemoCatalogThroughCommerce(
   if (!db) throw new Error("EmDash runtime has no database for the demo seed");
   // Pages first, known by their slugs; Commerce links each product to its page (template-no-commerce-box-20261029).
   const entries = buildDemoProductEntries(DEMO_PRODUCTS.map((product) => ({ sku: product.sku, catalogItemId: "pending" })));
-  await applySeed(db, { version: "1", content: { products: entries } } as SeedFile, {
-    includeContent: true, onConflict: "skip", skipMediaDownload: true,
-  });
-  const rows = await sql<{ id: string; slug: string }>`
-    select id, slug from ec_products
-    where slug in (${sql.join(entries.map((entry) => entry.slug))}) and status = 'published' and deleted_at is null`.execute(db as never);
-  const pages = new Map(rows.rows.map((row) => [row.slug, row.id]));
-  const listed = await callCommerceRoute<{ products: { catalogItemId: string; sku: string }[] }>(runtime, pluginId, origin, CATALOG_ROUTE, { op: "list" });
-  const existing = new Set(listed.products.map((product) => product.sku.toUpperCase()));
-  const created: string[] = [];
-  for (const product of DEMO_PRODUCTS) {
-    if (existing.has(product.sku.toUpperCase())) continue;
-    const entryId = pages.get(demoPageSlug(product));
-    if (!entryId) throw new Error(`The demo page ${demoPageSlug(product)} is not published, so ${product.sku} has no page to sell from`);
-    await createProduct(runtime, pluginId, origin, product, entryId);
-    created.push(product.sku);
+  const [pages, listed] = await Promise.all([
+    (async () => {
+      await applySeed(db, { version: "1", content: { products: entries } } as SeedFile, {
+        includeContent: true, onConflict: "skip", skipMediaDownload: true,
+      });
+      const rows = await sql<{ id: string; slug: string }>`
+        select id, slug from ec_products
+        where slug in (${sql.join(entries.map((entry) => entry.slug))}) and status = 'published' and deleted_at is null`.execute(db as never);
+      return new Map(rows.rows.map((row) => [row.slug, row.id]));
+    })(),
+    callCommerceRoute<{ products: { catalogItemId: string; sku: string }[] }>(runtime, pluginId, origin, CATALOG_ROUTE, { op: "list" }),
+  ]);
+  const skus = new Map<string, string>();
+  for (const product of listed.products) {
+    if (product.sku) skus.set(product.sku.toUpperCase(), product.catalogItemId);
   }
-  await ensureStorefrontSearchSupport(db as never);
-  return { created };
+  const missing = DEMO_PRODUCTS
+    .filter((product) => !skus.has(product.sku.toUpperCase()))
+    .map((product) => {
+      const entryId = pages.get(demoPageSlug(product));
+      if (!entryId) throw new Error(`The demo page ${demoPageSlug(product)} is not published, so ${product.sku} has no page to sell from`);
+      return { product, entryId };
+    });
+  // Distinct products own disjoint pages, SKUs, and catalog records, so they can be created concurrently.
+  const [createdItems] = await Promise.all([
+    Promise.all(missing.map(({ product, entryId }) => createProduct(runtime, pluginId, origin, product, entryId))),
+    ensureStorefrontSearchSupport(db as never),
+  ]);
+  const created: string[] = [];
+  for (const [index, items] of createdItems.entries()) {
+    created.push(missing[index]!.product.sku);
+    for (const [itemId, sku] of items) skus.set(sku.toUpperCase(), itemId);
+  }
+  return { created, skus };
 }

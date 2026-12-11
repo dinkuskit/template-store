@@ -5,7 +5,7 @@
  * the test order, points at the button to press. Only playground stores render
  * it; its words come from the CMS page "playground-tour".
  */
-import { recordShopVisit, TOUR_SHOP_PATH, type TourStep } from "./state.js";
+import { recordShopVisit, TOUR_SHOP_PATH, tourGuideKicker, type TourStep } from "./state.js";
 import { loadTourView } from "./view.js";
 import type { TourCopyKey } from "./copy.js";
 
@@ -38,8 +38,7 @@ if (db && page !== "tour") {
   view = await loadTourView(db);
 }
 const steps = view?.steps ?? [];
-const total = steps.length;
-const kicker = (step: TourStep) => `Playground tour · ${step.id === "real-store" ? "All done" : `Step ${steps.indexOf(step) + 1} of ${total}`}`;
+const kicker = (step: TourStep) => tourGuideKicker(steps, step);
 // The return page only says the order is in once Commerce confirms it there,
 // so the "order is in" card waits hidden until the page shows the confirmed order.
 const shipStep = steps.find((step) => step.id === "ship-order");
@@ -64,7 +63,7 @@ const go = step && !pointer ? { href: step.href, label: step.id === "real-store"
   >
     <div class="playground-guide__card" data-playground-guide-card>
       <p class="playground-guide__kicker">{kicker(step)}</p>
-      <p class="playground-guide__title">{title}</p>
+      <p class="playground-guide__title" tabindex="-1" data-playground-guide-title>{title}</p>
       <p class="playground-guide__text" data-playground-guide-text>{words.text}</p>
       <div class="playground-guide__actions">
         {go && (
@@ -78,7 +77,7 @@ const go = step && !pointer ? { href: step.href, label: step.id === "real-store"
     {placed && (
       <div class="playground-guide__card" data-playground-guide-card data-playground-guide-placed hidden>
         <p class="playground-guide__kicker">{kicker(placed)}</p>
-        <p class="playground-guide__title">{view.copy["hint-order-placed"].title}</p>
+        <p class="playground-guide__title" tabindex="-1" data-playground-guide-title>{view.copy["hint-order-placed"].title}</p>
         <p class="playground-guide__text">{view.copy["hint-order-placed"].text}</p>
         <div class="playground-guide__actions">
           <a class="playground-guide__go" href={placed.href}>Ship this order</a>
@@ -87,8 +86,9 @@ const go = step && !pointer ? { href: step.href, label: step.id === "real-store"
         </div>
       </div>
     )}
-    <button type="button" class="playground-guide__show" data-playground-guide-show hidden>Playground tour</button>
+    <button type="button" class="playground-guide__show" data-playground-guide-show hidden>Show tour</button>
     <div class="playground-guide__pointer" data-playground-guide-pointer hidden aria-hidden="true"><span>Press here</span></div>
+    <p class="playground-guide__live" data-playground-guide-live role="status" aria-live="polite" aria-atomic="true"></p>
   </aside>
 )}
 <style>
@@ -104,7 +104,10 @@ const go = step && !pointer ? { href: step.href, label: step.id === "real-store"
   .playground-guide__hide,.playground-guide__show{border:0;background:none;color:var(--store-muted);font:inherit;font-weight:700;cursor:pointer;padding:.25rem}
   .playground-guide__show{float:right;padding:.55rem .9rem;border:1.5px solid var(--store-ink-border);border-radius:var(--store-radius-pill);background:var(--store-surface);color:var(--store-ink);box-shadow:3px 3px 0 var(--store-shadow)}
   .playground-guide__show[hidden]{display:none}
-  .playground-guide__go:focus-visible,.playground-guide__all:focus-visible,.playground-guide__hide:focus-visible,.playground-guide__show:focus-visible{outline:3px solid var(--store-focus-ring);outline-offset:2px}
+  .playground-guide__go:focus-visible,.playground-guide__all:focus-visible,.playground-guide__hide:focus-visible,.playground-guide__show:focus-visible,.playground-guide__title:focus-visible{outline:3px solid var(--store-focus-ring);outline-offset:2px}
+  .playground-guide__live{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+  :global(html[data-playground-guide-open]){scroll-padding-bottom:var(--playground-guide-clearance,18rem)}
+  :global(html[data-playground-guide-open] body){padding-bottom:var(--playground-guide-clearance,18rem)}
   .playground-guide__pointer{position:fixed;z-index:59;pointer-events:none;border:3px solid var(--store-accent);border-radius:.6rem;box-shadow:0 0 0 4px color-mix(in srgb,var(--store-accent) 30%,transparent);animation:playground-guide-pulse 1.4s ease-in-out infinite}
   .playground-guide__pointer[hidden]{display:none}
   .playground-guide__pointer span{position:absolute;left:50%;bottom:calc(100% + .55rem);transform:translateX(-50%);white-space:nowrap;padding:.2rem .55rem;border-radius:var(--store-radius-pill);background:var(--store-accent);color:var(--store-accent-ink);font-size:.8rem;font-weight:800}
@@ -114,101 +117,6 @@ const go = step && !pointer ? { href: step.href, label: step.id === "real-store"
   @media (max-width:40rem){.playground-guide{right:.5rem;left:.5rem;bottom:6.5rem;width:auto}}
 </style>
 <script>
-  const HIDDEN_KEY = "dinkus-playground-guide-hidden";
-  const guide = document.querySelector<HTMLElement>("[data-playground-guide]");
-  if (guide) {
-    const nextCard = guide.querySelector<HTMLElement>("[data-playground-guide-card]:not([data-playground-guide-placed])")!;
-    const placedCard = guide.querySelector<HTMLElement>("[data-playground-guide-placed]");
-    let card = nextCard;
-    const show = guide.querySelector<HTMLButtonElement>("[data-playground-guide-show]")!;
-    const pointer = guide.querySelector<HTMLElement>("[data-playground-guide-pointer]")!;
-    const text = guide.querySelector<HTMLElement>("[data-playground-guide-text]")!;
-    const pageText = text.textContent ?? "";
-    const remember = (hidden: boolean) => {
-      try {
-        if (hidden) sessionStorage.setItem(HIDDEN_KEY, "1");
-        else sessionStorage.removeItem(HIDDEN_KEY);
-      } catch {}
-    };
-    const wasHidden = () => {
-      try {
-        return sessionStorage.getItem(HIDDEN_KEY) === "1";
-      } catch {
-        return false;
-      }
-    };
-    const visible = (element: Element | null): element is HTMLElement =>
-      element instanceof HTMLElement && !element.closest("[hidden]") && element.getClientRects().length > 0;
-    const cartHasItems = () => {
-      const count = document.querySelector<HTMLElement>("[data-guest-cart-count]");
-      return Boolean(count && !count.hidden && Number(count.textContent) > 0);
-    };
-    const targetFor = (): HTMLElement | null => {
-      const cartTarget = guide.dataset.playgroundGuideCartTarget;
-      const toCart = Boolean(cartTarget && cartHasItems());
-      const words = toCart ? guide.dataset.playgroundGuideCartText ?? pageText : pageText;
-      if (text.textContent !== words) text.textContent = words;
-      if (toCart) {
-        const cart = document.querySelector(cartTarget!);
-        if (visible(cart)) return cart;
-      }
-      const selector = guide.dataset.playgroundGuideTarget;
-      if (!selector) return null;
-      return [...document.querySelectorAll(selector)].find(visible) ?? null;
-    };
-    let frame = 0;
-    const place = () => {
-      frame = 0;
-      const target = card.hidden ? null : targetFor();
-      if (!target) {
-        pointer.hidden = true;
-        return;
-      }
-      const box = target.getBoundingClientRect();
-      const inset = 6;
-      pointer.style.left = `${box.left - inset}px`;
-      pointer.style.top = `${box.top - inset}px`;
-      pointer.style.width = `${box.width + inset * 2}px`;
-      pointer.style.height = `${box.height + inset * 2}px`;
-      pointer.hidden = false;
-    };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(place);
-    };
-    const setHidden = (hidden: boolean) => {
-      card.hidden = hidden;
-      show.hidden = !hidden;
-      remember(hidden);
-      schedule();
-    };
-    // On the return page, switch to "Your test order is in" once the page shows the order Commerce confirmed.
-    const showPlaced = () => {
-      const order = document.querySelector("[data-guest-checkout-order]");
-      if (!placedCard || card === placedCard || !(order instanceof HTMLElement) || order.hidden) return;
-      placedCard.hidden = card.hidden;
-      nextCard.hidden = true;
-      card = placedCard;
-      schedule();
-    };
-    guide.querySelector("[data-playground-guide-find]")?.addEventListener("click", () => {
-      const target = targetFor();
-      if (!target) return;
-      // Near the top of the screen, clear of this card at the bottom.
-      const top = scrollY + target.getBoundingClientRect().top - innerHeight * 0.18;
-      scrollTo({ top: Math.max(0, top), behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-    });
-    guide.querySelectorAll("[data-playground-guide-hide]").forEach((hide) => hide.addEventListener("click", () => setHidden(true)));
-    show.addEventListener("click", () => setHidden(false));
-    if (wasHidden()) setHidden(true);
-    addEventListener("scroll", schedule, { passive: true });
-    addEventListener("resize", schedule);
-    // The page's own changes move or reveal the target; the guide's own changes don't.
-    new MutationObserver((records) => {
-      if (!records.some((record) => !guide.contains(record.target))) return;
-      showPlaced();
-      schedule();
-    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "disabled", "class"] });
-    showPlaced();
-    schedule();
-  }
+  import { initPlaygroundGuide } from "./guide-client.ts";
+  initPlaygroundGuide();
 </script>
