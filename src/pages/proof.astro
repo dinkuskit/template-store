@@ -66,7 +66,7 @@ const unmanaged = demonstrations.unmanaged;
   <body data-storefront-profile={profile}>
     {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>}
     <StoreHeader profile={profile} />
-    <main>
+    <main id="main-content" tabindex="-1">
       <section class="store-default-home" data-proof-intro>
         <h1>Integration demonstrations</h1>
         <p>Seeded proof examples for Commerce and Inventory. The merchant catalog lives on the <a href="/">store home page</a>.</p>
