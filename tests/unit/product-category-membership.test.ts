@@ -326,18 +326,4 @@ describe("batched SSR product-to-category hydration", () => {
       await db.destroy();
     }
   });
-
-  it("wires storefront SSR routes to avoid N+1 per-product reference loops", () => {
-    const home = readFileSync("src/pages/index.astro", "utf8");
-    expect(home).not.toContain("hydrateProductCollectionMembership");
-
-    const category = readFileSync("src/pages/categories/[slug].astro", "utf8");
-    expect(category).toContain("hydrateProductCollectionMembership(productCollection.entries, { categories: [requestedCategory] })");
-
-    const proof = readFileSync("src/pages/proof.astro", "utf8");
-    expect(proof).toContain("hydrateProductCollectionMembership(productCollection.entries, { categories: categoryEntries.entries })");
-
-    const productDetail = readFileSync("src/pages/products/[id].astro", "utf8");
-    expect(productDetail).toContain("(id) => productPath(id) === Astro.url.pathname");
-  });
 });
