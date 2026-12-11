@@ -13,8 +13,8 @@ import { acquireGuestCheckoutAdmission } from "../features/guest-cart/checkout-a
 import { playgroundCheckoutAdmission, playgroundCheckoutConfigured, playgroundEnvOf } from "../features/playground-checkout/index.js";
 import {
   STORE_DESCRIPTION,
-  STORE_TITLE,
   readStorefrontProfile,
+  resolveStoreBrandTitle,
 } from "../features/store-shell/index.js";
 import { catalogGuidanceCopy, isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
 import { canonicalProductPath, commercePageLinks, hydrateProductCollectionMembership, readProductEntries } from "../features/store-shell/product-routes.js";
@@ -46,11 +46,11 @@ const checkoutAvailable = Boolean(playgroundCheckoutAdmission(isPlayground, play
 const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 const guidanceState = catalogUnavailable ? "unavailable" : commerceProducts.length === 0 ? "empty" : "ready";
 const guidance = catalogGuidanceCopy(guidanceState, checkoutAvailable, showDemoBanner);
+const siteSettings = await getSiteSettings().catch(() => null);
+const siteTitle = resolveStoreBrandTitle(siteSettings);
 // A store with no published "home" page still greets shoppers with its name
 // and the shop; the seed hint is for developers only.
 const composed = Boolean(layout?.length || content?.length);
-const siteSettings = composed ? null : await getSiteSettings().catch(() => null);
-const siteTitle = siteSettings?.title?.trim() || STORE_TITLE;
 const siteTagline = siteSettings?.tagline?.trim() || null;
 if (!composed && import.meta.env.DEV) {
   console.warn('[storefront] No published page with slug "home"; showing the default storefront. Load the neutral EmDash seed or publish a home page.');
@@ -63,7 +63,7 @@ if (!composed && import.meta.env.DEV) {
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width" />
     <meta name="description" content={STORE_DESCRIPTION} />
-    <title>{STORE_TITLE}</title>
+    <title>{siteTitle}</title>
   </head>
   <body data-storefront-profile={profile}>
     {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>}
