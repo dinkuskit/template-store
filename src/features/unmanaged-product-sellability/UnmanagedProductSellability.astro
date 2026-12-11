@@ -1,5 +1,6 @@
 ---
 import type { UnmanagedProductSellability } from "./types.js";
+import PriceDisplay from "../store-shell/PriceDisplay.astro";
 
 interface Props {
   availability: UnmanagedProductSellability;
@@ -31,7 +32,7 @@ const sellableLabel = storefront.sellable ? "Yes" : "No";
       <p class="unmanaged-product__eyebrow">Current availability</p>
       <h2 id="unmanaged-product-title">{product.name}</h2>
       {availability.price.listable && availability.price.regularText && <p class="unmanaged-product__price" data-product-price>
-        {availability.price.saleText ? <><s data-regular-price>{availability.price.regularText}</s> <strong data-sale-price>{availability.price.saleText}</strong></> : <strong data-regular-price>{availability.price.regularText}</strong>}
+        <PriceDisplay regularText={availability.price.regularText} saleText={availability.price.saleText} />
       </p>}
     </div>
     <p class="unmanaged-product__status" role="status" aria-live="polite">

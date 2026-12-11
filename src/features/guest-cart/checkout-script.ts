@@ -10,16 +10,35 @@ export function renderBilling(root: Element): void {
   if (billing instanceof HTMLElement && same instanceof HTMLInputElement) billing.hidden = same.checked;
 }
 
+export function announceCheckoutSubmit(root: Element, form: HTMLFormElement, submitter: HTMLElement | null): void {
+  const isCouponApply = submitter?.matches("[data-guest-cart-coupon-apply]") ?? false;
+  const isCouponRemove = submitter?.getAttribute("name") === "couponRemove";
+  const status = root.querySelector<HTMLElement>("[data-checkout-status]");
+  if (isCouponApply || isCouponRemove) {
+    const couponStatus = root.querySelector<HTMLElement>("[data-guest-cart-coupon-status]") ?? status;
+    if (couponStatus) couponStatus.textContent = isCouponRemove ? "Removing discount code…" : "Applying discount code…";
+    return;
+  }
+  const button = form.querySelector<HTMLButtonElement>("[data-guest-cart-checkout]");
+  if (button) button.textContent = "Opening secure checkout…";
+  if (status) status.textContent = "Opening secure checkout…";
+}
+
 export function hydrateServerCheckout(): void {
   hydrateServerCartForms();
   const root = document.querySelector("[data-server-checkout]");
   if (!root) return;
   renderBilling(root);
   root.querySelector("[data-guest-cart-billing-same]")?.addEventListener("change", () => renderBilling(root));
-  // A refused post comes back with its field marked: focus that field, or show the page's own alert.
+  // A refused post comes back with its field marked: focus that field, or scroll to a non-empty page alert.
   const invalidField = root.querySelector<HTMLElement>("[aria-invalid=true]");
-  if (invalidField) invalidField.focus();
-  else root.querySelector<HTMLElement>("[role=alert]")?.scrollIntoView?.({ block: "center" });
+  if (invalidField) {
+    invalidField.focus();
+  } else {
+    const activeAlert = Array.from(root.querySelectorAll<HTMLElement>("[role=alert]"))
+      .find((element) => Boolean(element.textContent?.trim()));
+    activeAlert?.scrollIntoView?.({ block: "center" });
+  }
   // Back from Stripe, a browser may restore this page from its cache with the form still marked as sent:
   // load it again so the server draws the checkout as it now stands (a payment to resume, or the form).
   window.addEventListener("pageshow", (event) => {
@@ -32,7 +51,6 @@ export function hydrateServerCheckout(): void {
       return;
     }
     form.dataset.submitting = "true";
-    const button = form.querySelector<HTMLButtonElement>("[data-guest-cart-checkout]");
-    if (button) button.textContent = "Opening secure checkout…";
+    announceCheckoutSubmit(root, form, (event as SubmitEvent).submitter ?? null);
   });
 }

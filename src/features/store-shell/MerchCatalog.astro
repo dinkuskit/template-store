@@ -5,6 +5,7 @@ import { categoryAnchor, categoryPath, productPath, type MerchCollection } from 
 import { PROOF_DEMONSTRATIONS_PATH } from "./profile.js";
 import { availabilityLabels, type PublicCommerceProduct } from "../commerce-catalog/index.js";
 import ProductMedia from "../commerce-catalog/ProductMedia.astro";
+import PriceDisplay from "./PriceDisplay.astro";
 import { demoPlaceholderImage } from "../playground/demo-products.js";
 
 interface Props {
@@ -61,9 +62,9 @@ const manualLabel: Record<string, string> = {
               <p class="merch-card__category">{item.category}</p>
               {collectionOnly ? <h2>{name}</h2> : <h4>{name}</h4>}
               <p class="merch-card__description">{item.description}</p>
-              {source === "managed" && managed && <p class="merch-card__price" data-product-price><strong data-regular-price>{managed.price.regularText}</strong></p>}
-              {source === "unmanaged" && unmanaged && <p class="merch-card__price" data-product-price>{unmanaged.price.saleText ? <><s data-regular-price>{unmanaged.price.regularText}</s> <strong data-sale-price>{unmanaged.price.saleText}</strong></> : <strong data-regular-price>{unmanaged.price.regularText}</strong>}</p>}
-              {commerce && <p class="merch-card__price" data-product-price>{commerce.price.saleText ? <><s data-regular-price>{commerce.price.regularText}</s> <strong data-sale-price>{commerce.price.saleText}</strong></> : <strong data-regular-price>{commerce.price.regularText}</strong>}</p>}
+              {source === "managed" && managed && <p class="merch-card__price" data-product-price><PriceDisplay regularText={managed.price.regularText} saleText={managed.price.saleText} /></p>}
+              {source === "unmanaged" && unmanaged && <p class="merch-card__price" data-product-price><PriceDisplay regularText={unmanaged.price.regularText} saleText={unmanaged.price.saleText} /></p>}
+              {commerce && <p class="merch-card__price" data-product-price><PriceDisplay regularText={commerce.price.regularText} saleText={commerce.price.saleText} /></p>}
               <p class="merch-card__status" data-merch-status>{status}</p>
               <a href={destination} aria-label={`View ${name} details`}>View details <span aria-hidden="true">↗</span></a>
               {source !== "preview" && (managed || unmanaged) && <a class="merch-card__availability" href={source === "managed" ? `${PROOF_DEMONSTRATIONS_PATH}#managed-product` : `${PROOF_DEMONSTRATIONS_PATH}#unmanaged-product`} aria-label={`View availability for ${name}`}>View availability</a>}

@@ -72,10 +72,37 @@ const billingSame = values ? values.billingSame === "on" : true;
 const fieldError = (name: string) => error && error.field === name ? error.message : null;
 // A correction sits beside its control, is tied to it for screen readers, and takes focus (template-store#223).
 // autofocus works without script; a refused post is redrawn here with one field in error.
-const errorId = (name: string) => `guest-cart-${name.replace(/\[|\]/gu, (bracket) => bracket === "[" ? "-" : "").replace(/[A-Z]/gu, (c) => `-${c.toLowerCase()}`)}-error`;
+const fieldInputId = (name: string) => `guest-cart-${name.replace(/\[|\]/gu, (bracket) => bracket === "[" ? "-" : "").replace(/[A-Z]/gu, (c) => `-${c.toLowerCase()}`)}`;
+const errorId = (name: string) => `${fieldInputId(name)}-error`;
 const invalidAttrs = (name: string) => error && error.field === name
   ? { "aria-invalid": "true" as const, "aria-describedby": errorId(name), autofocus: true }
   : {};
+const FIELD_LABELS: Readonly<Record<string, string>> = {
+  email: "Email",
+  phone: "Phone number",
+  "delivery[name]": "Recipient",
+  "delivery[line1]": "Address line 1",
+  "delivery[line2]": "Address line 2",
+  "delivery[city]": "City",
+  "delivery[region]": "State or region",
+  "delivery[postalCode]": "Postal code",
+  "delivery[country]": "Country",
+  "billing[name]": "Billing name",
+  "billing[line1]": "Billing address line 1",
+  "billing[line2]": "Billing address line 2",
+  "billing[city]": "Billing city",
+  "billing[region]": "Billing state or region",
+  "billing[postalCode]": "Billing postal code",
+  "billing[country]": "Billing country",
+};
+const fieldErrorSummary = error && error.field !== null
+  ? { inputId: fieldInputId(error.field), label: FIELD_LABELS[error.field] ?? error.field, message: error.message }
+  : null;
+const hasTopAlert = Boolean((error && error.field === null) || page.error);
+const couponHasError = Boolean(coupons?.message || refused.length > 0);
+const couponStatusText = applied.length > 0
+  ? `Applied discount ${applied.length === 1 ? "code" : "codes"}: ${applied.map((result) => result.code).join(", ")}.`
+  : "";
 const canStart = Boolean(checkoutAdmission) && view.checkoutEnabled && !page.paymentHeld;
 const manifest = presentGuestCheckoutManifest({
   lines: view.lines,
@@ -111,8 +138,8 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
     <h1 id="guest-checkout-title">Checkout</h1>
     <a href="/cart" class="guest-checkout-back" data-checkout-back-to-cart>Back to cart</a>
   </div>
-  {error && error.field === null && <p data-guest-cart-status role="alert">{error.message}</p>}
-  {page.error && <p data-guest-cart-status role="alert">{page.error}</p>}
+  <p data-checkout-status role="status" aria-live="polite" aria-atomic="true"></p>
+  <div data-checkout-validation-summary data-guest-cart-status={hasTopAlert ? "" : undefined} role="alert" aria-live="assertive" aria-atomic="true">{error && error.field === null && <p>{error.message}</p>}{page.error && <p>{page.error}</p>}{fieldErrorSummary && <p data-checkout-field-error-summary>Please fix <a href={`#${fieldErrorSummary.inputId}`}>{fieldErrorSummary.label}</a>: {fieldErrorSummary.message}</p>}</div>
   {view.empty ? <p data-guest-cart-empty tabindex="-1">Your cart is empty. <a href="/cart">Return to cart</a> or <a href="/">continue shopping</a>.</p> : (
   <div class="guest-checkout-grid">
     {page.paymentHeld && !page.openPayment ? (
@@ -131,7 +158,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
         <legend>Checkout contact</legend>
         <p>Commerce uses your email for checkout. Every order needs a billing address; a delivery address is required only when the basket contains a physical item.</p>
         <label for="guest-cart-email">Email</label>
-        <input id="guest-cart-email" name="email" data-guest-cart-email type="email" maxlength="254" autocomplete="email" value={value("email")} {...invalidAttrs("email")} />
+        <input id="guest-cart-email" name="email" data-guest-cart-email type="email" maxlength="254" autocomplete="email" required value={value("email")} {...invalidAttrs("email")} />
         {fieldError("email") && <p id={errorId("email")} data-guest-cart-contact-error="email" role="alert">{fieldError("email")}</p>}
         {phoneField.visible && (
           <>
@@ -141,68 +168,65 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
           </>
         )}
         {/* Starts unticked (commerce-abandoned-cart-email-20261122); a refused post keeps the shopper's choice. */}
-        <label class="guest-cart-news" data-guest-cart-news-row>
-          <input type="checkbox" name="news" data-guest-cart-news checked={value("news") === "on"} />
+        <label class="guest-cart-news" for="guest-cart-news" data-guest-cart-news-row>
+          <input id="guest-cart-news" type="checkbox" name="news" data-guest-cart-news checked={value("news") === "on"} />
           Email me with news and offers
         </label>
         {view.needsDelivery && (
-          <div class="guest-cart-delivery" data-guest-cart-delivery>
-            <h2>Delivery address</h2>
+          <fieldset class="guest-cart-delivery" data-guest-cart-delivery>
+            <legend>Delivery address</legend>
             <p>Complete these fields for a physical order.</p>
             {address("delivery").map(({ field, label, auto, required }) => (
               <>
                 <label for={`guest-cart-delivery-${dataName(field)}`}>{label}{!required && <span> (optional)</span>}{field === "region" && <span> (required for United States delivery)</span>}</label>
-                <input id={`guest-cart-delivery-${dataName(field)}`} name={`delivery[${field}]`} {...{ [`data-guest-cart-delivery-${dataName(field)}`]: "" }} maxlength="200" autocomplete={`shipping ${auto}`} value={value(`delivery[${field}]`)} {...invalidAttrs(`delivery[${field}]`)} />
+                <input id={`guest-cart-delivery-${dataName(field)}`} name={`delivery[${field}]`} {...{ [`data-guest-cart-delivery-${dataName(field)}`]: "" }} maxlength="200" autocomplete={`shipping ${auto}`} required={required} value={value(`delivery[${field}]`)} {...invalidAttrs(`delivery[${field}]`)} />
                 {fieldError(`delivery[${field}]`) && <p id={errorId(`delivery[${field}]`)} data-guest-cart-contact-error={`delivery-${dataName(field)}`} role="alert">{fieldError(`delivery[${field}]`)}</p>}
               </>
             ))}
             <label for="guest-cart-delivery-country">Country</label>
-            <select id="guest-cart-delivery-country" name="delivery[country]" data-guest-cart-delivery-country autocomplete="shipping country" {...invalidAttrs("delivery[country]")}>
+            <select id="guest-cart-delivery-country" name="delivery[country]" data-guest-cart-delivery-country autocomplete="shipping country" required {...invalidAttrs("delivery[country]")}>
               <option value="">Select a country</option>
               <option value="US" selected={value("delivery[country]").toUpperCase() === "US"}>United States</option>
               {COMING_SOON_SHIPPING_COUNTRIES.map((name) => <option value="" disabled>{name} (coming soon)</option>)}
             </select>
             {fieldError("delivery[country]") && <p id={errorId("delivery[country]")} data-guest-cart-contact-error="delivery-country" role="alert">{fieldError("delivery[country]")}</p>}
-          </div>
+          </fieldset>
         )}
         {view.needsDelivery && (
-          <label class="guest-cart-billing-same" data-guest-cart-billing-same-row>
-            <input type="checkbox" name="billingSame" data-guest-cart-billing-same checked={billingSame} />
+          <label class="guest-cart-billing-same" for="guest-cart-billing-same" data-guest-cart-billing-same-row>
+            <input id="guest-cart-billing-same" type="checkbox" name="billingSame" data-guest-cart-billing-same checked={billingSame} />
             Billing address same as delivery address
           </label>
         )}
-        <div class="guest-cart-delivery" data-guest-cart-billing data-billing-optional={view.needsDelivery ? "when-same" : undefined}>
-          <h2>Billing address</h2>
+        <fieldset class="guest-cart-delivery" data-guest-cart-billing data-billing-optional={view.needsDelivery ? "when-same" : undefined}>
+          <legend>Billing address</legend>
           <p>{view.needsDelivery ? "The address for the card you pay with. Leave it empty when it matches the delivery address." : "The address for the card you pay with."}</p>
           {address("billing").map(({ field, label, auto, required }) => (
             <>
               <label for={`guest-cart-billing-${dataName(field)}`}>{label}{!required && <span> (optional)</span>}</label>
-              <input id={`guest-cart-billing-${dataName(field)}`} name={`billing[${field}]`} {...{ [`data-guest-cart-billing-${dataName(field)}`]: "" }} maxlength="200" autocomplete={`billing ${auto}`} value={value(`billing[${field}]`)} {...invalidAttrs(`billing[${field}]`)} />
+              <input id={`guest-cart-billing-${dataName(field)}`} name={`billing[${field}]`} {...{ [`data-guest-cart-billing-${dataName(field)}`]: "" }} maxlength="200" autocomplete={`billing ${auto}`} required={!view.needsDelivery && required} value={value(`billing[${field}]`)} {...invalidAttrs(`billing[${field}]`)} />
               {fieldError(`billing[${field}]`) && <p id={errorId(`billing[${field}]`)} data-guest-cart-contact-error={`billing-${dataName(field)}`} role="alert">{fieldError(`billing[${field}]`)}</p>}
             </>
           ))}
           <label for="guest-cart-billing-country">Billing country</label>
-          <select id="guest-cart-billing-country" name="billing[country]" data-guest-cart-billing-country autocomplete="billing country" {...invalidAttrs("billing[country]")}>
+          <select id="guest-cart-billing-country" name="billing[country]" data-guest-cart-billing-country autocomplete="billing country" required={!view.needsDelivery} {...invalidAttrs("billing[country]")}>
             <option value="">Select a country</option>
             {BILLING_COUNTRIES.map(({ code, name }) => <option value={code} selected={value("billing[country]").toUpperCase() === code}>{name}</option>)}
           </select>
           {fieldError("billing[country]") && <p id={errorId("billing[country]")} data-guest-cart-contact-error="billing-country" role="alert">{fieldError("billing[country]")}</p>}
-        </div>
+        </fieldset>
       </fieldset>
       {couponsOn && !page.openPayment ? (
-        <div class="guest-cart-coupon" data-guest-cart-coupon-box data-coupons-on>
+        <fieldset class="guest-cart-coupon" data-guest-cart-coupon-box data-coupons-on>
+          <legend class="sr-only">Discount codes</legend>
           <label for="guest-cart-coupon">Discount code</label>
           {coupons!.codes.map((code) => <input type="hidden" name="coupon" value={code} />)}
           <div class="guest-cart-coupon__row">
-            <input id="guest-cart-coupon" name="couponCode" data-guest-cart-coupon type="text" maxlength="64" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Enter a code" value={couponDraft} aria-describedby={refused.length || coupons!.message ? "guest-cart-coupon-note" : undefined} autofocus={refused.length > 0} />
+            <input id="guest-cart-coupon" name="couponCode" data-guest-cart-coupon type="text" maxlength="64" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Enter a code" value={couponDraft} aria-invalid={couponHasError ? "true" : undefined} aria-describedby={couponHasError ? "guest-cart-coupon-note" : undefined} autofocus={refused.length > 0} />
             <button type="submit" name="intent" value="apply" formnovalidate data-guest-cart-coupon-apply>Apply</button>
           </div>
-          {(coupons!.message || refused.length > 0) && (
-            <div id="guest-cart-coupon-note" role="alert" data-guest-cart-coupon-error>
-              {coupons!.message && <p>{coupons!.message}</p>}
-              {refused.map((result) => <p data-guest-cart-coupon-reason={result.reason}><strong>{result.code}</strong>{coupons!.message === result.message ? "" : `: ${result.message}`}</p>)}
-            </div>
-          )}
+          <div id="guest-cart-coupon-note" role="alert" aria-live="assertive" aria-atomic="true" data-guest-cart-coupon-error>{coupons!.message && <p>{coupons!.message}</p>}{refused.map((result) => <p data-guest-cart-coupon-reason={result.reason}><strong>{result.code}</strong>{coupons!.message === result.message ? "" : `: ${result.message}`}</p>)}</div>
+          <p class="sr-only" data-guest-cart-coupon-status role="status" aria-live="polite" aria-atomic="true">{couponStatusText}</p>
           {(applied.length > 0 || unchecked.length > 0) && (
             <ul class="guest-cart-coupon__applied" data-guest-cart-coupons-applied>
               {applied.map((result) => (
@@ -219,13 +243,14 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
               ))}
             </ul>
           )}
-        </div>
+        </fieldset>
       ) : (
-        <div class="guest-cart-coupon" data-guest-cart-coupon-box aria-disabled="true">
+        <fieldset class="guest-cart-coupon" data-guest-cart-coupon-box aria-disabled="true">
+          <legend class="sr-only">Coupon code</legend>
           <label for="guest-cart-coupon">Coupon code</label>
           <input id="guest-cart-coupon" data-guest-cart-coupon type="text" placeholder="Coupons coming soon" aria-describedby="guest-cart-coupon-note" autocomplete="off" disabled />
           <p id="guest-cart-coupon-note">Discount codes can't be used yet.</p>
-        </div>
+        </fieldset>
       )}
       <div class="guest-checkout-actions" data-checkout-payment-handoff>
         <p class="guest-checkout-handoff-note" data-checkout-payment-note>Payment is processed securely through the store's configured payment provider.</p>
@@ -308,43 +333,49 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
   .guest-checkout-header{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin:0 0 1.5rem}
   h1{font-size:clamp(2.5rem,6vw,4.5rem);letter-spacing:-.05em;margin:0}
   .guest-checkout-back{color:inherit;font-weight:800;text-underline-offset:.25em}
-  [data-guest-cart-status],[data-guest-cart-empty]{color:var(--store-muted);line-height:1.5;margin:0 0 1.25rem}
-  [data-guest-cart-status][role="alert"]{color:var(--store-alert-ink);background:var(--store-alert);padding:.8rem 1rem;border-radius:.6rem}
+  [data-checkout-status],[data-guest-cart-empty]{color:var(--store-muted);line-height:1.5;margin:0 0 1.25rem}
+  [data-checkout-status]:empty,[data-checkout-validation-summary]:empty{margin:0;padding:0;background:transparent}
+  .guest-cart-coupon [data-guest-cart-coupon-error]:empty{position:absolute;width:0;height:0;overflow:hidden;margin:0;padding:0;background:transparent}
+  [data-checkout-validation-summary]:not(:empty){color:var(--store-alert-ink);background:var(--store-alert);padding:.8rem 1rem;border-radius:.6rem;margin:0 0 1.25rem;line-height:1.5}
+  [data-checkout-validation-summary] p{margin:0}
+  [data-checkout-validation-summary] p+p{margin-top:.4rem}
+  [data-checkout-validation-summary] a{color:inherit;font-weight:800;text-underline-offset:.2em}
   .guest-checkout-grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(18rem,.85fr);gap:2rem;align-items:start}
   .guest-checkout-vault{background:#172033;color:#f7f4ee;border:2px solid #0f1726;border-radius:.75rem;padding:1.5rem;box-shadow:.35rem .35rem 0 #c83e2b;min-width:0}
   .guest-checkout-vault__header{margin:0 0 1.25rem;padding-bottom:.85rem;border-bottom:1px solid #2d3a54}
   .guest-checkout-vault__eyebrow{margin:0 0 .35rem;font-size:.75rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:#f3a69b}
   .guest-checkout-vault__header h2{margin:0;font-size:1.5rem;letter-spacing:-.02em;color:#fffefb}
   .guest-cart-contact{display:grid;gap:.55rem;margin:0 0 1rem;padding:1rem;border:1px solid #2d3a54;border-radius:.6rem;background:#11192a;min-width:0}
-  .guest-cart-contact legend{padding:0 .35rem;font-weight:800;color:#fffefb}
+  .guest-cart-contact > legend{padding:0 .35rem;font-weight:800;color:#fffefb}
   .guest-cart-contact p{margin:0 0 .5rem;color:#c2cad8;line-height:1.45}
   .guest-cart-contact [data-guest-cart-contact-error]{color:var(--store-alert-ink);background:var(--store-alert);padding:.8rem 1rem;border-radius:.25rem;scroll-margin-block:1rem}
   .guest-cart-contact [data-guest-cart-contact-error][hidden]{display:none}
   .guest-cart-contact [aria-invalid="true"]{border:2px solid #b44536;scroll-margin-block:5rem}
-  .guest-cart-contact h2{font-size:1.15rem;margin:.75rem 0 0;color:#fffefb}
   .guest-cart-contact label{font-weight:700;color:#f7f4ee}
   .guest-cart-contact span{color:#b8c0cf;font-size:.9em;font-weight:500}
   .guest-cart-contact input,.guest-cart-contact select{width:100%;box-sizing:border-box;padding:.65rem;border:1px solid #3c4c6b;border-radius:.35rem;background:#0b111e;color:#fffefb;font:inherit}
   .guest-cart-contact input:focus-visible,.guest-cart-contact select:focus-visible{outline:3px solid #60a5fa;outline-offset:2px}
-  .guest-cart-delivery{display:grid;gap:.55rem;margin-top:.5rem;padding-top:.75rem;border-top:1px solid #2d3a54}
+  .guest-cart-delivery{display:grid;gap:.55rem;margin:.5rem 0 0;padding:.75rem 0 0;border:0;border-top:1px solid #2d3a54;min-width:0}
+  .guest-cart-delivery > legend{font-size:1.15rem;font-weight:800;padding:0;margin:0;color:#fffefb}
   .guest-cart-delivery[hidden]{display:none}
   .guest-cart-contact .guest-cart-billing-same{display:flex;gap:.5rem;align-items:center;margin-top:.75rem;font-weight:600}
   .guest-cart-contact .guest-cart-billing-same input{width:auto}
   .guest-cart-contact .guest-cart-news{display:flex;gap:.5rem;align-items:center;margin-top:.75rem;font-weight:600}
   .guest-cart-contact .guest-cart-news input{width:auto}
   .guest-cart-contact .guest-cart-billing-same[hidden]{display:none}
-  .guest-cart-coupon{display:grid;gap:.5rem;margin:0 0 1.25rem;padding:1rem;border:1px dashed #3c4c6b;border-radius:.6rem;color:#b8c0cf;background:#11192a}
+  .guest-cart-coupon{display:grid;gap:.5rem;margin:0 0 1.25rem;padding:1rem;border:1px dashed #3c4c6b;border-radius:.6rem;color:#b8c0cf;background:#11192a;min-width:0}
   .guest-cart-coupon label{font-weight:700;color:#f7f4ee}
   .guest-cart-coupon input{width:100%;box-sizing:border-box;padding:.6rem;border:1px solid #2d3a54;border-radius:.35rem;background:#0b111e;color:#94a3b8;font:inherit;cursor:not-allowed}
   .guest-cart-coupon p{margin:0;font-size:.9em}
   .guest-cart-coupon input::placeholder{color:#94a3b8;opacity:1}
   .guest-cart-coupon[data-coupons-on]{border-style:solid;color:#c2cad8}
   .guest-cart-coupon[data-coupons-on] input{color:#fffefb;cursor:text;border-color:#3c4c6b}
+  .guest-cart-coupon[data-coupons-on] input[aria-invalid="true"]{border:2px solid #b44536}
   .guest-cart-coupon__row{display:flex;gap:.5rem;min-width:0}
   .guest-cart-coupon__row input{flex:1;min-width:0}
   .guest-cart-coupon button{padding:.6rem .9rem;border:1px solid #3c4c6b;border-radius:.35rem;background:#1e293b;color:#fffefb;font:inherit;font-weight:800;cursor:pointer}
   .guest-cart-coupon button:focus-visible,.guest-cart-coupon input:focus-visible{outline:3px solid #60a5fa;outline-offset:2px}
-  .guest-cart-coupon [data-guest-cart-coupon-error]{color:var(--store-alert-ink);background:var(--store-alert);padding:.6rem .8rem;border-radius:.25rem}
+  .guest-cart-coupon [data-guest-cart-coupon-error]:not(:empty){color:var(--store-alert-ink);background:var(--store-alert);padding:.6rem .8rem;border-radius:.25rem}
   .guest-cart-coupon__applied{list-style:none;margin:0;padding:0;display:grid;gap:.4rem}
   .guest-cart-coupon__applied li{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.4rem .6rem;border:1px solid #2d3a54;border-radius:.35rem;background:#0b111e;color:#fffefb}
   .guest-cart-coupon__applied button{padding:.3rem .6rem;font-size:.85rem;flex:none;white-space:nowrap}
