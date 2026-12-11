@@ -460,15 +460,26 @@ async function handlePlaygroundCheckoutStart(
   let canBindZeroDollar = false;
   let priorAttemptId: string | null = null;
   try {
-    if (bindings && sessionId && cartId && capability && typeof runtime?.handlePublicPluginApiRoute === "function") {
+    if (capability !== null) {
+      if (!sessionId || !cartId) {
+        return checkoutJsonError(403, "Checkout visitor session is not authorized.");
+      }
+      if (!bindings || typeof runtime?.handlePublicPluginApiRoute !== "function") {
+        return checkoutJsonError(503, "Checkout status unavailable.");
+      }
       try {
         startLease = await bindings.reserve(playgroundCartStartLockKey(cartId), sessionId, playgroundNow(env));
       } catch {
         return checkoutJsonError(503, "Checkout status unavailable.");
       }
-      if (startLease) {
-        const origin = readTrustedReturnOrigin(env) ?? url.origin;
-        const preRaw = await runtime.handlePublicPluginApiRoute(
+      // Fail closed before calling Commerce when another start holds this cart's lease.
+      if (!startLease) {
+        return checkoutJsonError(403, "Checkout visitor session is not authorized.");
+      }
+      const origin = readTrustedReturnOrigin(env) ?? url.origin;
+      let preRaw: unknown;
+      try {
+        preRaw = await runtime.handlePublicPluginApiRoute(
           COMMERCE_REGISTRY_RUNTIME_ID,
           "POST",
           "checkout/guest/cart",
@@ -483,12 +494,33 @@ async function handlePlaygroundCheckoutStart(
             },
             body: "{}",
           }),
-        ).catch(() => null);
-        const preParsed = preRaw ? parseGuestCheckoutWireResult(preRaw) : null;
-        if (preParsed?.ok && isFreshCheckoutStartState(preParsed.checkout)) {
-          canBindZeroDollar = true;
-          priorAttemptId = preParsed.checkout.attemptId;
+        );
+      } catch {
+        return checkoutJsonError(503, "Checkout status unavailable.");
+      }
+      const preParsed = parseGuestCheckoutWireResult(preRaw);
+      if (!preParsed) {
+        return checkoutJsonError(503, "Checkout status unavailable.");
+      }
+      if (!preParsed.ok) {
+        return checkoutJsonError(
+          preParsed.error.code === "CAPABILITY_DENIED" ? 403 : 503,
+          preParsed.error.code === "CAPABILITY_DENIED"
+            ? "Checkout visitor session is not authorized."
+            : "Checkout status unavailable.",
+        );
+      }
+      const preTerminal = preParsed.checkout.state === "paid" || preParsed.checkout.order !== null;
+      if (preTerminal) {
+        if (
+          !preParsed.checkout.attemptId ||
+          !(await playgroundAttemptBelongsToVisitor(preParsed.checkout.attemptId, sessionId, bindings, env))
+        ) {
+          return checkoutJsonError(403, "Checkout visitor session is not authorized.");
         }
+      } else if (isFreshCheckoutStartState(preParsed.checkout)) {
+        canBindZeroDollar = true;
+        priorAttemptId = preParsed.checkout.attemptId;
       }
     }
     const commerceResponse = await next();

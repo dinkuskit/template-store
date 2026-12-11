@@ -223,32 +223,45 @@ async function callCommerce(
   let canBindZeroDollar = false;
   let priorAttemptId: string | null = null;
   try {
-    if (playground && isStart && bindings && sessionId && cartId && key) {
+    if (playground && isStart) {
+      if (!bindings || !sessionId || !cartId || !key) {
+        return { ok: false, code: "UNAVAILABLE" };
+      }
       try {
         startLease = await bindings.reserve(playgroundCartStartLockKey(cartId), sessionId, playgroundNow(env));
       } catch {
         return { ok: false, code: "UNAVAILABLE" };
       }
-      if (startLease) {
-        try {
-          const preRaw = await visitorScope(ctx, () =>
-            runtime.handlePublicPluginApiRoute!(
-              COMMERCE_REGISTRY_RUNTIME_ID,
-              "POST",
-              "checkout/guest/cart",
-              makeRequest("checkout/guest/cart", {}),
-            ));
-          const preText = JSON.stringify(preRaw);
-          if (typeof preText === "string" && new TextEncoder().encode(preText).byteLength <= MAX_CHECKOUT_RESPONSE_BYTES) {
-            const preParsed = parseGuestCheckoutWireResult(JSON.parse(preText));
-            if (preParsed?.ok && isFreshCheckoutStartState(preParsed.checkout)) {
-              canBindZeroDollar = true;
-              priorAttemptId = preParsed.checkout.attemptId;
-            }
-          }
-        } catch {
-          // Pre-start probe failed; leave canBindZeroDollar false (fail closed).
+      // Fail closed before touching Commerce when another start holds this cart's lease.
+      if (!startLease) {
+        return { ok: false, code: "UNAVAILABLE" };
+      }
+      let preParsed: ReturnType<typeof parseGuestCheckoutWireResult>;
+      try {
+        const preRaw = await visitorScope(ctx, () =>
+          runtime.handlePublicPluginApiRoute!(
+            COMMERCE_REGISTRY_RUNTIME_ID,
+            "POST",
+            "checkout/guest/cart",
+            makeRequest("checkout/guest/cart", {}),
+          ));
+        const preText = JSON.stringify(preRaw);
+        if (typeof preText !== "string" || new TextEncoder().encode(preText).byteLength > MAX_CHECKOUT_RESPONSE_BYTES) {
+          return { ok: false, code: "UNAVAILABLE" };
         }
+        preParsed = parseGuestCheckoutWireResult(JSON.parse(preText));
+      } catch {
+        return { ok: false, code: "UNAVAILABLE" };
+      }
+      if (!preParsed) return { ok: false, code: "UNAVAILABLE" };
+      if (!preParsed.ok) return { ok: false, code: preParsed.error.code, message: preParsed.error.message };
+      // Refuse unauthorized terminal replays before invoking Commerce start.
+      if (!(await playgroundSeesCheckout(ctx, preParsed.checkout))) {
+        return { ok: false, code: "UNAVAILABLE" };
+      }
+      if (isFreshCheckoutStartState(preParsed.checkout)) {
+        canBindZeroDollar = true;
+        priorAttemptId = preParsed.checkout.attemptId;
       }
     }
     let raw: unknown;
