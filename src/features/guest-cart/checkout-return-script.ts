@@ -444,7 +444,7 @@ export function hydrateCheckoutReturn(
     },
     onToggleChange: (paused) => {
       if (!toggleButton) return;
-      toggleButton.setAttribute("aria-pressed", paused ? "true" : "false");
+      // The label names the next action; the live region announces the change in state.
       toggleButton.textContent = paused ? "Resume auto-check" : "Pause auto-check";
     },
     onBusyChange: (busy) => {

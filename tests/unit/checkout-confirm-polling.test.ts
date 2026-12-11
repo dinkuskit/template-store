@@ -123,7 +123,6 @@ function createFakeHydrationHost(opts: {
   checkNowLink.setAttribute("href", opts.refreshUrl ?? "/checkout/success?check=1");
   const toggleButton = new FakeControl();
   toggleButton.hidden = true;
-  toggleButton.setAttribute("aria-pressed", "false");
   toggleButton.textContent = "Pause auto-check";
   const liveRegion = new FakeControl();
 
@@ -565,6 +564,7 @@ describe("hydrateCheckoutReturn bfcache lifecycle", () => {
     expect(teardown).toBeTypeOf("function");
     expect(host.toggleButton.hidden).toBe(false);
     expect(host.toggleButton.textContent).toBe("Pause auto-check");
+    expect(host.toggleButton.getAttribute("aria-pressed")).toBeNull();
     expect(host.timers.activeCount()).toBe(1);
 
     host.win.dispatch("pagehide", { persisted: true });
@@ -579,7 +579,7 @@ describe("hydrateCheckoutReturn bfcache lifecycle", () => {
     // Pause button still works after bfcache restore.
     host.toggleButton.dispatch("click");
     expect(host.timers.activeCount()).toBe(0);
-    expect(host.toggleButton.getAttribute("aria-pressed")).toBe("true");
+    expect(host.toggleButton.getAttribute("aria-pressed")).toBeNull();
     expect(host.toggleButton.textContent).toBe("Resume auto-check");
     expect(host.liveRegion.textContent).toMatch(/paused/i);
   });
@@ -589,19 +589,18 @@ describe("hydrateCheckoutReturn bfcache lifecycle", () => {
     hydrateCheckoutReturn(host.doc as unknown as Document, host.win as unknown as Window);
 
     host.toggleButton.dispatch("click");
-    expect(host.toggleButton.getAttribute("aria-pressed")).toBe("true");
+    expect(host.toggleButton.textContent).toBe("Resume auto-check");
     expect(host.timers.activeCount()).toBe(0);
 
     host.win.dispatch("pagehide", { persisted: true });
     host.win.dispatch("pageshow", { persisted: true });
     expect(host.timers.activeCount()).toBe(0);
-    expect(host.toggleButton.getAttribute("aria-pressed")).toBe("true");
     expect(host.toggleButton.textContent).toBe("Resume auto-check");
 
     // Clicking Resume after bfcache restore restarts polling cleanly.
     host.toggleButton.dispatch("click");
     expect(host.timers.activeCount()).toBe(1);
-    expect(host.toggleButton.getAttribute("aria-pressed")).toBe("false");
+    expect(host.toggleButton.getAttribute("aria-pressed")).toBeNull();
     expect(host.toggleButton.textContent).toBe("Pause auto-check");
     expect(host.liveRegion.textContent).toMatch(/resumed/i);
   });

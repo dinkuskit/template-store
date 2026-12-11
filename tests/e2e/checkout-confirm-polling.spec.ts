@@ -13,7 +13,7 @@ function confirmingSectionHtml(refreshUrl: string, refreshSeconds: number): stri
   <p data-guest-checkout-return-status role="status">We are checking with the payment provider whether your payment is complete. Select Check now to refresh your order status.</p>
   <div class="guest-checkout-confirm-controls" data-guest-checkout-confirm-controls>
     <a class="guest-checkout-check-now" data-guest-checkout-status-retry href="${refreshUrl}">Check now</a>
-    <button type="button" class="guest-checkout-poll-toggle" data-guest-checkout-poll-toggle aria-pressed="false" hidden>Pause auto-check</button>
+    <button type="button" class="guest-checkout-poll-toggle" data-guest-checkout-poll-toggle hidden>Pause auto-check</button>
   </div>
   <p class="guest-checkout-poll-live" data-guest-checkout-poll-live role="status" aria-live="polite" aria-atomic="true"></p>
   <div class="guest-checkout-actions" data-guest-checkout-actions>
@@ -75,36 +75,24 @@ async function fetchRealSuccessShell(page: Page): Promise<string> {
 test("checkout confirmation polls smoothly with pause/resume, preserved focus, and in-place paid transition", async ({ page }) => {
   const shell = await fetchRealSuccessShell(page);
   const pollPaths: string[] = [];
+  const pollPath = (check: number) => `/checkout/success?check=${check}`;
+  let paymentComplete = false;
 
   await page.route("**/checkout/success*", async (route) => {
     const url = new URL(route.request().url());
-    const check = url.searchParams.get("check");
-    if (!check) {
-      return route.fulfill({
-        status: 200,
-        contentType: "text/html; charset=utf-8",
-        body: swapReturnSection(shell, confirmingSectionHtml("/checkout/success?check=1", 1)),
-      });
+    const check = Number(url.searchParams.get("check"));
+    if (url.searchParams.has("check")) {
+      if (!Number.isSafeInteger(check) || check < 1) return route.abort();
+      pollPaths.push(`${url.pathname}${url.search}`);
     }
-    pollPaths.push(`${url.pathname}${url.search}`);
-    if (check === "1") {
-      return route.fulfill({
-        status: 200,
-        contentType: "text/html; charset=utf-8",
-        body: swapReturnSection(shell, confirmingSectionHtml("/checkout/success?check=2", 1)),
-      });
-    }
-    if (check === "2") {
-      return route.fulfill({
-        status: 200,
-        contentType: "text/html; charset=utf-8",
-        body: swapReturnSection(shell, confirmingSectionHtml("/checkout/success?check=3", 1)),
-      });
-    }
+    // Payment status depends on the fixture's settlement, not how many times the shopper has checked.
+    const section = check > 0 && paymentComplete
+      ? paidSectionHtml("1042")
+      : confirmingSectionHtml(pollPath(check + 1), 1);
     return route.fulfill({
       status: 200,
       contentType: "text/html; charset=utf-8",
-      body: swapReturnSection(shell, paidSectionHtml("1042")),
+      body: swapReturnSection(shell, section),
     });
   });
 
@@ -116,9 +104,9 @@ test("checkout confirmation polls smoothly with pause/resume, preserved focus, a
   const live = page.locator("[data-guest-checkout-poll-live]");
 
   await expect(toggle).toBeVisible();
-  await expect(toggle).toHaveText("Pause auto-check");
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  await expect(checkNow).toHaveAttribute("href", "/checkout/success?check=1");
+  await expect(toggle).toHaveAccessibleName("Pause auto-check");
+  expect(await toggle.getAttribute("aria-pressed")).toBeNull();
+  const nextCheck = async () => Number(new URL(await checkNow.getAttribute("href") ?? "", page.url()).searchParams.get("check"));
 
   // Controls satisfy 44px touch targets and fit mobile/desktop viewports cleanly.
   for (const control of [toggle, checkNow]) {
@@ -138,37 +126,41 @@ test("checkout confirmation polls smoothly with pause/resume, preserved focus, a
   await toggle.focus();
   await expect(toggle).toBeFocused();
 
-  // Wait for first automatic poll (/checkout/success?check=1) while still confirming.
-  await expect.poll(() => pollPaths.length).toBeGreaterThanOrEqual(1);
-  expect(pollPaths[0]).toBe("/checkout/success?check=1");
-  await expect(checkNow).toHaveAttribute("href", "/checkout/success?check=2");
+  // Let two automatic checks complete before pausing, as a shopper who waits to act can see.
+  await expect.poll(nextCheck).toBeGreaterThanOrEqual(3);
+  expect(pollPaths.slice(0, 2)).toEqual([pollPath(1), pollPath(2)]);
   // Keyboard focus and live region stay undisturbed while still confirming.
   await expect(toggle).toBeFocused();
   await expect(live).toHaveText("");
   expect(await page.evaluate(() => (window as Window & { __confirmPollNavMarker?: string }).__confirmPollNavMarker)).toBe("same-document");
 
-  // Pause auto-check and verify polling stops completely.
-  await toggle.click();
-  await expect(toggle).toHaveText("Resume auto-check");
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  // Pause from the keyboard; the focused button names the next action.
+  await toggle.press("Space");
+  await expect(toggle).toHaveAccessibleName("Resume auto-check");
+  await expect(toggle).toBeFocused();
+  expect(await toggle.getAttribute("aria-pressed")).toBeNull();
   await expect(live).toContainText("Automatic payment checks paused");
   const countWhenPaused = pollPaths.length;
   await page.waitForTimeout(1400);
   expect(pollPaths.length).toBe(countWhenPaused);
 
   // Manual Check now still works while paused and keeps auto-polling paused.
+  const manualCheck = await nextCheck();
   await checkNow.click();
   await expect.poll(() => pollPaths.length).toBe(countWhenPaused + 1);
+  expect(pollPaths[countWhenPaused]).toBe(pollPath(manualCheck));
   await expect(live).toHaveText("Still confirming your payment.");
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await expect(checkNow).toHaveAttribute("href", "/checkout/success?check=3");
+  await expect(toggle).toHaveAccessibleName("Resume auto-check");
+  await expect(checkNow).toHaveAttribute("href", pollPath(manualCheck + 1));
   await page.waitForTimeout(1400);
   expect(pollPaths.length).toBe(countWhenPaused + 1);
 
-  // Resume auto-check and transition smoothly to the paid receipt in place.
+  // The fixture settles before Resume; the next automatic check renders the receipt in place.
+  paymentComplete = true;
   await toggle.focus();
   await toggle.click();
   await expect(page.locator("[data-guest-checkout-return]")).toHaveAttribute("data-guest-checkout-return-state", "paid");
+  expect(pollPaths.slice(countWhenPaused)).toEqual([pollPath(manualCheck), pollPath(manualCheck + 1)]);
   await expect(page.locator("[data-guest-checkout-order-number]")).toHaveText("Order #1042");
   await expect(live).toHaveText("Order confirmed.");
   // Same document (no reload) and same always-mounted live region node preserved.
@@ -235,7 +227,7 @@ test("checkout confirmation suspends on persisted pagehide and restores cleanly 
 
   // Pause, cycle persisted pagehide/pageshow again, confirm paused choice is preserved, then Resume to finish.
   await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(toggle).toHaveAccessibleName("Resume auto-check");
   const countAfterPause = pollPaths.length;
   await page.evaluate(() => {
     window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
@@ -243,7 +235,7 @@ test("checkout confirmation suspends on persisted pagehide and restores cleanly 
   });
   await page.waitForTimeout(1400);
   expect(pollPaths.length).toBe(countAfterPause);
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(toggle).toHaveAccessibleName("Resume auto-check");
 
   await toggle.click();
   await expect(page.locator("[data-guest-checkout-return]")).toHaveAttribute("data-guest-checkout-return-state", "paid");
@@ -281,8 +273,7 @@ test("checkout confirmation handles failure recovery, redirect, and no-JavaScrip
   const checkNow = page.locator("[data-guest-checkout-status-retry]");
   const live = page.locator("[data-guest-checkout-poll-live]");
 
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await expect(toggle).toHaveText("Resume auto-check");
+  await expect(toggle).toHaveAccessibleName("Resume auto-check");
   await expect(live).toContainText("Could not check payment status");
 
   await checkNow.click();
