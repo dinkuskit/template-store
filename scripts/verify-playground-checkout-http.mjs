@@ -4,6 +4,7 @@
  * Payments service answers the passes, sessions and lookups the playground's checkout guard forwards.
  *
  * It proves the store's own server cart (template-cart-real-form-20261113), with no page script:
+ * - the visitor can complete pretend Connect in Payment settings without calling the Payments service;
  * - a configured playground visitor adds to the cart with the plain form, posts the checkout form, is sent to
  *   Stripe, and the thank-you page draws the paid order from the cart cookie alone;
  * - a foreign or reset visitor holding the same cart key sees no order, and Commerce's own cart route refuses
@@ -24,6 +25,7 @@ import {
   startPlaygroundWorker,
 } from "./lib/playground-worker-proof.mjs";
 import { pairedCommerceRuntimeId } from "./lib/paired-commerce.mjs";
+import { PLAYGROUND_INSTALLED_PLUGIN_IDS } from "../src/features/playground-plugins/registry-plugins.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const artifact = resolve(root, ".artifacts/playground-http-proof");
@@ -161,7 +163,39 @@ async function sellableItem(cookie) {
 }
 const cookieValue = (setCookies, name) => setCookies.map((c) => c.split(";")[0]).find((c) => c.startsWith(`${name}=`))?.slice(name.length + 1) ?? null;
 
+// Use the same Payment settings handler as Admin, on the visitor's Durable Object SQLite.
+async function paymentSettings(cookie, action) {
+  const response = await fetch(`${base}/_emdash/api/plugins/${PLAYGROUND_INSTALLED_PLUGIN_IDS.payments}/admin`, {
+    method: "POST",
+    headers: { cookie, origin: PLAYGROUND_PROOF_SITE, "cf-connecting-ip": "203.0.113.7", "x-emdash-request": "1", "content-type": "application/json" },
+    body: JSON.stringify(action ? { type: "block_action", action_id: action } : {}),
+  });
+  const body = await response.json();
+  if (!response.ok || !Array.isArray(body.data?.blocks)) throw new Error(`Payment settings unavailable (${response.status})`);
+  return body.data.blocks;
+}
+const connectedToTestMode = (blocks) => blocks.some((block) => block.type === "banner" && block.title === "Connected: Stripe test mode");
 const { cookie: session } = await startPlaygroundVisitor(base, "203.0.113.7", server.output);
+const beforeConnect = calls.length;
+const pendingConnection = await paymentSettings(session, "connect");
+const authorization = pendingConnection.flatMap((block) => block.elements ?? [])
+  .find((element) => element.label === "Authorize Payments at DinkusKit");
+const authorizePage = authorization?.target?.url && new URL(authorization.target.url);
+if (authorizePage?.origin !== PLAYGROUND_PROOF_SITE || authorizePage.pathname !== "/connect-to-dinkuskit") {
+  throw new Error("Pretend Connect did not open the playground authorization page");
+}
+const consent = await fetch(`${base}${authorizePage.pathname}${authorizePage.search}`, {
+  headers: { cookie: session, "cf-connecting-ip": "203.0.113.7" }, redirect: "manual",
+});
+if (!consent.ok || !(await consent.text()).includes("data-playground-connect-back")) {
+  throw new Error(`Playground authorization page did not return to Payment settings (${consent.status})`);
+}
+const continued = await paymentSettings(session, "continue");
+if (!connectedToTestMode(continued) || calls.length !== beforeConnect) {
+  const banner = continued.find((block) => block.type === "banner")?.title ?? "no status banner";
+  throw new Error(`Pretend Connect did not finish locally (${banner}; ${calls.length - beforeConnect} Payments calls)`);
+}
+console.log("pretendPaymentsConnect: Connected: Stripe test mode; 0 Payments calls");
 const { cookie: foreignSession } = await startPlaygroundVisitor(base, "203.0.113.8", server.output);
 const { cookie: resetSession } = await startPlaygroundVisitor(base, "203.0.113.9", server.output);
 const provisionedCart = await cartAdmission(session);
@@ -343,6 +377,8 @@ async function screenshots(prefix) {
 await server.stop();
 server = await startPlaygroundWorker({ name: "checkout-proof", port, vars: READY, persistTo });
 await warmSession(session);
+if (!connectedToTestMode(await paymentSettings(session))) throw new Error("Pretend Payments connection did not reopen after restart");
+console.log("pretendPaymentsConnectAfterRestart: Connected: Stripe test mode");
 await returnMatrix("restarted");
 await server.stop();
 
