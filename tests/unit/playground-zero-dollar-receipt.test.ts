@@ -1,7 +1,22 @@
 import { DatabaseSync } from "node:sqlite";
+import {
+  COMMERCE_PLUGIN_ID,
+  createCatalogItem,
+  setCatalogItemRegularPrice,
+} from "@dinkuskit/commerce";
+import {
+  NATIVE_GUEST_CHECKOUT_STORAGE,
+  bindGuestCheckoutRuntime,
+  cartGuestCheckout,
+  createTrustedTestPaymentsCheckoutHost,
+  prepareGuestCheckout,
+  startGuestCheckout,
+  type GuestCheckoutRuntime,
+} from "@dinkuskit/commerce/features/checkout";
+import { PluginStorageRepository } from "emdash";
 import { runMigrations } from "emdash/db";
 import { createDialect } from "emdash/db/sqlite";
-import { Kysely } from "kysely";
+import { Kysely, sql } from "kysely";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -12,6 +27,7 @@ import {
 } from "../../src/features/guest-cart/index.js";
 import {
   CART_COOKIE,
+  addToServerCart,
   readServerCart,
   startServerCheckout,
   type ServerCartContext,
@@ -20,8 +36,10 @@ import { loadCheckoutReturn } from "../../src/features/guest-cart/server-return.
 import {
   ZERO_DOLLAR_BINDING_TTL_MS,
   bindPlaygroundAttemptIfAbsent,
+  isFreshCheckoutStartState,
   isZeroDollarCompletedCheckout,
   playgroundAttemptBelongsToVisitor,
+  playgroundCartStartLockKey,
   publishPlaygroundCheckoutBindings,
 } from "../../src/features/playground-checkout/binding-auth.js";
 import {
@@ -30,6 +48,10 @@ import {
   type PlaygroundCheckoutBindingStore,
   type SharedCheckoutSqlStub,
 } from "../../src/features/playground-checkout/binding-store.js";
+import {
+  PAYMENTS_PLAYGROUND_BINDING_REF,
+  playgroundPaymentsFetch,
+} from "../../src/features/playground-checkout/payments-port.js";
 import type { AddonAnswer } from "../../src/features/coupons/index.js";
 
 const mockWithEmDashRuntime = vi.hoisted(() => vi.fn());
@@ -46,12 +68,13 @@ vi.mock("../../src/features/playground/demo-commerce-seed.js", () => ({
 
 const { onRequest } = await import("../../src/middleware.js");
 
+const PLAYGROUND_ORIGIN = "https://playground.dinkuskit.com";
 const PLAYGROUND_ENV = {
   DINKUS_CHECKOUT_ENABLED: "1",
   PAYMENTS_URL: "https://payments.dinkuskit.com",
   PAYMENTS_STORE_KEY: `dk_store_${"k".repeat(43)}`,
   PAYMENTS_STRIPE_ACCOUNT_ID: "acct_TEST1",
-  EMDASH_SITE_URL: "https://playground.dinkuskit.com",
+  EMDASH_SITE_URL: PLAYGROUND_ORIGIN,
 };
 
 function makePaidProjection(options: {
@@ -113,14 +136,15 @@ function fakeCookies(initial: Record<string, string>) {
 
 function makePlaygroundContext(options: {
   sessionId: string;
-  cartKey: string;
+  cartKey?: string;
+  jar?: ReturnType<typeof fakeCookies>;
   bindings: PlaygroundCheckoutBindingStore;
   dispatch: (pluginId: string, method: string, path: string, request: Request) => Promise<unknown>;
   url?: string;
-}): ServerCartContext {
-  const url = new URL(options.url ?? "https://playground.dinkuskit.com/checkout");
-  const jar = fakeCookies({
-    [CART_COOKIE]: options.cartKey,
+}): ServerCartContext & { jar: ReturnType<typeof fakeCookies> } {
+  const url = new URL(options.url ?? `${PLAYGROUND_ORIGIN}/checkout`);
+  const jar = options.jar ?? fakeCookies({
+    ...(options.cartKey ? { [CART_COOKIE]: options.cartKey } : {}),
     ...(options.sessionId ? { emdash_playground: options.sessionId } : {}),
   });
   const locals: Record<string, unknown> = {
@@ -143,6 +167,105 @@ function makePlaygroundContext(options: {
     }),
     url,
     cookies: jar.cookies as never,
+    jar,
+  };
+}
+
+/**
+ * Wires a real @dinkuskit/commerce guest checkout runtime backed by SQLite PluginStorageRepository
+ * and playgroundPaymentsFetch, with seeded $0.00 and $15.00 digital catalog items.
+ */
+async function createRealCommerceHarness(
+  commerceDb: Kysely<never>,
+  options: { nowSeconds: () => number; paymentsUpstream: ReturnType<typeof vi.fn> },
+) {
+  const repo = <T extends Record<string, unknown>>(collection: string, indexes: string[] = []) =>
+    new PluginStorageRepository<T>(commerceDb as never, COMMERCE_PLUGIN_ID, collection, indexes);
+  const storage: Record<string, unknown> = Object.fromEntries(
+    Object.values(NATIVE_GUEST_CHECKOUT_STORAGE).map((collection) => [
+      collection,
+      repo(collection, collection === NATIVE_GUEST_CHECKOUT_STORAGE.catalogItems ? ["commandId", "skuKey"] : []),
+    ]),
+  );
+  for (const field of ["commandId", "skuKey"] as const) {
+    await sql.raw(
+      `CREATE UNIQUE INDEX IF NOT EXISTS "uidx_plugin_${COMMERCE_PLUGIN_ID}_${NATIVE_GUEST_CHECKOUT_STORAGE.catalogItems}_${field}" ON _plugin_storage(plugin_id, collection, json_extract(data, '$.${field}')) WHERE plugin_id = '${COMMERCE_PLUGIN_ID}' AND collection = '${NATIVE_GUEST_CHECKOUT_STORAGE.catalogItems}'`,
+    ).execute(commerceDb);
+  }
+  const catalogStorage = storage[NATIVE_GUEST_CHECKOUT_STORAGE.catalogItems] as never;
+  const priceStorage = storage[NATIVE_GUEST_CHECKOUT_STORAGE.prices] as never;
+
+  const freeItem = await createCatalogItem(catalogStorage, {
+    commandId: "cmd-free-guide",
+    name: "Free Digital Guide",
+    sku: "FREE-GUIDE",
+    fulfillment: "digital",
+  });
+  await setCatalogItemRegularPrice(
+    { catalog: catalogStorage, prices: priceStorage },
+    { catalogItemId: freeItem.item.itemId, amount: { currency: "USD", minor: "0" } },
+  );
+
+  const paidItem = await createCatalogItem(catalogStorage, {
+    commandId: "cmd-paid-guide",
+    name: "Paid Digital Guide",
+    sku: "PAID-GUIDE",
+    fulfillment: "digital",
+  });
+  await setCatalogItemRegularPrice(
+    { catalog: catalogStorage, prices: priceStorage },
+    { catalogItemId: paidItem.item.itemId, amount: { currency: "USD", minor: "1500" } },
+  );
+
+  const paymentsFetch = playgroundPaymentsFetch(PLAYGROUND_ENV, {
+    fetchImpl: options.paymentsUpstream as never,
+  });
+  const host = {
+    ...createTrustedTestPaymentsCheckoutHost({
+      paymentsOrigin: PLAYGROUND_ENV.PAYMENTS_URL,
+      siteId: "playground",
+      commerceOrigin: PLAYGROUND_ORIGIN,
+      bindingRef: PAYMENTS_PLAYGROUND_BINDING_REF,
+      providerId: "stripe",
+      stripeAccountId: PLAYGROUND_ENV.PAYMENTS_STRIPE_ACCOUNT_ID,
+      mode: "test",
+      credentialResolver: async () => "test-store-pass",
+      fetch: paymentsFetch,
+    }),
+    now: options.nowSeconds,
+    loadCheckoutContactRequirements: async () => ({
+      requirePhoneNumber: false,
+      shippingCountries: ["US"],
+      revision: "rev-1",
+    }),
+  };
+
+  const runtime: GuestCheckoutRuntime = bindGuestCheckoutRuntime(
+    storage,
+    NATIVE_GUEST_CHECKOUT_STORAGE,
+    { siteUrl: PLAYGROUND_ORIGIN, host },
+  );
+
+  const dispatch = async (_pluginId: string, _method: string, path: string, request: Request) => {
+    const rawText = await request.text();
+    const input = rawText ? JSON.parse(rawText) : {};
+    if (path === "checkout/guest/prepare") {
+      return { success: true, data: await prepareGuestCheckout(runtime, input) };
+    }
+    if (path === "checkout/guest/cart") {
+      return { success: true, data: await cartGuestCheckout(runtime, input, request.headers) };
+    }
+    if (path === "checkout/guest/start") {
+      return { success: true, data: await startGuestCheckout(runtime, input, request.headers) };
+    }
+    return { success: false, error: { code: "NOT_FOUND", message: "not found" } };
+  };
+
+  return {
+    freeItemId: freeItem.item.itemId,
+    paidItemId: paidItem.item.itemId,
+    runtime,
+    dispatch,
   };
 }
 
@@ -166,7 +289,25 @@ afterEach(async () => {
   await db.destroy();
 });
 
-describe("isZeroDollarCompletedCheckout", () => {
+describe("isFreshCheckoutStartState and isZeroDollarCompletedCheckout", () => {
+  it("recognizes only fresh or released-retry pre-start states", () => {
+    expect(isFreshCheckoutStartState({ state: "pending", attemptId: null, order: null, retryAfter: null })).toBe(true);
+    expect(
+      isFreshCheckoutStartState({
+        state: "released-retry",
+        attemptId: "att_old",
+        retryAfter: "att_old",
+        order: null,
+      }),
+    ).toBe(true);
+
+    // Completed, active pending, recoverable-failure, and mismatched retryAfter are not fresh starts.
+    expect(isFreshCheckoutStartState(makePaidProjection({ attemptId: "att_done", minor: "0" }))).toBe(false);
+    expect(isFreshCheckoutStartState({ state: "pending", attemptId: "att_open", order: null, retryAfter: null })).toBe(false);
+    expect(isFreshCheckoutStartState({ state: "recoverable-failure", attemptId: "att_rec", order: null, retryAfter: null })).toBe(false);
+    expect(isFreshCheckoutStartState({ state: "released-retry", attemptId: "att_old", retryAfter: "att_other", order: null })).toBe(false);
+  });
+
   it("accepts only completed paid zero-dollar checkouts with no redirect", () => {
     expect(isZeroDollarCompletedCheckout(makePaidProjection({ attemptId: "att_free", minor: "0" }))).toBe(true);
     expect(
@@ -175,9 +316,7 @@ describe("isZeroDollarCompletedCheckout", () => {
       ),
     ).toBe(true);
 
-    // Non-zero orders are rejected.
     expect(isZeroDollarCompletedCheckout(makePaidProjection({ attemptId: "att_paid", minor: "3000" }))).toBe(false);
-    // Conflicting totals are rejected fail-closed.
     expect(
       isZeroDollarCompletedCheckout(
         makePaidProjection({ attemptId: "att_mismatch", minor: "0", checkoutMinor: "3000" }),
@@ -188,13 +327,11 @@ describe("isZeroDollarCompletedCheckout", () => {
         makePaidProjection({ attemptId: "att_pricing_mismatch", minor: "0", pricingFinalMinor: "100" }),
       ),
     ).toBe(false);
-    // Paid checkout with a redirectUrl is rejected.
     expect(
       isZeroDollarCompletedCheckout(
         makePaidProjection({ attemptId: "att_redir", minor: "0", redirectUrl: "https://checkout.stripe.com/pay" }),
       ),
     ).toBe(false);
-    // Missing totals, non-paid states, or missing order fail closed.
     expect(isZeroDollarCompletedCheckout({ state: "paid", attemptId: "att_no_total", redirectUrl: null, order: {} })).toBe(false);
     expect(isZeroDollarCompletedCheckout({ state: "pending", attemptId: "att_pending", redirectUrl: null, total: { currency: "USD", minor: "0" }, order: null })).toBe(false);
   });
@@ -214,18 +351,13 @@ describe("bindPlaygroundAttemptIfAbsent", () => {
     expect(await playgroundAttemptBelongsToVisitor(attemptId, "visitor-a", storeB, PLAYGROUND_ENV)).toBe(true);
     expect(await playgroundAttemptBelongsToVisitor(attemptId, "visitor-b", storeB, PLAYGROUND_ENV)).toBe(false);
 
-    // Same visitor replay is idempotent and does not extend expiresAt.
     nowMs += 60_000;
     expect(await bindPlaygroundAttemptIfAbsent(attemptId, "visitor-a", storeB, PLAYGROUND_ENV)).toBe(true);
     expect((await storeA.get(attemptId))?.expiresAt).toBe(created!.expiresAt);
 
-    // Competing visitor cannot steal or overwrite the existing binding.
     expect(await bindPlaygroundAttemptIfAbsent(attemptId, "visitor-b", storeB, PLAYGROUND_ENV)).toBe(false);
     expect(await storeA.get(attemptId)).toEqual(created);
-    expect(await playgroundAttemptBelongsToVisitor(attemptId, "visitor-a", storeA, PLAYGROUND_ENV)).toBe(true);
-    expect(await playgroundAttemptBelongsToVisitor(attemptId, "visitor-b", storeA, PLAYGROUND_ENV)).toBe(false);
 
-    // After expiry, neither visitor can reclaim or resurrect the attempt.
     nowMs = created!.expiresAt + 1;
     expect(await bindPlaygroundAttemptIfAbsent(attemptId, "visitor-b", storeB, PLAYGROUND_ENV)).toBe(false);
     expect(await bindPlaygroundAttemptIfAbsent(attemptId, "visitor-a", storeA, PLAYGROUND_ENV)).toBe(false);
@@ -266,7 +398,6 @@ describe("bindPlaygroundAttemptIfAbsent", () => {
       expect(await playgroundAttemptBelongsToVisitor("att_do_zero", "visitor-a", doStoreB, PLAYGROUND_ENV)).toBe(true);
       expect(await playgroundAttemptBelongsToVisitor("att_do_zero", "visitor-b", doStoreB, PLAYGROUND_ENV)).toBe(false);
 
-      // A committed reservation owned by Visitor A blocks Visitor B from binding the same attemptId.
       const lease = await doStoreA.reserve("att_do_reserved", "visitor-a", nowMs);
       expect(lease).not.toBeNull();
       await lease!.commitOwnership!(nowMs + 86_400_000);
@@ -279,91 +410,411 @@ describe("bindPlaygroundAttemptIfAbsent", () => {
   });
 });
 
-describe("Playground zero-dollar receipts in server-cart and confirmation return", () => {
-  it("shows Visitor A's $0 receipt on submit and reload while denying Visitor B (direct start)", async () => {
-    const attemptId = "att_zero_direct";
-    const paidCheckout = makePaidProjection({ attemptId, minor: "0", orderNumber: 2001 });
-    let completed = false;
-    const dispatch = vi.fn(async (_pluginId: string, _method: string, path: string, request: Request) => {
-      expect(request.headers.get(GUEST_CHECKOUT_CAPABILITY_HEADER)).toBe("cap1.secret");
-      if (path === "checkout/guest/start") {
-        completed = true;
-      }
-      return {
-        success: true,
-        data: {
-          ok: true,
-          capabilityId: "cap1",
-          checkout: completed
-            ? paidCheckout
-            : { schema: GUEST_CHECKOUT_PROJECTION_SCHEMA, state: "pending", attemptId: null, redirectUrl: null, retryAfter: null, order: null },
-          cart: { lines: completed ? [] : [{ catalogItemId: "item_hat", quantity: 1 }], version: "v1", expiresAt: 1_900_000_000 },
-        },
-      };
-    });
+describe("Real @dinkuskit/commerce Playground zero-dollar authority chain", () => {
+  let commerceDb: Kysely<never>;
+  let paymentsUpstream: ReturnType<typeof vi.fn>;
+  let harness: Awaited<ReturnType<typeof createRealCommerceHarness>>;
 
-    // Visitor A submits the $0 order in Playground.
-    const started = await startServerCheckout(
-      makePlaygroundContext({ sessionId: "visitor-a", cartKey: "cap1.secret", bindings: storeA, dispatch }),
-      { email: "a@example.test" },
+  beforeEach(async () => {
+    commerceDb = new Kysely<never>({ dialect: createDialect({ url: ":memory:" }) });
+    await runMigrations(commerceDb as never);
+    paymentsUpstream = vi.fn(async () => {
+      throw new Error("Unexpected Payments upstream call");
+    });
+    harness = await createRealCommerceHarness(commerceDb, {
+      nowSeconds: () => Math.floor(nowMs / 1000),
+      paymentsUpstream,
+    });
+  });
+
+  afterEach(async () => {
+    await commerceDb.destroy();
+  });
+
+  const contact = {
+    email: "shopper@example.test",
+    billing: {
+      name: "Ada Lovelace",
+      line1: "1 Main St",
+      city: "Asheville",
+      region: "NC",
+      postalCode: "28801",
+      country: "US",
+    },
+  };
+
+  it("completes a real Commerce $0 order without Payments, shows Visitor A's receipt on submit/reload, and blocks Visitor B", async () => {
+    const jarA = fakeCookies({ emdash_playground: "visitor-a" });
+    const added = await addToServerCart(
+      makePlaygroundContext({ sessionId: "visitor-a", jar: jarA, bindings: storeA, dispatch: harness.dispatch }),
+      { catalogItemId: harness.freeItemId, quantity: 1 },
     );
-    expect(started).toMatchObject({
-      ok: true,
-      checkout: { state: "paid", attemptId, order: { total: { currency: "USD", minor: "0" } } },
-    });
+    expect(added.ok).toBe(true);
+    const cartKey = jarA.jar.get(CART_COOKIE)!;
+    expect(cartKey).toBeTruthy();
 
-    // Visitor A opens and reloads /checkout/success and sees the receipt.
+    // Visitor A starts checkout through real Commerce without hitting Payments.
+    const started = await startServerCheckout(
+      makePlaygroundContext({ sessionId: "visitor-a", cartKey, bindings: storeA, dispatch: harness.dispatch }),
+      contact,
+    );
+    expect(started.ok).toBe(true);
+    if (!started.ok) throw new Error("expected $0 checkout to succeed");
+    expect(started.checkout.state).toBe("paid");
+    expect(started.checkout.order?.total).toEqual({ currency: "USD", minor: "0" });
+    expect(paymentsUpstream).not.toHaveBeenCalled();
+
+    const attemptId = started.checkout.attemptId!;
+    expect(await playgroundAttemptBelongsToVisitor(attemptId, "visitor-a", storeA, PLAYGROUND_ENV)).toBe(true);
+    expect(await playgroundAttemptBelongsToVisitor(attemptId, "visitor-b", storeB, PLAYGROUND_ENV)).toBe(false);
+
+    // Visitor A opens and reloads /checkout/success and sees the $0.00 receipt.
     for (let reload = 0; reload < 2; reload += 1) {
       const confirmation = await loadCheckoutReturn(
         makePlaygroundContext({
           sessionId: "visitor-a",
-          cartKey: "cap1.secret",
+          cartKey,
           bindings: storeA,
-          dispatch,
-          url: "https://playground.dinkuskit.com/checkout/success",
+          dispatch: harness.dispatch,
+          url: `${PLAYGROUND_ORIGIN}/checkout/success`,
         }),
       );
       expect(confirmation).toMatchObject({
         kind: "paid",
-        order: { orderNumber: "2001", totals: [{ label: "Total", amount: "$0.00" }] },
+        order: { totals: [{ label: "Total", amount: "$0.00" }] },
       });
     }
 
-    // Visitor B cannot view Visitor A's $0 receipt via read or return routes.
+    // Visitor A's idempotent start replay still succeeds cleanly.
+    const replayA = await startServerCheckout(
+      makePlaygroundContext({ sessionId: "visitor-a", cartKey, bindings: storeA, dispatch: harness.dispatch }),
+      contact,
+    );
+    expect(replayA).toMatchObject({ ok: true, checkout: { state: "paid", attemptId } });
+
+    // Visitor B is denied on cart read, confirmation return, and start replay; Visitor A's binding stays intact.
     expect(
       await readServerCart(
-        makePlaygroundContext({ sessionId: "visitor-b", cartKey: "cap1.secret", bindings: storeB, dispatch }),
+        makePlaygroundContext({ sessionId: "visitor-b", cartKey, bindings: storeB, dispatch: harness.dispatch }),
       ),
     ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
     expect(
       await loadCheckoutReturn(
         makePlaygroundContext({
           sessionId: "visitor-b",
-          cartKey: "cap1.secret",
+          cartKey,
           bindings: storeB,
-          dispatch,
-          url: "https://playground.dinkuskit.com/checkout/success",
+          dispatch: harness.dispatch,
+          url: `${PLAYGROUND_ORIGIN}/checkout/success`,
         }),
       ),
     ).toEqual({ kind: "unavailable" });
-
-    // Visitor B replaying start cannot steal or overwrite Visitor A's binding.
     expect(
       await startServerCheckout(
-        makePlaygroundContext({ sessionId: "visitor-b", cartKey: "cap1.secret", bindings: storeB, dispatch }),
-        { email: "b@example.test" },
+        makePlaygroundContext({ sessionId: "visitor-b", cartKey, bindings: storeB, dispatch: harness.dispatch }),
+        contact,
       ),
     ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
     expect(await playgroundAttemptBelongsToVisitor(attemptId, "visitor-a", storeA, PLAYGROUND_ENV)).toBe(true);
-    expect(await playgroundAttemptBelongsToVisitor(attemptId, "visitor-b", storeB, PLAYGROUND_ENV)).toBe(false);
+
+    // After binding expiry, neither Visitor B nor Visitor A can recover authority via return or start replay.
+    nowMs += ZERO_DOLLAR_BINDING_TTL_MS + 1;
+    expect(
+      await loadCheckoutReturn(
+        makePlaygroundContext({
+          sessionId: "visitor-a",
+          cartKey,
+          bindings: storeA,
+          dispatch: harness.dispatch,
+          url: `${PLAYGROUND_ORIGIN}/checkout/success`,
+        }),
+      ),
+    ).toEqual({ kind: "unavailable" });
+    expect(
+      await startServerCheckout(
+        makePlaygroundContext({ sessionId: "visitor-b", cartKey, bindings: storeB, dispatch: harness.dispatch }),
+        contact,
+      ),
+    ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(
+      await startServerCheckout(
+        makePlaygroundContext({ sessionId: "visitor-a", cartKey, bindings: storeA, dispatch: harness.dispatch }),
+        contact,
+      ),
+    ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
   });
 
-  it("binds and shows Visitor A's 100%-off coupon $0 receipt via the addons start door", async () => {
+  it("refuses Visitor B replaying a completed-but-unbound real Commerce $0 order on both server-cart and middleware", async () => {
+    // Prepare and complete a real $0 order in Commerce directly with NO binding stored
+    // (models a pre-upgrade $0 order or a crash right after Commerce committed paid before binding write).
+    const prep = await prepareGuestCheckout(harness.runtime, {});
+    if (!prep.ok || !prep.capability) throw new Error("prepare failed");
+    const cartKey = prep.capability.capability;
+    const headers = { [GUEST_CHECKOUT_CAPABILITY_HEADER]: cartKey };
+    const updated = await cartGuestCheckout(
+      harness.runtime,
+      { version: null, lines: [{ catalogItemId: harness.freeItemId, quantity: 1 }] },
+      headers,
+    );
+    expect(updated.ok).toBe(true);
+    const completed = await startGuestCheckout(harness.runtime, { contact }, headers);
+    expect(completed.ok).toBe(true);
+    if (!completed.ok) throw new Error("direct start failed");
+    expect(completed.checkout.state).toBe("paid");
+    const unboundAttemptId = completed.checkout.attemptId!;
+    expect(await storeA.get(unboundAttemptId)).toBeNull();
+
+    // Visitor B replaying startServerCheckout MUST NOT claim the already-completed unbound attempt.
+    const hijackStart = await startServerCheckout(
+      makePlaygroundContext({ sessionId: "visitor-b", cartKey, bindings: storeB, dispatch: harness.dispatch }),
+      contact,
+    );
+    expect(hijackStart).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(await storeB.get(unboundAttemptId)).toBeNull();
+
+    // Visitor B calling /checkout/success MUST NOT see the receipt or create a binding.
+    expect(
+      await loadCheckoutReturn(
+        makePlaygroundContext({
+          sessionId: "visitor-b",
+          cartKey,
+          bindings: storeB,
+          dispatch: harness.dispatch,
+          url: `${PLAYGROUND_ORIGIN}/checkout/success`,
+        }),
+      ),
+    ).toEqual({ kind: "unavailable" });
+    expect(await storeB.get(unboundAttemptId)).toBeNull();
+
+    // Visitor B replaying POST .../checkout/guest/start through middleware MUST get 403 and create NO binding.
+    const startPath = `/_emdash/api/plugins/${COMMERCE_REGISTRY_RUNTIME_ID}/checkout/guest/start`;
+    const payload = JSON.stringify({ contact });
+    const req = new Request(`${PLAYGROUND_ORIGIN}${startPath}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-length": String(new TextEncoder().encode(payload).byteLength),
+        "cf-connecting-ip": "203.0.113.7",
+        [GUEST_CHECKOUT_CAPABILITY_HEADER]: cartKey,
+      },
+      body: payload,
+    });
+    const locals: Record<string, unknown> = {
+      emdash: { handlePublicPluginApiRoute: harness.dispatch },
+      __playgroundDb: {},
+      __playgroundEnv: PLAYGROUND_ENV,
+      __playgroundCheckoutLimiter: { limit: async () => ({ success: true }) },
+    };
+    publishPlaygroundCheckoutBindings(locals, storeB);
+    const mwResponse = await (onRequest as unknown as (c: unknown, n: unknown) => Promise<Response>)(
+      {
+        url: new URL(req.url),
+        request: req,
+        locals,
+        cookies: { get: () => ({ value: "visitor-b" }) },
+      },
+      async () => Response.json(await harness.dispatch(COMMERCE_REGISTRY_RUNTIME_ID, "POST", "checkout/guest/start", req.clone())),
+    );
+    expect(mwResponse.status).toBe(403);
+    expect(await storeB.get(unboundAttemptId)).toBeNull();
+  });
+
+  it("binds a fresh real Commerce $0 start via middleware, blocks competing cart-start races, and enforces Visitor B 403", async () => {
+    const startPath = `/_emdash/api/plugins/${COMMERCE_REGISTRY_RUNTIME_ID}/checkout/guest/start`;
+    const cartPath = `/_emdash/api/plugins/${COMMERCE_REGISTRY_RUNTIME_ID}/checkout/guest/cart`;
+    const prep = await prepareGuestCheckout(harness.runtime, {});
+    if (!prep.ok || !prep.capability) throw new Error("prepare failed");
+    const cartKey = prep.capability.capability;
+    const cartId = prep.capability.capabilityId;
+    await cartGuestCheckout(
+      harness.runtime,
+      { version: null, lines: [{ catalogItemId: harness.freeItemId, quantity: 1 }] },
+      { [GUEST_CHECKOUT_CAPABILITY_HEADER]: cartKey },
+    );
+
+    const invokeMiddleware = async (
+      path: string,
+      route: "checkout/guest/start" | "checkout/guest/cart",
+      sessionId: string,
+      bindings: PlaygroundCheckoutBindingStore,
+      bodyObj: Record<string, unknown>,
+    ) => {
+      const payload = JSON.stringify(bodyObj);
+      const req = new Request(`${PLAYGROUND_ORIGIN}${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(new TextEncoder().encode(payload).byteLength),
+          "cf-connecting-ip": "203.0.113.7",
+          [GUEST_CHECKOUT_CAPABILITY_HEADER]: cartKey,
+        },
+        body: payload,
+      });
+      const locals: Record<string, unknown> = {
+        emdash: { handlePublicPluginApiRoute: harness.dispatch },
+        __playgroundDb: {},
+        __playgroundEnv: PLAYGROUND_ENV,
+        __playgroundCheckoutLimiter: { limit: async () => ({ success: true }) },
+      };
+      publishPlaygroundCheckoutBindings(locals, bindings);
+      return (onRequest as unknown as (c: unknown, n: unknown) => Promise<Response>)(
+        {
+          url: new URL(req.url),
+          request: req,
+          locals,
+          cookies: { get: () => ({ value: sessionId }) },
+        },
+        async () => Response.json(await harness.dispatch(COMMERCE_REGISTRY_RUNTIME_ID, "POST", route, req.clone())),
+      );
+    };
+
+    // If Visitor A already holds the per-cart start lease, a racing Visitor B cannot bind the $0 order.
+    const heldLease = await storeA.reserve(playgroundCartStartLockKey(cartId), "visitor-a", nowMs);
+    expect(heldLease).not.toBeNull();
+    const racingB = await invokeMiddleware(startPath, "checkout/guest/start", "visitor-b", storeB, { contact });
+    expect(racingB.status).toBe(403);
+    await heldLease!.release();
+
+    // Fresh cart (new capability) completes and binds cleanly for Visitor A through middleware.
+    const prep2 = await prepareGuestCheckout(harness.runtime, {});
+    if (!prep2.ok || !prep2.capability) throw new Error("prepare2 failed");
+    const cartKey2 = prep2.capability.capability;
+    await cartGuestCheckout(
+      harness.runtime,
+      { version: null, lines: [{ catalogItemId: harness.freeItemId, quantity: 1 }] },
+      { [GUEST_CHECKOUT_CAPABILITY_HEADER]: cartKey2 },
+    );
+
+    const callWithKey2 = async (
+      path: string,
+      route: "checkout/guest/start" | "checkout/guest/cart",
+      sessionId: string,
+      bindings: PlaygroundCheckoutBindingStore,
+      bodyObj: Record<string, unknown>,
+    ) => {
+      const payload = JSON.stringify(bodyObj);
+      const req = new Request(`${PLAYGROUND_ORIGIN}${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(new TextEncoder().encode(payload).byteLength),
+          "cf-connecting-ip": "203.0.113.7",
+          [GUEST_CHECKOUT_CAPABILITY_HEADER]: cartKey2,
+        },
+        body: payload,
+      });
+      const locals: Record<string, unknown> = {
+        emdash: { handlePublicPluginApiRoute: harness.dispatch },
+        __playgroundDb: {},
+        __playgroundEnv: PLAYGROUND_ENV,
+        __playgroundCheckoutLimiter: { limit: async () => ({ success: true }) },
+      };
+      publishPlaygroundCheckoutBindings(locals, bindings);
+      return (onRequest as unknown as (c: unknown, n: unknown) => Promise<Response>)(
+        {
+          url: new URL(req.url),
+          request: req,
+          locals,
+          cookies: { get: () => ({ value: sessionId }) },
+        },
+        async () => Response.json(await harness.dispatch(COMMERCE_REGISTRY_RUNTIME_ID, "POST", route, req.clone())),
+      );
+    };
+
+    const startA = await callWithKey2(startPath, "checkout/guest/start", "visitor-a", storeA, { contact });
+    expect(startA.status).toBe(200);
+    const startJson = await startA.json() as { data: { checkout: { state: string; attemptId: string } } };
+    expect(startJson.data.checkout.state).toBe("paid");
+    const attemptId2 = startJson.data.checkout.attemptId;
+
+    const cartA = await callWithKey2(cartPath, "checkout/guest/cart", "visitor-a", storeA, {});
+    expect(cartA.status).toBe(200);
+    const cartB = await callWithKey2(cartPath, "checkout/guest/cart", "visitor-b", storeB, {});
+    expect(cartB.status).toBe(403);
+    const replayB = await callWithKey2(startPath, "checkout/guest/start", "visitor-b", storeB, { contact });
+    expect(replayB.status).toBe(403);
+    expect(await playgroundAttemptBelongsToVisitor(attemptId2, "visitor-a", storeA, PLAYGROUND_ENV)).toBe(true);
+  });
+
+  it("keeps real Commerce > $0 paid orders going through Payments binding with unchanged visitor isolation", async () => {
+    let paidInStripe = false;
+    paymentsUpstream.mockImplementation(async (url: string, init: RequestInit) => {
+      const target = new URL(url);
+      const body = JSON.parse(init.body as string) as { attemptId: string; total: { currency: string; minor: string } };
+      const nowSec = Math.floor(nowMs / 1000);
+      const session = {
+        sessionId: `cs_${body.attemptId}`,
+        redirectUrl: `https://checkout.stripe.com/c/pay/cs_${body.attemptId}`,
+        createdAt: nowSec,
+        expiresAt: nowSec + 1800,
+      };
+      if (target.pathname === "/v1/checkout/session") {
+        return Response.json({ outcome: "open", attemptId: body.attemptId, total: body.total, session });
+      }
+      if (target.pathname === "/v1/checkout/lookup") {
+        return Response.json(
+          paidInStripe
+            ? { outcome: "paid", attemptId: body.attemptId, paymentId: `pi_${body.attemptId}`, total: body.total, session }
+            : { outcome: "open", attemptId: body.attemptId, total: body.total, session },
+        );
+      }
+      throw new Error(`Unexpected path: ${target.pathname}`);
+    });
+
+    const jarA = fakeCookies({ emdash_playground: "visitor-a" });
+    await addToServerCart(
+      makePlaygroundContext({ sessionId: "visitor-a", jar: jarA, bindings: storeA, dispatch: harness.dispatch }),
+      { catalogItemId: harness.paidItemId, quantity: 1 },
+    );
+    const cartKey = jarA.jar.get(CART_COOKIE)!;
+
+    const started = await startServerCheckout(
+      makePlaygroundContext({ sessionId: "visitor-a", cartKey, bindings: storeA, dispatch: harness.dispatch }),
+      contact,
+    );
+    expect(started.ok).toBe(true);
+    if (!started.ok) throw new Error("expected paid checkout start to open Stripe session");
+    expect(started.checkout.state).toBe("pending");
+    expect(started.checkout.redirectUrl).toContain("https://checkout.stripe.com/c/pay/");
+    expect(paymentsUpstream).toHaveBeenCalled();
+
+    // Complete payment in Payments; Visitor A sees the $15.00 receipt and Visitor B is denied.
+    paidInStripe = true;
+    const returnA = await loadCheckoutReturn(
+      makePlaygroundContext({
+        sessionId: "visitor-a",
+        cartKey,
+        bindings: storeA,
+        dispatch: harness.dispatch,
+        url: `${PLAYGROUND_ORIGIN}/checkout/success`,
+      }),
+    );
+    expect(returnA).toMatchObject({
+      kind: "paid",
+      order: { totals: [{ label: "Total", amount: "$15.00" }] },
+    });
+    const returnB = await loadCheckoutReturn(
+      makePlaygroundContext({
+        sessionId: "visitor-b",
+        cartKey,
+        bindings: storeB,
+        dispatch: harness.dispatch,
+        url: `${PLAYGROUND_ORIGIN}/checkout/success`,
+      }),
+    );
+    expect(returnB).toEqual({ kind: "unavailable" });
+  });
+});
+
+describe("Playground 100%-off coupon addons start door", () => {
+  it("binds a fresh 100%-off coupon $0 order via checkout/addons/start and blocks Visitor B", async () => {
     const attemptId = "att_zero_coupon";
     const paidCheckout = makePaidProjection({ attemptId, minor: "0", orderNumber: 2002, pricingFinalMinor: "0" });
+    let completed = false;
     const handlePluginApiRoute = vi.fn(async (pluginId: string, _method: string, path: string) => {
       expect(pluginId).toBe(COMMERCE_REGISTRY_RUNTIME_ID);
       expect(path).toBe("checkout/addons/start");
+      completed = true;
       return {
         success: true,
         data: {
@@ -374,16 +825,26 @@ describe("Playground zero-dollar receipts in server-cart and confirmation return
         },
       };
     });
-    mockWithEmDashRuntime.mockImplementation(async (run: (runtime: { handlePluginApiRoute: typeof handlePluginApiRoute }) => Promise<unknown>) =>
-      run({ handlePluginApiRoute }),
+    mockWithEmDashRuntime.mockImplementation(
+      async (run: (runtime: { handlePluginApiRoute: typeof handlePluginApiRoute }) => Promise<unknown>) =>
+        run({ handlePluginApiRoute }),
     );
     const dispatch = vi.fn(async () => ({
       success: true,
       data: {
         ok: true,
         capabilityId: "cap2",
-        checkout: paidCheckout,
-        cart: { lines: [], version: "v2", expiresAt: 1_900_000_000 },
+        checkout: completed
+          ? paidCheckout
+          : {
+              schema: GUEST_CHECKOUT_PROJECTION_SCHEMA,
+              state: "pending",
+              attemptId: null,
+              redirectUrl: null,
+              retryAfter: null,
+              order: null,
+            },
+        cart: { lines: completed ? [] : [{ catalogItemId: "item_hat", quantity: 1 }], version: "v2", expiresAt: 1_900_000_000 },
       },
     }));
     const couponAddon: AddonAnswer = {
@@ -402,21 +863,18 @@ describe("Playground zero-dollar receipts in server-cart and confirmation return
     expect(started).toMatchObject({ ok: true, checkout: { state: "paid", attemptId } });
     expect(handlePluginApiRoute).toHaveBeenCalledTimes(1);
 
-    const confirmation = await loadCheckoutReturn(
-      makePlaygroundContext({
-        sessionId: "visitor-a",
-        cartKey: "cap2.secret",
-        bindings: storeA,
-        dispatch,
-        url: "https://playground.dinkuskit.com/checkout/success",
-      }),
-    );
-    expect(confirmation).toMatchObject({
-      kind: "paid",
-      order: { orderNumber: "2002" },
-    });
+    expect(
+      await loadCheckoutReturn(
+        makePlaygroundContext({
+          sessionId: "visitor-a",
+          cartKey: "cap2.secret",
+          bindings: storeA,
+          dispatch,
+          url: `${PLAYGROUND_ORIGIN}/checkout/success`,
+        }),
+      ),
+    ).toMatchObject({ kind: "paid", order: { orderNumber: "2002" } });
 
-    // Visitor B still cannot view the coupon-discounted $0 receipt.
     expect(
       await loadCheckoutReturn(
         makePlaygroundContext({
@@ -424,173 +882,9 @@ describe("Playground zero-dollar receipts in server-cart and confirmation return
           cartKey: "cap2.secret",
           bindings: storeB,
           dispatch,
-          url: "https://playground.dinkuskit.com/checkout/success",
+          url: `${PLAYGROUND_ORIGIN}/checkout/success`,
         }),
       ),
     ).toEqual({ kind: "unavailable" });
-  });
-
-  it("never binds on read routes and preserves paid (> $0) binding enforcement unchanged", async () => {
-    // Unbound $0 order on a read route stays denied and does not bind.
-    const unboundZero = makePaidProjection({ attemptId: "att_unbound_zero", minor: "0" });
-    const zeroReadDispatch = vi.fn(async () => ({
-      success: true,
-      data: { ok: true, capabilityId: "cap3", checkout: unboundZero, cart: { lines: [], version: "v1", expiresAt: 1_900_000_000 } },
-    }));
-    expect(
-      await loadCheckoutReturn(
-        makePlaygroundContext({
-          sessionId: "visitor-b",
-          cartKey: "cap3.secret",
-          bindings: storeB,
-          dispatch: zeroReadDispatch,
-          url: "https://playground.dinkuskit.com/checkout/success",
-        }),
-      ),
-    ).toEqual({ kind: "unavailable" });
-    expect(await storeB.get("att_unbound_zero")).toBeNull();
-
-    // Paid (> $0) order without a Payments binding is STILL refused on start and return.
-    const paidOrder = makePaidProjection({ attemptId: "att_paid_3000", minor: "3000", orderNumber: 2003 });
-    const paidDispatch = vi.fn(async () => ({
-      success: true,
-      data: { ok: true, capabilityId: "cap4", checkout: paidOrder, cart: { lines: [], version: "v1", expiresAt: 1_900_000_000 } },
-    }));
-    expect(
-      await startServerCheckout(
-        makePlaygroundContext({ sessionId: "visitor-a", cartKey: "cap4.secret", bindings: storeA, dispatch: paidDispatch }),
-        { email: "a@example.test" },
-      ),
-    ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
-    expect(await storeA.get("att_paid_3000")).toBeNull();
-
-    // Once Payments binds the > $0 attempt to Visitor A, Visitor A sees it and Visitor B does not.
-    await storeA.put("att_paid_3000", {
-      recordKind: "playground-checkout-binding",
-      attemptId: "att_paid_3000",
-      sessionId: "visitor-a",
-      expiresAt: nowMs + 1_800_000,
-    });
-    expect(
-      await loadCheckoutReturn(
-        makePlaygroundContext({
-          sessionId: "visitor-a",
-          cartKey: "cap4.secret",
-          bindings: storeA,
-          dispatch: paidDispatch,
-          url: "https://playground.dinkuskit.com/checkout/success",
-        }),
-      ),
-    ).toMatchObject({
-      kind: "paid",
-      order: { orderNumber: "2003", totals: [{ label: "Total", amount: "$30.00" }] },
-    });
-    expect(
-      await loadCheckoutReturn(
-        makePlaygroundContext({
-          sessionId: "visitor-b",
-          cartKey: "cap4.secret",
-          bindings: storeB,
-          dispatch: paidDispatch,
-          url: "https://playground.dinkuskit.com/checkout/success",
-        }),
-      ),
-    ).toEqual({ kind: "unavailable" });
-  });
-});
-
-describe("Playground middleware checkout/guest/start and cart for zero-dollar orders", () => {
-  const startPath = `/_emdash/api/plugins/${COMMERCE_REGISTRY_RUNTIME_ID}/checkout/guest/start`;
-  const cartPath = `/_emdash/api/plugins/${COMMERCE_REGISTRY_RUNTIME_ID}/checkout/guest/cart`;
-
-  async function callMiddleware(options: {
-    path: string;
-    sessionId: string;
-    bindings: PlaygroundCheckoutBindingStore;
-    body: Record<string, unknown>;
-    responseBody: Record<string, unknown>;
-  }) {
-    const payload = JSON.stringify(options.body);
-    const request = new Request(`https://playground.dinkuskit.com${options.path}`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "content-length": String(new TextEncoder().encode(payload).byteLength),
-        "cf-connecting-ip": "203.0.113.7",
-      },
-      body: payload,
-    });
-    const locals: Record<string, unknown> = {
-      emdash: null,
-      __playgroundDb: {},
-      __playgroundEnv: PLAYGROUND_ENV,
-      __playgroundCheckoutLimiter: { limit: async () => ({ success: true }) },
-    };
-    publishPlaygroundCheckoutBindings(locals, options.bindings);
-    const next = vi.fn(async () => Response.json(options.responseBody));
-    return (onRequest as unknown as (c: unknown, n: unknown) => Promise<Response>)(
-      {
-        url: new URL(request.url),
-        request,
-        locals,
-        cookies: { get: () => ({ value: options.sessionId }) },
-      },
-      next,
-    );
-  }
-
-  it("binds $0 orders on start for Visitor A, allows Visitor A cart read, and denies Visitor B", async () => {
-    const zeroOrder = makePaidProjection({ attemptId: "att_mw_zero", minor: "0" });
-    const responseBody = { success: true, data: { ok: true, capabilityId: "cap1", checkout: zeroOrder } };
-
-    const startA = await callMiddleware({
-      path: startPath,
-      sessionId: "visitor-a",
-      bindings: storeA,
-      body: { contact: { email: "a@example.test" } },
-      responseBody,
-    });
-    expect(startA.status).toBe(200);
-
-    const cartA = await callMiddleware({
-      path: cartPath,
-      sessionId: "visitor-a",
-      bindings: storeA,
-      body: {},
-      responseBody,
-    });
-    expect(cartA.status).toBe(200);
-
-    // Visitor B gets 403 on both cart read and start replay, without altering Visitor A's binding.
-    const cartB = await callMiddleware({
-      path: cartPath,
-      sessionId: "visitor-b",
-      bindings: storeB,
-      body: {},
-      responseBody,
-    });
-    expect(cartB.status).toBe(403);
-
-    const startB = await callMiddleware({
-      path: startPath,
-      sessionId: "visitor-b",
-      bindings: storeB,
-      body: { contact: { email: "b@example.test" } },
-      responseBody,
-    });
-    expect(startB.status).toBe(403);
-    expect(await playgroundAttemptBelongsToVisitor("att_mw_zero", "visitor-a", storeA, PLAYGROUND_ENV)).toBe(true);
-
-    // Paid (> $0) terminal order without a Payments binding is still denied with 403 on start.
-    const paidUnbound = makePaidProjection({ attemptId: "att_mw_paid", minor: "1500" });
-    const paidStart = await callMiddleware({
-      path: startPath,
-      sessionId: "visitor-a",
-      bindings: storeA,
-      body: { contact: { email: "a@example.test" } },
-      responseBody: { success: true, data: { ok: true, capabilityId: "cap2", checkout: paidUnbound } },
-    });
-    expect(paidStart.status).toBe(403);
-    expect(await storeA.get("att_mw_paid")).toBeNull();
   });
 });

@@ -19,9 +19,13 @@ import { checkoutLimited, playgroundCheckoutConfigured, visitorIp } from "../pla
 import { withCheckoutVisitor } from "../playground-checkout/payments-port.js";
 import {
   bindPlaygroundAttemptIfAbsent,
+  isFreshCheckoutStartState,
   isZeroDollarCompletedCheckout,
   playgroundAttemptBelongsToVisitor,
+  playgroundCartStartLockKey,
   playgroundCheckoutBindingsFromLocals,
+  playgroundNow,
+  type PlaygroundCheckoutAttemptLease,
 } from "../playground-checkout/binding-auth.js";
 
 /**
@@ -196,11 +200,8 @@ async function callCommerce(
     ? (id: string, method: string, at: string, request: Request) =>
       withStoreRuntime((store) => store.handlePluginApiRoute(id, method, at, request)).then((answer) => answer ?? { success: false, error: { code: "UNAVAILABLE" } })
     : runtime.handlePublicPluginApiRoute.bind(runtime);
-  const dispatch = () => send(
-    COMMERCE_REGISTRY_RUNTIME_ID,
-    "POST",
-    path,
-    new Request(new URL(`/_emdash/api/plugins/${COMMERCE_REGISTRY_RUNTIME_ID}/${path}`, origin), {
+  const makeRequest = (targetPath: string, payload: unknown) =>
+    new Request(new URL(`/_emdash/api/plugins/${COMMERCE_REGISTRY_RUNTIME_ID}/${targetPath}`, origin), {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -209,52 +210,95 @@ async function callCommerce(
         "sec-fetch-site": "same-origin",
         ...(key ? { [GUEST_CHECKOUT_CAPABILITY_HEADER]: key } : {}),
       },
-      body: JSON.stringify(body),
-    }),
-  );
-  let raw: unknown;
+      body: JSON.stringify(payload),
+    });
+  const dispatch = () => send(COMMERCE_REGISTRY_RUNTIME_ID, "POST", path, makeRequest(path, body));
+  const playground = isPlayground(ctx.locals);
+  const isStart = route === "start" || route === "addons";
+  const sessionId = playground ? (ctx.cookies.get("emdash_playground")?.value ?? "") : "";
+  const bindings = playground ? playgroundCheckoutBindingsFromLocals(ctx.locals) : undefined;
+  const env = playground ? envOf(ctx.locals) : undefined;
+  const cartId = playground && isStart ? cartKeyId(key) : null;
+  let startLease: PlaygroundCheckoutAttemptLease | null = null;
+  let canBindZeroDollar = false;
+  let priorAttemptId: string | null = null;
   try {
-    raw = await visitorScope(ctx, dispatch);
-    const text = JSON.stringify(raw);
-    const maxBytes = route === "prepare" ? MAX_PREPARE_RESPONSE_BYTES : MAX_CHECKOUT_RESPONSE_BYTES;
-    if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > maxBytes) {
-      return { ok: false, code: "UNAVAILABLE" };
-    }
-    raw = JSON.parse(text);
-  } catch {
-    return { ok: false, code: "UNAVAILABLE" };
-  }
-  const parsed = parseGuestCheckoutWireResult(raw);
-  if (!parsed) return { ok: false, code: "UNAVAILABLE" };
-  if (!parsed.ok) return { ok: false, code: parsed.error.code, message: parsed.error.message };
-  const value = unwrap(raw) as { cart?: unknown };
-  const cart = value.cart === undefined ? null : parseCart(value.cart);
-  if (value.cart !== undefined && !cart) return { ok: false, code: "UNAVAILABLE" };
-  if (isPlayground(ctx.locals)) {
-    const isStart = route === "start" || route === "addons";
-    if (isStart && isZeroDollarCompletedCheckout(parsed.checkout) && parsed.checkout.attemptId) {
+    if (playground && isStart && bindings && sessionId && cartId && key) {
       try {
-        await bindPlaygroundAttemptIfAbsent(
-          parsed.checkout.attemptId,
-          ctx.cookies.get("emdash_playground")?.value ?? "",
-          playgroundCheckoutBindingsFromLocals(ctx.locals),
-          envOf(ctx.locals),
-        );
+        startLease = await bindings.reserve(playgroundCartStartLockKey(cartId), sessionId, playgroundNow(env));
       } catch {
         return { ok: false, code: "UNAVAILABLE" };
       }
+      if (startLease) {
+        try {
+          const preRaw = await visitorScope(ctx, () =>
+            runtime.handlePublicPluginApiRoute!(
+              COMMERCE_REGISTRY_RUNTIME_ID,
+              "POST",
+              "checkout/guest/cart",
+              makeRequest("checkout/guest/cart", {}),
+            ));
+          const preText = JSON.stringify(preRaw);
+          if (typeof preText === "string" && new TextEncoder().encode(preText).byteLength <= MAX_CHECKOUT_RESPONSE_BYTES) {
+            const preParsed = parseGuestCheckoutWireResult(JSON.parse(preText));
+            if (preParsed?.ok && isFreshCheckoutStartState(preParsed.checkout)) {
+              canBindZeroDollar = true;
+              priorAttemptId = preParsed.checkout.attemptId;
+            }
+          }
+        } catch {
+          // Pre-start probe failed; leave canBindZeroDollar false (fail closed).
+        }
+      }
     }
-    if (!(await playgroundSeesCheckout(ctx, parsed.checkout))) {
+    let raw: unknown;
+    try {
+      raw = await visitorScope(ctx, dispatch);
+      const text = JSON.stringify(raw);
+      const maxBytes = route === "prepare" ? MAX_PREPARE_RESPONSE_BYTES : MAX_CHECKOUT_RESPONSE_BYTES;
+      if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > maxBytes) {
+        return { ok: false, code: "UNAVAILABLE" };
+      }
+      raw = JSON.parse(text);
+    } catch {
       return { ok: false, code: "UNAVAILABLE" };
     }
+    const parsed = parseGuestCheckoutWireResult(raw);
+    if (!parsed) return { ok: false, code: "UNAVAILABLE" };
+    if (!parsed.ok) return { ok: false, code: parsed.error.code, message: parsed.error.message };
+    const value = unwrap(raw) as { cart?: unknown };
+    const cart = value.cart === undefined ? null : parseCart(value.cart);
+    if (value.cart !== undefined && !cart) return { ok: false, code: "UNAVAILABLE" };
+    if (playground) {
+      if (
+        canBindZeroDollar &&
+        startLease &&
+        isZeroDollarCompletedCheckout(parsed.checkout) &&
+        parsed.checkout.attemptId &&
+        parsed.checkout.attemptId !== priorAttemptId
+      ) {
+        try {
+          if (await startLease.verify(() => playgroundNow(env))) {
+            await bindPlaygroundAttemptIfAbsent(parsed.checkout.attemptId, sessionId, bindings, env);
+          }
+        } catch {
+          return { ok: false, code: "UNAVAILABLE" };
+        }
+      }
+      if (!(await playgroundSeesCheckout(ctx, parsed.checkout))) {
+        return { ok: false, code: "UNAVAILABLE" };
+      }
+    }
+    return {
+      ok: true,
+      ...(parsed.capability ? { capability: parsed.capability.capability } : {}),
+      ...(parsed.contactRequirements ? { contactRequirements: parsed.contactRequirements } : {}),
+      cart,
+      checkout: parsed.checkout,
+    };
+  } finally {
+    if (startLease) await startLease.release().catch(() => {});
   }
-  return {
-    ok: true,
-    ...(parsed.capability ? { capability: parsed.capability.capability } : {}),
-    ...(parsed.contactRequirements ? { contactRequirements: parsed.contactRequirements } : {}),
-    cart,
-    checkout: parsed.checkout,
-  };
 }
 
 /** The playground's Payments calls carry the visitor's IP and session, as its plugin-route guard gives them. */

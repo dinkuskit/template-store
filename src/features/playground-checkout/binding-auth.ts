@@ -72,8 +72,31 @@ export function playgroundNow(env: Record<string, unknown> = (globalThis as {
 
 export const ZERO_DOLLAR_BINDING_TTL_MS = 24 * 60 * 60_000;
 
+/** Reservation key serializing checkout `start` transitions per cart capability id in the shared binding store. */
+export function playgroundCartStartLockKey(cartId: string): string {
+  return `cart-start:${cartId}`;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * True only when a cart has no active or completed attempt before `start` runs
+ * (either fresh with `attemptId === null`, or `released-retry` awaiting a successor attempt).
+ */
+export function isFreshCheckoutStartState(checkout: unknown): boolean {
+  if (!isRecord(checkout)) return false;
+  if (checkout.state === "paid" || (checkout.order !== null && checkout.order !== undefined)) {
+    return false;
+  }
+  if (checkout.attemptId === null) {
+    return checkout.state === "pending";
+  }
+  return typeof checkout.attemptId === "string"
+    && checkout.attemptId.length > 0
+    && checkout.state === "released-retry"
+    && checkout.retryAfter === checkout.attemptId;
 }
 
 function isZeroMoney(value: unknown): boolean {
