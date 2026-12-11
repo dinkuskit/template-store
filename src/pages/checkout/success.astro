@@ -49,7 +49,7 @@ if (result.kind === "not-paid") return Astro.redirect(result.redirect, 303);
   <body data-storefront-profile={profile}>
     {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner role="status">Demo checkout &mdash; No real payments or fulfillment.</div>}
     <StoreHeader profile={profile} />
-    <main>
+    <main id="main-content" tabindex="-1">
       {sandboxCheckout && <p class="store-sandbox-notice" role="note" data-sandbox-checkout-return>Test mode checkout. {SANDBOX_SESSION_NOTICE}</p>}
       <GuestCheckoutReturn result={result} contactHref={contactHref} />
     </main>

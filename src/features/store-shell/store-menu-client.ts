@@ -12,6 +12,7 @@ export function hydrateStoreMenu(root: ParentNode = document): void {
     if (header.dataset.menuReady) continue;
     header.dataset.menuReady = "true";
     const toggle = header.querySelector<HTMLButtonElement>("[data-store-menu-toggle]");
+    const nav = header.querySelector<HTMLElement>("[data-store-main-nav]");
     const parents = [...header.querySelectorAll<HTMLElement>("[data-store-menu-parent]")];
     // Dropdowns opened by a desktop mouse hover close when the mouse leaves;
     // a click on the chevron keeps them open until dismissed.
@@ -60,18 +61,22 @@ export function hydrateStoreMenu(root: ParentNode = document): void {
         }
       });
     }
-    header.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape") return;
-      const open = parents.find((parent) => parent.hasAttribute("data-open"));
-      if (open) {
-        setParent(open, false);
-        open.querySelector<HTMLElement>("[data-store-menu-expand]")?.focus();
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !header.isConnected) return;
+      const active = document.activeElement;
+      const openParents = parents.filter((parent) => parent.hasAttribute("data-open"));
+      if (openParents.length > 0) {
+        const focusedParent = active instanceof Node ? openParents.find((parent) => parent.contains(active)) : undefined;
+        closeParents();
+        focusedParent?.querySelector<HTMLElement>("[data-store-menu-expand]")?.focus();
       } else if (header.hasAttribute("data-menu-open")) {
+        const focusInMenu = active instanceof Node && (Boolean(nav?.contains(active)) || active === toggle);
         setMenu(false);
-        toggle?.focus();
+        if (focusInMenu) toggle?.focus();
       }
     });
     document.addEventListener("click", (event) => {
+      if (!header.isConnected) return;
       if (event.target instanceof Node && !header.contains(event.target)) closeParents();
     });
   }
