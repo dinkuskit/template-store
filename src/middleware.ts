@@ -19,12 +19,25 @@ import {
 import { storefrontUpgrader } from "./features/store-shell/storefront-upgrades.js";
 import { isDemoCatalogProfile } from "./features/playground/demo-products.js";
 import { madeBeforeRegistryCommerce, restartPlaygroundStore } from "./features/playground/store-generation.js";
-import { COMMERCE_REGISTRY_RUNTIME_ID } from "./features/guest-cart/checkout-protocol.js";
+import {
+  COMMERCE_REGISTRY_RUNTIME_ID,
+  GUEST_CHECKOUT_CAPABILITY_HEADER,
+  parseGuestCheckoutWireResult,
+} from "./features/guest-cart/checkout-protocol.js";
+import { cartKeyId } from "./features/guest-cart/server-cart.js";
 import {
   playgroundCheckoutConfigured,
   withCheckoutVisitor,
 } from "./features/playground-checkout/payments-port.js";
-import { playgroundAttemptBelongsToVisitor } from "./features/playground-checkout/binding-auth.js";
+import {
+  bindPlaygroundAttemptIfAbsent,
+  isFreshCheckoutStartState,
+  isZeroDollarCompletedCheckout,
+  playgroundAttemptBelongsToVisitor,
+  playgroundCartStartLockKey,
+  playgroundNow,
+  type PlaygroundCheckoutAttemptLease,
+} from "./features/playground-checkout/binding-auth.js";
 import { playgroundCheckoutBindingsFor } from "./features/playground-checkout/binding-store.js";
 import { storedUser, withProductOnSale, type OnSaleRuntime } from "./features/product-on-sale/index.js";
 import { isStorefrontPath, siteIsStaging, withStagingRobots } from "./features/site-visibility/index.js";
@@ -34,6 +47,7 @@ import {
   checkoutRouteKind,
   isCheckoutEnabled,
   MAX_CHECKOUT_BODY_BYTES,
+  readTrustedReturnOrigin,
   SANDBOX_CLIENT_IP_MESSAGE,
   SANDBOX_RATE_LIMITED_MESSAGE,
   visitorIp,
@@ -232,12 +246,28 @@ const storeRequest = defineMiddleware(async (context, next) => {
     }
     const sessionId = context.cookies.get("emdash_playground")?.value ?? "";
     const response = await withCheckoutVisitor(clientIp ?? "", sessionId, async () => {
-      const commerceResponse = await next();
-      // A cart read is also the status check: a paid order shows only to the visitor who paid.
+      // A cart read is also the status check; start can also finish a $0 order directly without Payments.
       if (checkoutKind === "cart") {
-        return authorizePlaygroundStatusResponse(commerceResponse, sessionId, playgroundBindings, playgroundEnv);
+        return authorizePlaygroundCheckoutResponse(
+          await next(),
+          sessionId,
+          playgroundBindings,
+          playgroundEnv,
+          "cart",
+        );
       }
-      return commerceResponse;
+      if (checkoutKind === "start") {
+        return handlePlaygroundCheckoutStart(
+          context.request,
+          context.url,
+          context.locals.emdash,
+          next,
+          sessionId,
+          playgroundBindings,
+          playgroundEnv,
+        );
+      }
+      return next();
     }, playgroundBindings);
     applySecurityHeaders(response.headers);
     return response;
@@ -409,13 +439,120 @@ type PublicPluginResult = {
 };
 type PublicPluginDispatcher = (pluginId: string, method: string, path: string, request: Request) => Promise<PublicPluginResult>;
 
-/** A terminal status is shown only to the visitor whose session started that payment. */
-async function authorizePlaygroundStatusResponse(
-  response: Response,
+/**
+ * Serializes playground `start` per cart capability and verifies the cart had no active or
+ * completed attempt before `start` ran, so a replayed completed-but-unbound `$0` attempt can
+ * never grant another visitor receipt authority.
+ */
+async function handlePlaygroundCheckoutStart(
+  request: Request,
+  url: URL,
+  emdash: unknown,
+  next: () => Promise<Response>,
   sessionId: string,
   bindings: Parameters<typeof playgroundAttemptBelongsToVisitor>[2],
   env: Record<string, unknown>,
 ): Promise<Response> {
+  const capability = request.headers.get(GUEST_CHECKOUT_CAPABILITY_HEADER);
+  const cartId = cartKeyId(capability);
+  const runtime = emdash as { handlePublicPluginApiRoute?: PublicPluginDispatcher } | undefined;
+  let startLease: PlaygroundCheckoutAttemptLease | null = null;
+  let canBindZeroDollar = false;
+  let priorAttemptId: string | null = null;
+  try {
+    if (capability !== null) {
+      if (!sessionId || !cartId) {
+        return checkoutJsonError(403, "Checkout visitor session is not authorized.");
+      }
+      if (!bindings || typeof runtime?.handlePublicPluginApiRoute !== "function") {
+        return checkoutJsonError(503, "Checkout status unavailable.");
+      }
+      try {
+        startLease = await bindings.reserve(playgroundCartStartLockKey(cartId), sessionId, playgroundNow(env));
+      } catch {
+        return checkoutJsonError(503, "Checkout status unavailable.");
+      }
+      // Fail closed before calling Commerce when another start holds this cart's lease.
+      if (!startLease) {
+        return checkoutJsonError(403, "Checkout visitor session is not authorized.");
+      }
+      const origin = readTrustedReturnOrigin(env) ?? url.origin;
+      let preRaw: unknown;
+      try {
+        preRaw = await runtime.handlePublicPluginApiRoute(
+          COMMERCE_REGISTRY_RUNTIME_ID,
+          "POST",
+          "checkout/guest/cart",
+          new Request(new URL(`/_emdash/api/plugins/${COMMERCE_REGISTRY_RUNTIME_ID}/checkout/guest/cart`, origin), {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json",
+              origin,
+              "sec-fetch-site": "same-origin",
+              [GUEST_CHECKOUT_CAPABILITY_HEADER]: capability,
+            },
+            body: "{}",
+          }),
+        );
+      } catch {
+        return checkoutJsonError(503, "Checkout status unavailable.");
+      }
+      const preParsed = parseGuestCheckoutWireResult(preRaw);
+      if (!preParsed) {
+        return checkoutJsonError(503, "Checkout status unavailable.");
+      }
+      if (!preParsed.ok) {
+        return checkoutJsonError(
+          preParsed.error.code === "CAPABILITY_DENIED" ? 403 : 503,
+          preParsed.error.code === "CAPABILITY_DENIED"
+            ? "Checkout visitor session is not authorized."
+            : "Checkout status unavailable.",
+        );
+      }
+      const preTerminal = preParsed.checkout.state === "paid" || preParsed.checkout.order !== null;
+      if (preTerminal) {
+        if (
+          !preParsed.checkout.attemptId ||
+          !(await playgroundAttemptBelongsToVisitor(preParsed.checkout.attemptId, sessionId, bindings, env))
+        ) {
+          return checkoutJsonError(403, "Checkout visitor session is not authorized.");
+        }
+      } else if (isFreshCheckoutStartState(preParsed.checkout)) {
+        canBindZeroDollar = true;
+        priorAttemptId = preParsed.checkout.attemptId;
+      }
+    }
+    const commerceResponse = await next();
+    return await authorizePlaygroundCheckoutResponse(
+      commerceResponse,
+      sessionId,
+      bindings,
+      env,
+      "start",
+      canBindZeroDollar && startLease
+        ? { lease: startLease, priorAttemptId }
+        : undefined,
+    );
+  } finally {
+    if (startLease) await startLease.release().catch(() => {});
+  }
+}
+
+/**
+ * A terminal checkout status is shown only to the visitor whose session owns the attempt.
+ * On a fresh `start`, a newly completed $0 order (which bypasses Payments) binds the starting
+ * visitor atomically if absent while its cart-start lease is still verified before enforcing ownership.
+ */
+async function authorizePlaygroundCheckoutResponse(
+  response: Response,
+  sessionId: string,
+  bindings: Parameters<typeof playgroundAttemptBelongsToVisitor>[2],
+  env: Record<string, unknown>,
+  mode: "cart" | "start",
+  freshStart?: { lease: PlaygroundCheckoutAttemptLease; priorAttemptId: string | null },
+): Promise<Response> {
+  if (mode === "start" && !response.ok) return response;
   try {
     const body = await response.clone().json() as {
       data?: { checkout?: { state?: unknown; attemptId?: unknown; order?: unknown } };
@@ -424,8 +561,19 @@ async function authorizePlaygroundStatusResponse(
     const checkout = body.data?.checkout ?? body.checkout;
     const terminal = checkout?.state === "paid" || checkout?.order !== null && checkout?.order !== undefined;
     if (!terminal) return response;
-    if (typeof checkout?.attemptId !== "string" ||
-        !(await playgroundAttemptBelongsToVisitor(checkout.attemptId, sessionId, bindings, env))) {
+    if (typeof checkout?.attemptId !== "string") {
+      return checkoutJsonError(403, "Checkout visitor session is not authorized.");
+    }
+    if (
+      mode === "start" &&
+      freshStart &&
+      checkout.attemptId !== freshStart.priorAttemptId &&
+      isZeroDollarCompletedCheckout(checkout) &&
+      (await freshStart.lease.verify(() => playgroundNow(env)))
+    ) {
+      await bindPlaygroundAttemptIfAbsent(checkout.attemptId, sessionId, bindings, env);
+    }
+    if (!(await playgroundAttemptBelongsToVisitor(checkout.attemptId, sessionId, bindings, env))) {
       return checkoutJsonError(403, "Checkout visitor session is not authorized.");
     }
     return response;
