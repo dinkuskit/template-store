@@ -191,6 +191,19 @@ export function tourSteps(state: TourState): TourStep[] {
   ];
 }
 
+/** The four action steps the visitor ticks off, excluding the closing "Start your real store" link. */
+export function tourGoalSteps(steps: readonly TourStep[]): TourStep[] {
+  return steps.filter((step) => step.id !== "real-store");
+}
+
+/** The shop guide's kicker label, counting only the goal steps and showing "All done" on real-store. */
+export function tourGuideKicker(steps: readonly TourStep[], step: TourStep): string {
+  if (step.id === "real-store") return "Playground tour · All done";
+  const goals = tourGoalSteps(steps);
+  const index = goals.findIndex((candidate) => candidate.id === step.id);
+  return `Playground tour · Step ${index + 1} of ${goals.length}`;
+}
+
 /** The first step not done yet; once the rest are done, Start your real store. */
 export function nextTourStep(steps: readonly TourStep[]): TourStep {
   return steps.find((step) => !step.done) ?? steps[steps.length - 1]!;

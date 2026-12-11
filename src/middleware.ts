@@ -42,6 +42,7 @@ import {
 
 /** Playground sessions whose Commerce demo catalog was ensured in this isolate. */
 const seededPlaygroundSessions = new Set<string>();
+const seedingPlaygroundSessions = new Map<string, Promise<void>>();
 // Puts pages EmDash published on a schedule on sale, at most once a minute per isolate.
 // Runs the template's storefront upgrades a store set up from an older seed hasn't run, once per isolate.
 const upgradeStorefrontSchema = storefrontUpgrader();
@@ -184,18 +185,31 @@ const storeRequest = defineMiddleware(async (context, next) => {
     const runtime = context.locals.emdash as unknown as CommerceSeedRuntime | undefined;
     if (session && !seededPlaygroundSessions.has(session) && typeof runtime?.handlePluginApiRoute === "function") {
       const db = (context.locals as { __playgroundDb: Parameters<typeof ensurePlaygroundDemoCatalog>[0] }).__playgroundDb;
-      // A store the playground made before it ran Commerce's Registry build starts over (Ronald, 1 Nov 2026).
-      if (await madeBeforeRegistryCommerce(db).catch(() => false)) {
-        const restarted = restartPlaygroundStore(context.request);
-        applySecurityHeaders(restarted.headers);
-        return restarted;
+      let pending = seedingPlaygroundSessions.get(session);
+      if (!pending) {
+        // A store the playground made before it ran Commerce's Registry build starts over (Ronald, 1 Nov 2026).
+        if (await madeBeforeRegistryCommerce(db).catch(() => false)) {
+          const restarted = restartPlaygroundStore(context.request);
+          applySecurityHeaders(restarted.headers);
+          return restarted;
+        }
+        pending = seedingPlaygroundSessions.get(session);
       }
-      seededPlaygroundSessions.add(session);
-      await ensurePlaygroundDemoCatalog(db, { runtime, origin: context.url.origin }).catch((error: unknown) => {
-        // A fresh store builds Commerce's indexes on its first requests; the next request tries again.
-        seededPlaygroundSessions.delete(session);
-        console.error("[playground-seed] failed", error);
-      });
+      if (!pending && !seededPlaygroundSessions.has(session)) {
+        pending = (async () => {
+          try {
+            await ensurePlaygroundDemoCatalog(db, { runtime, origin: context.url.origin });
+            seededPlaygroundSessions.add(session);
+          } catch (error: unknown) {
+            // A fresh store builds Commerce's indexes on its first requests; the next request tries again.
+            console.error("[playground-seed] failed", error);
+          } finally {
+            seedingPlaygroundSessions.delete(session);
+          }
+        })();
+        seedingPlaygroundSessions.set(session, pending);
+      }
+      if (pending) await pending;
     }
   } else if (context.locals.emdash) {
     // An older store takes the template's newer schema on its own database, D1 or

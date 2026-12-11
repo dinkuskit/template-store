@@ -10,7 +10,7 @@ import { getRequestContext } from "emdash/request-context";
 import type { TourCopy } from "./copy.js";
 import {
   newlyDoneSteps, nextTourStep, TOUR_ADMIN_PAGE, TOUR_PLUGIN_ID, TOUR_SHOP_PATH, TOUR_WIDGET,
-  tourSteps, type TourState, type TourStep, type TourStepId,
+  tourGoalSteps, tourSteps, type TourState, type TourStep, type TourStepId,
 } from "./state.js";
 import { loadTourView } from "./view.js";
 
@@ -26,7 +26,7 @@ function target(origin: string, step: TourStep) {
 export function tourBlocks(origin: string, state: TourState, copy: TourCopy, justDone: readonly TourStepId[] = []): Block[] {
   const steps = tourSteps(state);
   const next = nextTourStep(steps);
-  const goals = steps.filter((step) => step.id !== "real-store");
+  const goals = tourGoalSteps(steps);
   const done = goals.filter((step) => step.done).length;
   const finished = done === goals.length;
   const titles = (ids: readonly TourStepId[]) => steps.filter((step) => ids.includes(step.id)).map((step) => copy[step.copy].title).join(", ");
