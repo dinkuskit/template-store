@@ -46,6 +46,14 @@ function setStatus(form: Element, message: string, isError: boolean): void {
   setAddToCartStatus(form.closest("[data-add-to-cart-root]"), message, isError);
 }
 
+export function sameAddOptions(submitted: FormData, current: FormData): boolean {
+  const choices = (data: FormData) => Array.from(data).filter(([name]) => name.startsWith("options["));
+  const previous = choices(submitted);
+  const selected = choices(current);
+  return previous.length === selected.length
+    && previous.every(([name, value], i) => name === selected[i][0] && value === selected[i][1]);
+}
+
 async function submitAdd(form: HTMLFormElement, submitter: HTMLElement | null): Promise<void> {
   const button = submitter instanceof HTMLButtonElement ? submitter : form.querySelector<HTMLButtonElement>("button[type=submit]");
   if (pendingAdds.has(form) || button?.disabled) return;
@@ -55,9 +63,10 @@ async function submitAdd(form: HTMLFormElement, submitter: HTMLElement | null): 
   // Clear prior message before the network round-trip so consecutive adds still announce in the mounted live region.
   setStatus(form, "", false);
   try {
+    const submitted = new FormData(form);
     const response = await fetch("/cart/add.js", {
       method: "POST",
-      body: new FormData(form),
+      body: submitted,
       headers: { accept: "application/json" },
       credentials: "same-origin",
     });
@@ -66,7 +75,8 @@ async function submitAdd(form: HTMLFormElement, submitter: HTMLElement | null): 
       | null;
     if (body?.ok) {
       renderCartCount(typeof body.cart?.itemCount === "number" ? body.cart.itemCount : readCartCount());
-      setStatus(form, "Added to your cart.", false);
+      // The cart contains the submitted item, not necessarily the option now shown on the product page.
+      if (sameAddOptions(submitted, new FormData(form))) setStatus(form, "Added to your cart.", false);
     } else {
       setStatus(form, body?.error?.message ?? "That cart change could not be made.", true);
     }
