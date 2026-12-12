@@ -1,12 +1,12 @@
 ---
-import { getEmDashEntry, getSection, type PortableTextBlock } from "emdash";
+import { getEmDashEntry, getSection, getSiteSettingsWithCacheHint, type PortableTextBlock } from "emdash";
 import { PortableText } from "emdash/ui";
 import StoreHeader from "../features/store-shell/StoreHeader.astro";
 import StoreFooter from "../features/store-shell/StoreFooter.astro";
 import {
   POLICY_SUPPORT_SECTION_SLUG,
-  STORE_TITLE,
   readStorefrontProfile,
+  resolveStoreBrandTitle,
 } from "../features/store-shell/index.js";
 import { legacyPortableTextComponents } from "../features/store-shell/portable-text/index.js";
 import { hasPolicyBody } from "../features/store-shell/policy-content.js";
@@ -16,7 +16,12 @@ import "../features/store-shell/global.css";
 // The shipping policy is this EmDash page, written by the merchant; it always shows its own text
 // (GrillTrack policy-pages-content-20261031). The charge for an order is Commerce's, shown at checkout.
 const { entry } = await getEmDashEntry("pages", "shipping");
-const supportSection = await getSection(POLICY_SUPPORT_SECTION_SLUG).catch(() => null);
+const [supportSection, settingsResult] = await Promise.all([
+  getSection(POLICY_SUPPORT_SECTION_SLUG).catch(() => null),
+  getSiteSettingsWithCacheHint().catch(() => null),
+]);
+if (settingsResult?.cacheHint && Astro.cache?.enabled) Astro.cache.set(settingsResult.cacheHint);
+const storeName = resolveStoreBrandTitle(settingsResult?.data);
 const profile = readStorefrontProfile();
 const content = Array.isArray(entry?.data?.content) ? (entry.data.content as PortableTextBlock[]) : [];
 const intro = (entry?.data as { intro?: string } | undefined)?.intro;
@@ -24,7 +29,7 @@ const canonical = canonicalUrl("/shipping", Astro.site, Astro.url);
 ---
 <!doctype html>
 <html lang="en">
-  <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width" /><link rel="canonical" href={canonical} /><title>{entry?.data?.title ?? "Shipping"} | {STORE_TITLE}</title></head>
+  <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width" /><link rel="canonical" href={canonical} /><title>{entry?.data?.title ?? "Shipping"} | {storeName}</title></head>
   <body data-storefront-profile={profile}>
     <StoreHeader profile={profile} />
     <main id="main-content" tabindex="-1" class="policy-page">
