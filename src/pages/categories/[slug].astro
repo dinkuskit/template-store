@@ -14,8 +14,14 @@ import { commercePageLinks, hydrateProductCollectionMembership, readProductEntri
 import "../../features/store-shell/global.css";
 
 const productCollection = await getEmDashCollection<"products", Record<string, unknown>>("products", { status: "published" });
-const products = { ...productCollection, entries: await hydrateProductCollectionMembership(productCollection.entries) };
 const categoryEntries = await getEmDashCollection<"categories", Record<string, unknown>>("categories", { status: "published" });
+const requestedCategory = categoryEntries.entries.find((entry) => entry.id === Astro.params.slug);
+const products = {
+  ...productCollection,
+  entries: requestedCategory
+    ? await hydrateProductCollectionMembership(productCollection.entries, { categories: [requestedCategory] })
+    : productCollection.entries,
+};
 // Commerce keeps which page sells each product (template-no-commerce-box-20261029), so the catalog is read first.
 let catalogRead = false;
 const catalog = await readCommerceCatalog({ runtime: Astro.locals.emdash, request: Astro.request })
