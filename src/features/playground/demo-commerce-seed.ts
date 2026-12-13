@@ -37,7 +37,7 @@ const commerceStorage = (): Record<string, StorageDeclaration> =>
 /** The id the playground installs Commerce under: its Registry runtime id. */
 export const PLAYGROUND_COMMERCE_ID: string = PLAYGROUND_INSTALLED_PLUGIN_IDS.commerce;
 
-/** Durable versioned marker in `_emdash_options` so cold Worker isolates skip re-seeding an already-seeded store. */
+/** Durable versioned marker in EmDash's `options` table so cold Worker isolates skip re-seeding an already-seeded store. */
 export const PLAYGROUND_SEED_MARKER_OPTION = "dinkus:playground-demo-seed";
 export const PLAYGROUND_SEED_VERSION = 1;
 
@@ -127,7 +127,11 @@ async function ensureMerchantSettings(db: Db): Promise<void> {
 
 type ConnectView = { blocks?: { type?: string; text?: string }[] };
 const isConnected = (view: ConnectView) =>
-  (view.blocks ?? []).some((block) => block.type === "context" && /^Connected to DinkusKit\.com/u.test(block.text ?? ""));
+  (view.blocks ?? []).some(
+    (block) =>
+      block.type === "context" &&
+      /^Connected to (?:DinkusKit\.com|.+ on DinkusKit), store /u.test(block.text ?? ""),
+  );
 
 /**
  * Commerce connected to the pretend DinkusKit, through the same Settings buttons an owner presses: Connect,
@@ -157,12 +161,16 @@ export async function ensurePlaygroundDemoCatalog(
   const needsConnect = options.origin.startsWith("https://");
   const optionsRepo = new OptionsRepository(db);
   const marker = await optionsRepo.get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION);
-  if (
-    marker &&
-    marker.version === seedVersion &&
-    (!needsConnect || marker.connected)
-  ) {
-    return { created: [], connected: marker.connected };
+  if (marker && marker.version === seedVersion) {
+    if (!needsConnect || marker.connected) {
+      return { created: [], connected: marker.connected };
+    }
+    // Catalog, settings, pages, and sample orders are already seeded; only retry Commerce Connect.
+    const connected = await ensureCommerceConnected(options.runtime, options.origin);
+    if (connected) {
+      await optionsRepo.set(PLAYGROUND_SEED_MARKER_OPTION, { version: seedVersion, connected: true });
+    }
+    return { created: [], connected };
   }
 
   // Phase 1: storage indexes (prerequisite for Commerce writes), merchant settings, and playground CMS pages.
@@ -192,9 +200,7 @@ export async function ensurePlaygroundDemoCatalog(
   }
   await ensurePlaygroundSampleOrders(db, skus);
 
-  if (!needsConnect || connected) {
-    await optionsRepo.set(PLAYGROUND_SEED_MARKER_OPTION, { version: seedVersion, connected });
-  }
+  await optionsRepo.set(PLAYGROUND_SEED_MARKER_OPTION, { version: seedVersion, connected });
   return { created, connected };
 }
 

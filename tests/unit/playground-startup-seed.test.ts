@@ -416,25 +416,29 @@ describe("playground startup seeding (D1a)", () => {
     expect(httpSecond).toEqual({ created: [], connected: false });
     expect(httpFake.routeCalls).toEqual([]);
 
-    // An https:// request when Connect fails does NOT claim connected: true, so a later healthy request retries.
+    // An https:// request when Connect fails still keeps catalog seeding skipped (only calls admin)
+    // and leaves connected: false so a later healthy request retries Connect without re-seeding catalog.
     const failingHttps = createFakeCommerceRuntime(db, { connectSucceeds: false });
     const failedConnect = await ensurePlaygroundDemoCatalog(db as never, {
       runtime: failingHttps.runtime,
       origin: "https://playground.dinkuskit.com",
     });
-    expect(failedConnect.connected).toBe(false);
+    expect(failedConnect).toEqual({ created: [], connected: false });
+    expect(failingHttps.routeCalls.every((call) => call.path === "admin")).toBe(true);
     expect(await new OptionsRepository(db as never).get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION)).toEqual({
       version: PLAYGROUND_SEED_VERSION,
       connected: false,
     });
 
-    // Once Connect succeeds over https://, the marker upgrades to connected: true and subsequent calls skip.
+    // Once Connect succeeds over https://, only admin runs (zero catalog calls), marker upgrades to connected: true,
+    // and subsequent calls skip everything.
     const healthyHttps = createFakeCommerceRuntime(db, { connectSucceeds: true });
     const upgraded = await ensurePlaygroundDemoCatalog(db as never, {
       runtime: healthyHttps.runtime,
       origin: "https://playground.dinkuskit.com",
     });
-    expect(upgraded.connected).toBe(true);
+    expect(upgraded).toEqual({ created: [], connected: true });
+    expect(healthyHttps.routeCalls.every((call) => call.path === "admin")).toBe(true);
     expect(await new OptionsRepository(db as never).get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION)).toEqual({
       version: PLAYGROUND_SEED_VERSION,
       connected: true,

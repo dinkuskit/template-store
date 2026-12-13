@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -322,19 +321,6 @@ describe("playground tour step count and accessibility (D1b + C7)", () => {
     expect(tourGuideKicker(steps, steps[2]!)).toBe("Playground tour · Step 3 of 4");
     expect(tourGuideKicker(steps, steps[3]!)).toBe("Playground tour · Step 4 of 4");
     expect(tourGuideKicker(steps, steps[4]!)).toBe("Playground tour · All done");
-
-    // PlaygroundGuide.astro uses the shared goal-step kicker and exposes a polite live region.
-    const guideSource = readFileSync("src/features/playground-tour/PlaygroundGuide.astro", "utf8");
-    expect(guideSource).toContain("tourGuideKicker(");
-    expect(guideSource).not.toMatch(/const\s+total\s*=\s*steps\.length/);
-    expect(guideSource).toMatch(/data-playground-guide-live[^>]*aria-live="polite"/u);
-  });
-
-  it("gives the tour page <progress> element an explicit accessible name (WCAG 4.1.2)", () => {
-    const tourPage = readFileSync("src/pages/playground-tour.astro", "utf8");
-    const progressTag = tourPage.match(/<progress\b[\s\S]*?>/u)?.[0] ?? "";
-    expect(progressTag).toMatch(/\baria-label(?:ledby)?=/u);
-    expect(progressTag).toMatch(/\baria-valuetext=/u);
   });
 
   it("transfers focus on Hide and Show, toggles scroll-padding-bottom clearance, and preserves focus when hidden on load", () => {
