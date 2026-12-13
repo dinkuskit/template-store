@@ -172,7 +172,7 @@ function unwrap(body: unknown): unknown {
 
 type CommerceAnswer =
   | Readonly<{ ok: true; capability?: string; contactRequirements?: GuestCheckoutContactRequirements; cart: ServerCart | null; checkout: GuestCheckoutProjection }>
-  | Readonly<{ ok: false; code: string; message?: string }>;
+  | Readonly<{ ok: false; code: string; message?: string; playgroundBindingDenied?: true }>;
 
 /** One in-process call to a Commerce guest route; the answer is size-bounded and validated like the old relay. */
 async function callCommerce(
@@ -229,7 +229,7 @@ async function callCommerce(
   const cart = value.cart === undefined ? null : parseCart(value.cart);
   if (value.cart !== undefined && !cart) return { ok: false, code: "UNAVAILABLE" };
   if (isPlayground(ctx.locals) && !(await playgroundSeesCheckout(ctx, parsed.checkout))) {
-    return { ok: false, code: "UNAVAILABLE" };
+    return { ok: false, code: "UNAVAILABLE", playgroundBindingDenied: true };
   }
   return {
     ok: true,
@@ -469,7 +469,7 @@ export async function changeServerCart(
       const read = await callCommerce(ctx, "cart", {}, key);
       if (read.ok && read.checkout.state === "paid") key = null;
       else if (read.ok) current = read.cart ?? emptyCart();
-      else if (read.code === "CAPABILITY_DENIED") key = null;
+      else if (read.code === "CAPABILITY_DENIED" || read.playgroundBindingDenied) key = null;
       else return failure(read.code);
     }
     if (!key) {
