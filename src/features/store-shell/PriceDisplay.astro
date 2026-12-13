@@ -1,0 +1,22 @@
+---
+import { storefrontPriceSemantics } from "./price.js";
+
+interface Props {
+  regularText: string | null;
+  saleText?: string | null;
+  variantPrice?: boolean;
+}
+
+const { regularText, saleText = null, variantPrice = false } = Astro.props;
+const semantics = storefrontPriceSemantics(regularText, saleText);
+---
+{semantics?.isSale ? (
+  <><span class="sr-only">{semantics.originalLabel} </span><s data-regular-price>{semantics.regularText}</s> <span class="sr-only">{semantics.saleLabel} </span><strong data-sale-price>{semantics.saleText}</strong></>
+) : semantics ? (
+  <strong data-regular-price data-variant-price={variantPrice ? "" : undefined}>{semantics.regularText}</strong>
+) : null}
+<style>
+  s[data-regular-price] {
+    color: var(--store-muted);
+  }
+</style>

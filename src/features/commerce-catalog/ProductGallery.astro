@@ -56,7 +56,7 @@ const multiple = pictures.length > 1;
   .product-gallery__extras { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
   .product-gallery__picture { margin: 0; min-width: 0; }
   .product-gallery__picture img { display: block; width: 100%; height: auto; border-radius: var(--store-radius-card); }
-  .product-gallery:focus-visible { outline: 2px solid var(--store-accent); outline-offset: 4px; }
+  .product-gallery:focus-visible { outline: 3px solid var(--store-focus-ring); outline-offset: 4px; }
   @media (max-width: 48rem) {
     .product-gallery--multiple { display: flex; align-items: flex-start; overflow-x: auto; scroll-snap-type: x mandatory; gap: .75rem; padding-bottom: .75rem; scrollbar-color: var(--store-accent) var(--store-surface); }
     .product-gallery--multiple > [data-product-stage-visual],

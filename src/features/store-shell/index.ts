@@ -12,7 +12,9 @@ export function resolveStoreBrandTitle(
 export {
   formatUsdMinor,
   presentStorefrontPrice,
+  storefrontPriceSemantics,
   type PublicPriceView,
+  type StorefrontPriceSemantics,
 } from "./price.js";
 export {
   PROOF_DEMONSTRATIONS_PATH,
