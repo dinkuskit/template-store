@@ -124,6 +124,7 @@ export function orderLookupView(value: unknown): OrderLookupView | null {
     ["Subtotal", amount(money(pricing?.merchandiseSubtotal))],
     ["Discount", discount && discount.minor !== "0" ? amount(discount, { minus: true }) : null],
     ["Shipping", amount(money(shipping?.charge), { free: true })],
+    ["Tax", amount(money(pricing?.tax ?? pricing?.taxTotal))],
     ["Total", amount(money(order.total))],
   ] as const).flatMap(([label, shown]) => shown ? [{ label, amount: shown }] : []);
   const shipTo = delivery(order.delivery);

@@ -53,6 +53,14 @@ function toBindingRecord(attemptId: string, row: Record<string, unknown>): Playg
 }
 
 /**
+ * Tracks Durable Object namespaces (and direct SQL stubs) whose shared checkout schema
+ * setup has already succeeded in this isolate so subsequent requests skip redundant DDL.
+ * Only completed initializations are stored here — never in-flight promises (avoiding
+ * cross-request DO I/O sharing in Cloudflare Workers) and never rejections.
+ */
+const initializedCheckoutSchemas = new WeakSet<object>();
+
+/**
  * Host-scoped durable checkout binding + reservation store backed by a single shared Durable Object
  * (`EmDashPreviewDB`) across all visitors and all Worker isolates on the playground deployment.
  * Reconciles unexpired pre-upgrade finalized bindings from the visitor's legacy DB before returning
@@ -63,8 +71,19 @@ export function sharedPlaygroundCheckoutBindingStore(
   stub: SharedCheckoutSqlStub,
   getLegacyDb?: () => unknown,
 ): PlaygroundCheckoutBindingStore {
+  return createSharedPlaygroundCheckoutBindingStore(stub, getLegacyDb, stub);
+}
+
+function createSharedPlaygroundCheckoutBindingStore(
+  stub: SharedCheckoutSqlStub,
+  getLegacyDb: (() => unknown) | undefined,
+  schemaCacheKey: object,
+): PlaygroundCheckoutBindingStore {
   let schemaReady: Promise<void> | null = null;
   const ensureSchema = (): Promise<void> => {
+    if (initializedCheckoutSchemas.has(schemaCacheKey)) {
+      return Promise.resolve();
+    }
     if (!schemaReady) {
       schemaReady = (async () => {
         await stub.query(
@@ -84,6 +103,7 @@ export function sharedPlaygroundCheckoutBindingStore(
           }
         }
         await stub.query("UPDATE playground_checkout_bindings SET revision = 'legacy-v0' WHERE revision = ''");
+        initializedCheckoutSchemas.add(schemaCacheKey);
       })().catch((error: unknown) => {
         schemaReady = null;
         throw error;
@@ -536,10 +556,10 @@ export function resolveSharedPlaygroundCheckoutStore(
   getLegacyDb?: () => unknown,
 ): PlaygroundCheckoutBindingStore | undefined {
   const ns = env?.PLAYGROUND_DB as Partial<SharedCheckoutDoNamespace> | undefined;
-  if (typeof ns?.idFromName !== "function" || typeof ns.get !== "function") return undefined;
+  if (!ns || typeof ns.idFromName !== "function" || typeof ns.get !== "function") return undefined;
   const stub = ns.get(ns.idFromName(SHARED_CHECKOUT_DO_NAME));
   if (typeof stub?.query !== "function") return undefined;
-  return sharedPlaygroundCheckoutBindingStore(stub as SharedCheckoutSqlStub, getLegacyDb);
+  return createSharedPlaygroundCheckoutBindingStore(stub as SharedCheckoutSqlStub, getLegacyDb, ns);
 }
 
 /**

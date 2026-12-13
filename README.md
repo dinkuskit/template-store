@@ -118,6 +118,15 @@ link. It adds no filters, pagination, price, stock, or cart controls. Existing
 Dinkus Portable Text Query Cards continue rendering on unmigrated content. See
 [the admin steps and proof](docs/implementation/upstream-blocks-transition.md).
 
+## Theming
+
+Storefront design tokens live inside `@layer base` in `src/styles/tokens.css`
+using CSS `light-dark()` with three built-in palette presets (`aizome`,
+`forest`, and `cobalt`). Override tokens for your brand in the unlayered
+`src/styles/theme.css` stylesheet, which is imported after `tokens.css` so
+merchant overrides win without `!important`. The storefront header and footer
+read your store name from EmDash Site Settings.
+
 ## Development
 
 Requires Node `24.22.0` or another compatible Node 24 release (`>=24.15.0`) and pnpm 11.

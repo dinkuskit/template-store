@@ -13,10 +13,21 @@ test("the seeded main menu leads from every store page to the shop and its categ
   const phone = testInfo.project.name.includes("mobile");
 
   await page.goto("/");
+  const skipLink = page.locator("a.store-skip-link");
+  await expect(skipLink).toHaveAttribute("href", "#main-content");
+  await expect(page.locator("main#main-content")).toBeVisible();
+  await skipLink.focus();
+  await expect(skipLink).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("main#main-content")).toBeFocused();
+  await page.evaluate(() => window.scrollTo(0, 0));
+
   const header = page.locator("[data-store-header]");
   const main = page.getByRole("navigation", { name: "Main" });
   const toggle = header.getByRole("button", { name: "Menu" });
   const shopLinks = main.getByRole("button", { name: "Show Shop links" });
+  const headerSearch = header.getByRole("search", { name: "Store search" }).getByRole("searchbox", { name: "Search products" });
+  await expect(headerSearch).toBeVisible();
 
   if (phone) {
     await expect(toggle).toBeVisible();
@@ -41,6 +52,16 @@ test("the seeded main menu leads from every store page to the shop and its categ
     await page.mouse.move(0, 0);
     await expect(hats).toBeHidden();
     await expect(shopLinks).toHaveAttribute("aria-expanded", "false");
+
+    // Global Escape dismisses a hovered submenu even when focus is elsewhere, without stealing focus.
+    await headerSearch.focus();
+    await main.getByRole("link", { name: "Shop", exact: true }).hover();
+    await expect(hats).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(hats).toBeHidden();
+    await expect(shopLinks).toHaveAttribute("aria-expanded", "false");
+    await expect(headerSearch).toBeFocused();
+    await page.mouse.move(0, 0);
   }
 
   await shopLinks.click();
@@ -294,9 +315,10 @@ test("the seeded main menu leads from every store page to the shop and its categ
   );
 
   if (phone) {
-    // The narrowest supported phone keeps brand, cart and Menu on screen.
+    // The narrowest supported phone keeps brand, cart, Menu and search on screen without horizontal overflow.
     await page.setViewportSize({ width: 320, height: 640 });
     await page.goto("/");
+    await expect(headerSearch).toBeVisible();
     await toggle.click();
     await expect(main.getByRole("link", { name: "Shop", exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);

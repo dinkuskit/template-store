@@ -16,8 +16,8 @@ import {
   STORE_TITLE,
   readStorefrontProfile,
 } from "../features/store-shell/index.js";
-import { catalogGuidanceCopy, storeBannerText } from "../features/store-shell/checkout-copy.js";
-import { canonicalProductPath, commercePageLinks, hydrateProductCollectionMembership, readProductEntries } from "../features/store-shell/product-routes.js";
+import { catalogGuidanceCopy, isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
+import { canonicalProductPath, commercePageLinks, readProductEntries } from "../features/store-shell/product-routes.js";
 import "../features/store-shell/global.css";
 
 const { entry: page } = await getEmDashEntry("pages", "home");
@@ -25,13 +25,14 @@ const pageData = page ? page.data as (typeof page.data & { layout?: BlockValue[]
 const layout = pageData?.layout;
 const content = pageData?.content as PortableTextBlock[] | undefined;
 const productCollection = await getEmDashCollection<"products", Record<string, unknown>>("products", { status: "published" });
-const products = { ...productCollection, entries: await hydrateProductCollectionMembership(productCollection.entries) };
 const categoryEntries = await getEmDashCollection<"categories", Record<string, unknown>>("categories", { status: "published" });
 const profile = readStorefrontProfile();
 let catalogUnavailable = false;
 const commerceProducts = await readCommerceCatalog({ runtime: Astro.locals.emdash, request: Astro.request }).catch(() => { catalogUnavailable = true; return []; });
 // Commerce keeps which page sells each product (template-no-commerce-box-20261029).
-const productLinks = readProductEntries(products.entries, categoryEntries.entries, commercePageLinks(commerceProducts));
+// The home page renders the Commerce catalog grid without category grouping, so product
+// pages only need slug/link validation here and never query per-product category references.
+const productLinks = readProductEntries(productCollection.entries, categoryEntries.entries, commercePageLinks(commerceProducts));
 if (productLinks.errors.length > 0) {
   console.error(`[product-url] excluded published product entries: ${productLinks.errors.join("; ")}`);
 }
@@ -43,8 +44,9 @@ const checkoutAvailable = Boolean(playgroundCheckoutAdmission(isPlayground, play
     runtime: Astro.locals.emdash,
     request: Astro.request,
   }).catch(() => null));
+const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 const guidanceState = catalogUnavailable ? "unavailable" : commerceProducts.length === 0 ? "empty" : "ready";
-const guidance = catalogGuidanceCopy(guidanceState, checkoutAvailable);
+const guidance = catalogGuidanceCopy(guidanceState, checkoutAvailable, showDemoBanner);
 // A store with no published "home" page still greets shoppers with its name
 // and the shop; the seed hint is for developers only.
 const composed = Boolean(layout?.length || content?.length);
@@ -65,9 +67,9 @@ if (!composed && import.meta.env.DEV) {
     <title>{STORE_TITLE}</title>
   </head>
   <body data-storefront-profile={profile}>
-    <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>
+    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>}
     <StoreHeader profile={profile} />
-    <main>
+    <main id="main-content" tabindex="-1">
       {
         layout?.length ? (
           <div class="cms-composition" data-cms-composition data-layout="blocks">

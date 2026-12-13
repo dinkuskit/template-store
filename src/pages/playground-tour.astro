@@ -30,7 +30,7 @@ const done = goals.filter((step) => step.done).length;
   <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width" /><meta name="robots" content="noindex, nofollow" /><title>{entry.data?.title ?? "Playground tour"} | {STORE_TITLE}</title></head>
   <body data-storefront-profile={profile}>
     <StoreHeader profile={profile} />
-    <main class="tour-page">
+    <main id="main-content" tabindex="-1" class="tour-page">
       <section class="tour-card" aria-labelledby="tour-heading" data-playground-tour>
         <p class="tour-card__kicker">Playground</p>
         <h1 id="tour-heading">{entry.data?.title ?? "Playground tour"}</h1>

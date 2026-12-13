@@ -1,5 +1,6 @@
 ---
 import type { ManagedProductAvailability } from "./types.js";
+import PriceDisplay from "../store-shell/PriceDisplay.astro";
 
 interface Props {
   availability: ManagedProductAvailability;
@@ -23,7 +24,7 @@ const { product, inventory, provenance } = availability;
       <p class="managed-product__eyebrow">Current availability</p>
       <h2 id="managed-product-title">{product.name}</h2>
       {availability.price.listable && availability.price.regularText && <p class="managed-product__price" data-product-price>
-        {availability.price.saleText ? <><s data-regular-price>{availability.price.regularText}</s> <strong data-sale-price>{availability.price.saleText}</strong></> : <strong data-regular-price>{availability.price.regularText}</strong>}
+        <PriceDisplay regularText={availability.price.regularText} saleText={availability.price.saleText} />
       </p>}
     </div>
     <p class="managed-product__stock" role="status" aria-live="polite">
@@ -55,7 +56,7 @@ const { product, inventory, provenance } = availability;
 
 <style>
   .managed-product{width:min(70rem,calc(100% - 2rem));margin:1rem auto;padding:clamp(1rem,2.5vw,1.5rem);border:1.5px solid var(--store-ink-border);border-radius:var(--store-radius-card);background:var(--store-surface);box-shadow:4px 4px 0 var(--store-shadow);scroll-margin-top:1rem}
-  .managed-product:target{outline:3px solid #215cc8;outline-offset:3px}
+  .managed-product:target{outline:3px solid var(--store-focus-ring);outline-offset:3px}
   .managed-product__summary{display:flex;align-items:center;justify-content:space-between;gap:1rem}
   .managed-product__eyebrow{margin:0 0 .35rem;color:var(--store-muted);font-size:.72rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase}
   .managed-product h2{margin:0;font-size:clamp(1.35rem,3vw,2rem);line-height:1.15}

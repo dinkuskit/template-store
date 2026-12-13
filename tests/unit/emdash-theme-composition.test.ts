@@ -100,6 +100,8 @@ describe("Shared StoreFooter.astro & public route mounting", () => {
     expect(footer).toContain("data-theme-switcher");
     expect(footer).toContain("data-preset-switcher");
     expect(footer).toContain("Transactional facts remain in Commerce");
+    expect(footer).not.toContain("tokens.css");
+    expect(footer).not.toContain("theme.css");
     // Preserve intentionally empty CMS menus without falling back to hardcoded categories:
     expect(footer).toContain("const hasCmsShopMenu = shopMenuData !== null;");
     expect(footer).toContain("const hasCmsPoliciesMenu = policiesMenuData !== null;");

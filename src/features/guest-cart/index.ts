@@ -35,6 +35,7 @@ export {
   parseGuestCartSnapshotResponse,
   presentGuestCart,
   presentGuestCheckoutBreakdown,
+  presentGuestCheckoutManifest,
   projectGuestCartCatalogSnapshot,
   projectGuestCartCatalogSnapshots,
   snapshotErrorText,
@@ -50,6 +51,7 @@ export type {
   GuestCartPublicThumbnail,
   GuestCartView,
   GuestCheckoutBreakdownView,
+  GuestCheckoutManifestSummary,
   GuestCheckoutShippingPolicyInput,
 } from "./present.js";
 export { parseGuestCartSnapshotIds } from "./snapshot-ids.js";

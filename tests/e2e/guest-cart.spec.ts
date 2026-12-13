@@ -467,6 +467,176 @@ for (const firstResponse of ["return", "agent"] as const) {
   });
 }
 
+test("a delayed pre-save return refresh does not overwrite a completed cart save and keeps live regions mounted", async ({ browser }, testInfo) => {
+  test.setTimeout(180_000);
+  const { name, itemId } = await storeWithProduct(browser, testInfo, "stale-refresh-after-save", false);
+  const context = await browser.newContext({ viewport: testInfo.project.use.viewport });
+  const arrival = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    const shopper = await context.newPage();
+    await openFocusCart(shopper, testInfo, [itemId]);
+    const quantity = shopper.locator("[data-guest-cart-qty]");
+    const subtotal = shopper.locator("[data-guest-cart-subtotal-amount]");
+    const notice = shopper.locator("[data-guest-cart-notice]");
+    const alert = shopper.locator("[data-guest-cart-alert]");
+    await expect(quantity).toHaveValue("1");
+    await expect(subtotal).toHaveText("$24.00");
+    await expect(notice).toHaveAttribute("role", "status");
+    await expect(notice).toHaveAttribute("aria-live", "polite");
+    await expect(alert).toHaveAttribute("role", "alert");
+    await expect(alert).toHaveAttribute("aria-live", "assertive");
+
+    await shopper.evaluate(() => {
+      const store = window as unknown as Record<string, unknown>;
+      store.__mountedNotice = document.querySelector("[data-guest-cart-notice]");
+      store.__mountedAlert = document.querySelector("[data-guest-cart-alert]");
+      const fetchCart = window.fetch;
+      let reads = 0;
+      window.fetch = async (input, init) => {
+        const response = await fetchCart(input, init);
+        if (input === "/cart") {
+          const text = response.text.bind(response);
+          response.text = async () => {
+            const html = await text();
+            setTimeout(() => { document.documentElement.dataset.cartReads = String(++reads); }, 0);
+            return html;
+          };
+        }
+        return response;
+      };
+    });
+
+    await shopper.route("**/cart", async (route) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      arrival.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+
+    // Start a return refresh while quantity is 1 and hold its response across a completed save to quantity 3.
+    await shopper.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await arrival.promise;
+
+    await quantity.fill("3");
+    await shopper.locator(`[data-guest-cart-line="${itemId}"]`).getByRole("button", { name: "Update", exact: true }).click();
+    await expect(subtotal).toHaveText("$72.00");
+    await expect(quantity).toHaveValue("3");
+    await expect(notice).toHaveText("Cart updated.");
+    expect(await shopper.evaluate(() => {
+      const store = window as unknown as Record<string, unknown>;
+      return store.__mountedNotice === document.querySelector("[data-guest-cart-notice]")
+        && store.__mountedAlert === document.querySelector("[data-guest-cart-alert]");
+    })).toBe(true);
+
+    // Release the delayed quantity-1 refresh after the save finished; the saved quantity must not revert.
+    release.resolve();
+    await expect(shopper.locator("html")).toHaveAttribute("data-cart-reads", "1");
+    await expect(quantity).toHaveValue("3");
+    await expect(subtotal).toHaveText("$72.00");
+    await expect(notice).toHaveText("Cart updated.");
+    const wire = await (await shopper.request.get("/cart.js")).json();
+    expect(wire).toMatchObject({ ok: true, cart: { itemCount: 3, lines: [{ catalogItemId: itemId, quantity: 3 }] } });
+
+    // Removing the item keeps the same live region mounted and announces the removal.
+    await shopper.locator(`[data-guest-cart-line="${itemId}"]`).getByRole("button", { name: `Remove ${name}`, exact: true }).click();
+    await expect(shopper.locator("[data-guest-cart-empty]")).toBeVisible();
+    await expect(notice).toHaveText(`Removed ${name} from your cart.`);
+    expect(await shopper.evaluate(() => {
+      const store = window as unknown as Record<string, unknown>;
+      return store.__mountedNotice === document.querySelector("[data-guest-cart-notice]");
+    })).toBe(true);
+  } finally {
+    release.resolve();
+    await context.close();
+  }
+});
+
+test("storefront product and checkout expose accessible live regions, sale price labels, and form semantics", async ({ browser }, testInfo) => {
+  test.setTimeout(180_000);
+  const { itemId, productPath } = await storeWithProduct(browser, testInfo, "a11y-semantics", false);
+  const context = await browser.newContext({ viewport: testInfo.project.use.viewport });
+  try {
+    const shopper = await context.newPage();
+    await shopper.goto(productPath);
+    await shopper.waitForFunction(() => (window as unknown as Record<symbol, boolean>)[Symbol.for("dinkuskit.server-cart.bound")]);
+
+    const addStatus = shopper.locator("[data-add-to-cart-status]");
+    const addAlert = shopper.locator("[data-add-to-cart-alert]");
+    const qtyStatus = shopper.locator("[data-add-to-cart-qty-status]");
+    await expect(addStatus).toHaveCount(1);
+    await expect(addStatus).toHaveAttribute("role", "status");
+    await expect(addStatus).toHaveAttribute("aria-live", "polite");
+    await expect(addAlert).toHaveAttribute("role", "alert");
+    await expect(addAlert).toHaveAttribute("aria-live", "assertive");
+    await expect(qtyStatus).toHaveAttribute("role", "status");
+    await expect(qtyStatus).toHaveAttribute("aria-live", "polite");
+    expect(await addStatus.evaluate((el) => el.hasAttribute("hidden"))).toBe(false);
+    expect(await addAlert.evaluate((el) => el.hasAttribute("hidden"))).toBe(false);
+
+    // Non-sale product stays clean without Sale price or Original price labels.
+    await expect(shopper.locator("[data-product-price]")).toHaveText("$24.00");
+
+    // Sale price views (e.g. /proof catalog card on sale) expose visually hidden Original price & Sale price labels.
+    await shopper.goto("/proof");
+    const saleCardPrice = shopper.locator("[data-merch-item=canvas-cap] [data-product-price]");
+    await expect(saleCardPrice.locator("s[data-regular-price]")).toHaveText("$12.00");
+    await expect(saleCardPrice.locator("strong[data-sale-price]")).toHaveText("$10.00");
+    await expect(saleCardPrice).toHaveText("Original price $12.00 Sale price $10.00");
+    const srLabels = saleCardPrice.locator(".sr-only");
+    await expect(srLabels).toHaveCount(2);
+    expect(await srLabels.first().evaluate((el) => {
+      const style = getComputedStyle(el);
+      return style.position === "absolute" && style.width === "1px" && style.height === "1px";
+    })).toBe(true);
+    await expect(shopper.locator("[data-merch-item=everyday-tee] [data-product-price]")).toHaveText("$12.00");
+
+    await shopper.goto(productPath);
+    await shopper.waitForFunction(() => (window as unknown as Record<symbol, boolean>)[Symbol.for("dinkuskit.server-cart.bound")]);
+
+    // Stepper updates announce quantity bounds and increments in the mounted polite live region.
+    await shopper.locator("[data-add-to-cart-qty-decrease]").click();
+    await expect(qtyStatus).toHaveText("Quantity 1, minimum");
+    await shopper.locator("[data-add-to-cart-qty-increase]").click();
+    await expect(qtyStatus).toHaveText("Quantity 2");
+
+    // Add to cart updates the mounted polite status without mutating its role or hidden attribute.
+    await shopper.locator("[data-add-to-cart]").click();
+    await expect(addStatus).toHaveText("Added to your cart.");
+    await expect(addStatus).toHaveAttribute("role", "status");
+    await expect(addAlert).toHaveText("");
+
+    // Checkout mounts live status and validation summary regions cleanly and groups address fields semantically.
+    await shopper.goto("/checkout");
+    const checkoutStatus = shopper.locator("[data-checkout-status]");
+    const validationSummary = shopper.locator("[data-checkout-validation-summary]");
+    await expect(checkoutStatus).toHaveAttribute("role", "status");
+    await expect(checkoutStatus).toHaveAttribute("aria-live", "polite");
+    await expect(validationSummary).toHaveAttribute("role", "alert");
+    await expect(validationSummary).toHaveAttribute("aria-live", "assertive");
+    await expect(validationSummary).toHaveText("");
+    expect((await validationSummary.boundingBox())?.height ?? 0).toBe(0);
+    await expect(shopper.locator("fieldset[data-guest-cart-billing] > legend")).toHaveText("Billing address");
+    await expect(shopper.locator("fieldset[data-guest-cart-coupon-box] > legend")).toHaveText("Coupon code");
+
+    // A refused checkout POST renders the validation summary jump link and invalid-field ARIA wiring.
+    const invalid = await shopper.request.post("/checkout", {
+      form: { email: "" },
+      headers: { origin: new URL(testInfo.project.use.baseURL!).origin },
+    });
+    expect(invalid.status()).toBe(422);
+    await shopper.setContent(await invalid.text());
+    await expect(shopper.locator("[data-checkout-field-error-summary] a")).toHaveAttribute("href", "#guest-cart-email");
+    await expect(shopper.locator("#guest-cart-email")).toHaveAttribute("aria-invalid", "true");
+    await expect(shopper.locator("#guest-cart-email")).toHaveAttribute("aria-describedby", "guest-cart-email-error");
+    await expect(shopper.locator("#guest-cart-email-error")).toHaveAttribute("role", "alert");
+    expect(itemId).toBeTruthy();
+  } finally {
+    await context.close();
+  }
+});
+
 test("a second cart change is ignored until the saved cart is drawn", async ({ browser }, testInfo) => {
   test.setTimeout(180_000);
   const first = await storeWithProduct(browser, testInfo, "lock-first", false);

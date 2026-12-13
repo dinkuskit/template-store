@@ -7,7 +7,8 @@ interface Props {
   contactHref?: string | undefined;
 }
 
-// Drawn on the server from Commerce's paid order, with no script (template-thank-you-server-20261113).
+// Drawn on the server from Commerce's paid order (template-thank-you-server-20261113); confirming
+// state enhances the Check now link with user-controlled polling without reloading the tab.
 const { result, contactHref } = Astro.props;
 const order = result.kind === "paid" ? result.order : null;
 const title = order ? "Order confirmation"
@@ -18,7 +19,7 @@ const title = order ? "Order confirmation"
   : "We couldn't confirm your order";
 const message = order ? "Order confirmed."
   // Only Commerce's paid answer says the payment went through; until then the page says it is still checking.
-  : result.kind === "confirming" ? "We are checking with the payment provider whether your payment is complete. This page updates in a few seconds."
+  : result.kind === "confirming" ? "We are checking with the payment provider whether your payment is complete. Select Check now to refresh your order status."
   : result.kind === "slow" ? "Your payment is not confirmed yet. If you paid, your confirmation email comes once it is. If you did not finish paying, your items are still in your cart."
   : result.kind === "held" ? "We're holding your cart until we know whether your payment went through. Check the status again before trying to pay."
   : result.kind === "no-cart" ? "If you just paid, your confirmation email has your order details. You can also find your order with its number and your email."
@@ -26,7 +27,14 @@ const message = order ? "Order confirmed."
 const statusRole = result.kind === "unavailable" ? "alert" : "status";
 const hasDestination = Boolean(order && (order.email || order.recipient || order.address || order.shippingMethod));
 ---
-<section class="guest-checkout-return" data-guest-checkout-return data-guest-checkout-return-state={result.kind} aria-labelledby="guest-checkout-return-title">
+<section
+  class="guest-checkout-return"
+  data-guest-checkout-return
+  data-guest-checkout-return-state={result.kind}
+  data-guest-checkout-refresh-url={result.kind === "confirming" ? result.refreshUrl : undefined}
+  data-guest-checkout-refresh-seconds={result.kind === "confirming" ? String(result.refreshSeconds) : undefined}
+  aria-labelledby="guest-checkout-return-title"
+>
   <h1 id="guest-checkout-return-title">{title}</h1>
   <p data-guest-checkout-return-status role={statusRole}>{message}</p>
   {!order && contactHref && <p data-guest-checkout-contact>Need help? <a href={contactHref}>Contact the store</a>.</p>}
@@ -125,8 +133,12 @@ const hasDestination = Boolean(order && (order.email || order.recipient || order
     </div>
   )}
   {result.kind === "confirming" && (
-    <a data-guest-checkout-status-retry href={result.refreshUrl}>Check now</a>
+    <div class="guest-checkout-confirm-controls" data-guest-checkout-confirm-controls>
+      <a class="guest-checkout-check-now" data-guest-checkout-status-retry href={result.refreshUrl}>Check now</a>
+      <button type="button" class="guest-checkout-poll-toggle" data-guest-checkout-poll-toggle aria-pressed="false" hidden>Pause auto-check</button>
+    </div>
   )}
+  <p class="guest-checkout-poll-live" data-guest-checkout-poll-live role="status" aria-live="polite" aria-atomic="true"></p>
   {(result.kind === "slow" || result.kind === "unavailable") && (
     <a data-guest-checkout-status-retry href="/checkout/success">Check status again</a>
   )}
@@ -145,3 +157,7 @@ const hasDestination = Boolean(order && (order.email || order.recipient || order
     )}
   </div>
 </section>
+<script>
+  import { hydrateCheckoutReturn } from "./checkout-return-script.ts";
+  hydrateCheckoutReturn();
+</script>

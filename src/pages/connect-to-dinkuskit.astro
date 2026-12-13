@@ -27,7 +27,7 @@ const back = /^\/_emdash\/admin\/plugins\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(
   <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width" /><meta name="robots" content="noindex, nofollow" /><title>{entry.data?.title ?? "Connect to DinkusKit"} | {STORE_TITLE}</title></head>
   <body data-storefront-profile={profile}>
     <StoreHeader profile={profile} />
-    <main class="connect-page">
+    <main id="main-content" tabindex="-1" class="connect-page">
       <section class="connect-card" aria-labelledby="connect-heading" data-playground-connect>
         <p class="connect-card__kicker">Playground</p>
         <h1 id="connect-heading">{entry.data?.title ?? "Connect to DinkusKit"}</h1>

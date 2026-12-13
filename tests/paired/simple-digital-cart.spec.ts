@@ -48,6 +48,10 @@ test("a simple digital product keeps its fulfillment through both cart lookups a
       await shopper.goto("/checkout");
       await expect(shopper.locator("[data-guest-cart-delivery]")).toBeHidden();
       await expect(shopper.locator("[data-guest-cart-billing]")).toBeVisible();
+      await expect(shopper.locator("[data-checkout-shipping-amount]")).toHaveText("Free");
+      await expect(shopper.locator("[data-checkout-total-amount]")).toHaveText("$6.00");
+      await expect(shopper.locator("[data-server-checkout]")).toHaveAttribute("data-checkout-shipping-mode", "free");
+      await expect(shopper.locator("[data-server-checkout]")).toHaveAttribute("data-checkout-shipping-minor", "0");
       await shopper.goto("/cart");
       await shopper.locator(`[data-guest-cart-remove="${id}"]`).click();
       await expect(shopper.locator("[data-guest-cart-empty]")).toBeVisible();

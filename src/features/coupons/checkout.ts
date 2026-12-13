@@ -112,3 +112,23 @@ export async function checkCoupons(
     ok: results.length === codes.length && applied.length === codes.length && (!applied.length || asked.answer !== null),
   };
 }
+
+/**
+ * Redraws posted coupon codes without holding a use when Pay stops before Coupons was asked (a contact field
+ * error, checkout closed, or Tax unavailable) or after a failed checkout start reloaded the cart (so a concurrent
+ * cart change never leaves a stale discount beside the reloaded subtotal). Never rechecks an open or held
+ * payment, an empty cart, or a box that already carries a fail-closed message (or results on an un-reloaded cart).
+ */
+export async function redrawCouponsAfterStop(
+  ctx: ServerCartContext,
+  page: ServerCartPage,
+  typed: Readonly<{ codes: readonly string[]; applying: boolean }> | null,
+  coupons: CouponBox,
+  email: string | undefined,
+  cartReloaded: boolean,
+): Promise<CouponBox> {
+  if (page.view.empty || page.paymentHeld || page.openPayment) return cartReloaded ? COUPONS_OFF : coupons;
+  if (!typed || typed.applying || !typed.codes.length) return coupons;
+  if (coupons.message !== null || (!cartReloaded && coupons.results.length > 0)) return coupons;
+  return (await checkCoupons(ctx, page, typed.codes, email, false)).box;
+}

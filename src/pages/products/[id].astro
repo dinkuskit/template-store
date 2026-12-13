@@ -1,11 +1,12 @@
 ---
 import StoreFooter from "../../features/store-shell/StoreFooter.astro";
 import StoreHeader from "../../features/store-shell/StoreHeader.astro";
+import PriceDisplay from "../../features/store-shell/PriceDisplay.astro";
 import { getEmDashCollection, type PortableTextBlock } from "emdash";
 import { Blocks, PortableText, type BlockValue } from "emdash/ui";
 import { acquireGuestCheckoutAdmission } from "../../features/guest-cart/checkout-admission.js";
 import { canAddCommerceProductToCart } from "../../features/guest-cart/index.js";
-import { linkedProductPurchaseNotice, storeBannerText } from "../../features/store-shell/checkout-copy.js";
+import { isDemoStoreNoticeEnabled, linkedProductPurchaseNotice, storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { AddToCart } from "../../features/guest-cart/ui.ts";
 import ProductGallery from "../../features/commerce-catalog/ProductGallery.astro";
 import { productDetailComponents } from "../../features/store-shell/blocks/index.js";
@@ -108,6 +109,7 @@ const isDemo = isDemoCatalogProfile();
 const checkoutEnabled = playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals));
 const offersCart = productPageOffersCart({ profile, isPlayground, isDemo, checkoutEnabled });
 const sandboxCheckout = showsSandboxCheckoutNotice({ profile, isPlayground, isDemo, checkoutEnabled });
+const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 const variants = linkedProduct?.variants ?? [];
 // ?variant=<id> opens the page on that variant, like Shopify (template-cart-size-picker-20261113).
 const askedVariant = Astro.url.searchParams.get("variant");
@@ -216,9 +218,9 @@ const variantJsonLd = productJsonLd && linkedProduct && item && productName && v
     {variantJsonLd && <script type="application/json" data-variant-product-jsonld set:html={jsonLdScript(variantJsonLd)} />}
   </head>
   <body data-storefront-profile={profile}>
-    <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>
+    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>}
     <StoreHeader profile={profile} />
-    <main class="product-page">
+    <main id="main-content" tabindex="-1" class="product-page">
     <nav class="browse-breadcrumb" aria-label="Breadcrumb"><a href="/">Catalog</a><span aria-hidden="true">/</span>{category && <><a href={categoryPath(category.slug)}>{category.name}</a><span aria-hidden="true">/</span></>}<span aria-current="page">{noLongerAvailable ? "No longer available" : productName ?? "Not found"}</span></nav>
       {noLongerAvailable ? <section class="product-removed" data-product-removed><h1>This product is no longer available</h1><p>It has been removed from the shop.</p><a href="/">Browse the shop</a></section> : item ? (<>
         <article class="product-detail" data-product-page={item.id} data-product-source={item.availabilitySource} data-commerce-item={linkedProduct?.id}>
@@ -236,7 +238,7 @@ const variantJsonLd = productJsonLd && linkedProduct && item && productName && v
             {linkedProduct?.gtin && <p class="product-detail__identifier" data-product-gtin={linkedProduct.gtin}>GTIN {linkedProduct.gtin}</p>}
             {linkedProduct?.mpn && <p class="product-detail__identifier" data-product-mpn={linkedProduct.mpn}>MPN {linkedProduct.mpn}</p>}
             {linkedProduct?.brand && <p class="product-detail__identifier" data-product-brand={linkedProduct.brand}>Brand {linkedProduct.brand}</p>}
-            {linkedProduct && <p class="product-detail__price" data-product-price>{linkedProduct.price.saleText ? <><s data-regular-price>{linkedProduct.price.regularText}</s> <strong data-sale-price>{linkedProduct.price.saleText}</strong></> : <strong data-regular-price data-variant-price>{selectedVariant?.priceText ?? linkedProduct.price.regularText}</strong>}</p>}
+            {linkedProduct && <p class="product-detail__price" data-product-price><PriceDisplay regularText={linkedProduct.price.saleText ? linkedProduct.price.regularText : selectedVariant?.priceText ?? linkedProduct.price.regularText} saleText={linkedProduct.price.saleText} variantPrice={!linkedProduct.price.saleText} /></p>}
             {variantOptions.map((option) => <fieldset class="product-variants" data-product-variants data-variant-option={option.label}>
               <legend>{option.label}</legend>
               {option.values.map((value) => <label class="product-variant">
@@ -260,8 +262,8 @@ const variantJsonLd = productJsonLd && linkedProduct && item && productName && v
               </form>
             </noscript>}
             {variantMembers.length > 0 && <script type="application/json" data-variant-members set:html={jsonLdScript(variantMembers)} />}
-            {managed && <p class="product-detail__price" data-product-price><strong data-regular-price>{managed.price.regularText}</strong></p>}
-            {unmanaged && <p class="product-detail__price" data-product-price>{unmanaged.price.saleText ? <><s data-regular-price>{unmanaged.price.regularText}</s> <strong data-sale-price>{unmanaged.price.saleText}</strong></> : <strong data-regular-price>{unmanaged.price.regularText}</strong>}</p>}
+            {managed && <p class="product-detail__price" data-product-price><PriceDisplay regularText={managed.price.regularText} saleText={managed.price.saleText} /></p>}
+            {unmanaged && <p class="product-detail__price" data-product-price><PriceDisplay regularText={unmanaged.price.regularText} saleText={unmanaged.price.saleText} /></p>}
             <p class="product-detail__status" data-product-status data-availability-status={linkedStatus ?? unmanaged?.storefront.status}
               role={variantOptions.length ? "status" : undefined} aria-atomic={variantOptions.length ? "true" : undefined}>{status}</p>
             {cartProduct && offersCart && <AddToCart product={cartProduct} variants={variants} productId={linkedProduct?.id} formId={addFormId} />}
@@ -314,8 +316,7 @@ const variantJsonLd = productJsonLd && linkedProduct && item && productName && v
     }
     // The earlier Add belongs to the previous selection; keep actionable persistence alerts.
     const addStatus = document.querySelector<HTMLElement>("[data-add-to-cart-status]");
-    if (addStatus?.getAttribute("role") === "status") {
-      addStatus.hidden = true;
+    if (addStatus) {
       addStatus.textContent = "";
     }
   }
@@ -379,8 +380,8 @@ const variantJsonLd = productJsonLd && linkedProduct && item && productName && v
   .browse-breadcrumb a{color:inherit;text-underline-offset:.2em}
   .product-detail{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:clamp(1.5rem,5vw,5rem);align-items:center;margin:1rem 0 5rem}
   /* The frame also sits inside ProductGallery, which this page's scope does not reach. */
-  .product-detail :global(.product-detail__visual){min-width:0;aspect-ratio:4/3;overflow:hidden;border:1.5px solid var(--store-ink-border);border-radius:var(--store-radius-card);background:#e9e8df;box-shadow:4px 4px 0 var(--store-shadow)}
-  .product-detail :global(.product-detail__visual--hoodie){background:#dce2df}.product-detail :global(.product-detail__visual--cap){background:#e6ddd1}.product-detail :global(.product-detail__visual--beanie){background:#e2e1d6}
+  .product-detail :global(.product-detail__visual){min-width:0;aspect-ratio:4/3;overflow:hidden;border:1.5px solid var(--store-ink-border);border-radius:var(--store-radius-card);background:var(--store-surface-subtle);box-shadow:4px 4px 0 var(--store-shadow)}
+  .product-detail :global(.product-detail__visual--hoodie){background:light-dark(#dce2df,#182624)}.product-detail :global(.product-detail__visual--cap){background:light-dark(#e6ddd1,#25201a)}.product-detail :global(.product-detail__visual--beanie){background:light-dark(#e2e1d6,#21221b)}
   .product-detail :global(.product-detail__visual img){display:block;width:100%;height:100%;object-fit:cover}
   .product-detail__body{min-width:0;overflow-wrap:anywhere}
   .product-detail__eyebrow{color:var(--store-accent);font-family:var(--font-mono);font-size:.75rem;font-weight:800;letter-spacing:.14em;text-transform:uppercase}
