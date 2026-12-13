@@ -22,6 +22,9 @@ const commerceDist = join(resolvePairedCommerceDir(), "dist");
 
 registerHooks({
   resolve: (specifier, context, next) => {
+    if (specifier === "virtual:emdash/build") {
+      return { url: "data:text/javascript,export const buildTime = 0; export const devServer = false;", shortCircuit: true };
+    }
     if (specifier.startsWith("virtual:emdash/")) {
       return { url: "data:text/javascript,export default undefined;", shortCircuit: true };
     }
