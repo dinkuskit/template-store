@@ -28,6 +28,18 @@ registerHooks({
     if (specifier === "cloudflare:workers") {
       return { url: "data:text/javascript,export const env = {};", shortCircuit: true };
     }
+    if (specifier === "@astrojs/cloudflare/entrypoints/server") {
+      return {
+        url: "data:text/javascript,export default { fetch: (...args) => globalThis.__playgroundAstroHandlerFetch(...args) };",
+        shortCircuit: true,
+      };
+    }
+    if (specifier === "@emdash-cms/cloudflare/db/playground") {
+      return { url: "data:text/javascript,export class EmDashPreviewDB {}", shortCircuit: true };
+    }
+    if (specifier === "@emdash-cms/cloudflare/worker") {
+      return { url: "data:text/javascript,export class PluginBridge {}", shortCircuit: true };
+    }
     if (specifier === "@dinkuskit/commerce") {
       return { url: pathToFileURL(join(commerceDist, "index.js")).href, shortCircuit: true };
     }
@@ -75,9 +87,11 @@ const {
 } = await import("../../src/features/guest-cart/server-cart.ts");
 const { loadCheckoutReturn } = await import("../../src/features/guest-cart/server-return.ts");
 const {
+  CLEAR_PLAYGROUND_COOKIE,
   isUsablePlaygroundSession,
   PLAYGROUND_COOKIE_NAME,
   PLAYGROUND_TTL_SECONDS,
+  readPlaygroundSession,
 } = await import("../../src/features/playground/contract.ts");
 const { ensureCommerceStorageIndexes } = await import("../../src/features/playground/demo-commerce-seed.ts");
 const { callCommerceRoute } = await import("../../src/features/playground/demo-registry-seed.ts");
@@ -496,7 +510,11 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
     assert.equal(order2Paid.kind, "paid");
 
     // Late-session checkout binding retains Math.max(T+76m, T+60m) = T+76m for owner (foreign denied),
-    // while Worker ULID session check invalidates the expired Playground session at T+61m.
+    // while sending the request through the actual Playground Worker entry (src/playground-worker.ts)
+    // proves: at T+59m (inside 60m TTL) the Worker preserves the session cookie and discloses the receipt,
+    // whereas at T+61m (past 60m TTL, even while the T+76m binding is still live in SQLite DO) the Worker
+    // strips emdash_playground, emits CLEAR_PLAYGROUND_COOKIE, redirects to /playground, refuses receipt
+    // disclosure, and performs 0 Payments I/O.
     const lateOwnerT61 = await loadCheckoutReturn(makeCtx(jarLate, sharedDo.store, "/checkout/success"));
     assert.equal(lateOwnerT61.kind, "paid");
     const jarLateForeign = createCookieJar({ [PLAYGROUND_COOKIE_NAME]: sessionForeign, [CART_COOKIE]: capLate });
@@ -504,6 +522,86 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
     assert.deepEqual(lateForeignT61, { kind: "unavailable" });
     const workerUsableAtT61 = isUsablePlaygroundSession(sessionA, proofClockMs);
     assert.equal(workerUsableAtT61, false);
+
+    // Exercise the actual Playground Worker entry (src/playground-worker.ts) at T+59m (control) and T+61m (expired).
+    const parseCookieHeader = (header) => {
+      const parsed = {};
+      for (const part of (header ?? "").split(";")) {
+        const at = part.indexOf("=");
+        if (at <= 0) continue;
+        parsed[part.slice(0, at).trim()] = part.slice(at + 1).trim();
+      }
+      return parsed;
+    };
+    globalThis.fetch = originalFetch;
+    const { default: playgroundWorker } = await import("../../src/playground-worker.ts");
+    const realDateNow = Date.now;
+    const execCtx = { waitUntil() {}, passThroughOnException() {} };
+    const runWorkerEntry = async (nowMs) => {
+      const callsBeforeWorker = payments.calls.length;
+      let forwardedSession;
+      let forwardedReturn;
+      /** @type {Record<string, unknown>} */ (globalThis).__playgroundAstroHandlerFetch = async (forwardedReq) => {
+        forwardedSession = readPlaygroundSession(forwardedReq);
+        const forwardedJar = createCookieJar(parseCookieHeader(forwardedReq.headers.get("cookie")));
+        forwardedReturn = await loadCheckoutReturn(makeCtx(forwardedJar, sharedDo.store, "/checkout/success"));
+        if (!forwardedSession) {
+          return new Response(null, { status: 302, headers: { Location: "/playground" } });
+        }
+        return Response.json({ kind: forwardedReturn.kind }, { status: 200 });
+      };
+      proofClockMs = nowMs;
+      Date.now = () => nowMs;
+      try {
+        const response = await playgroundWorker.fetch(
+          new Request(`${STORE_ORIGIN}/checkout/success`, {
+            headers: {
+              cookie: `${PLAYGROUND_COOKIE_NAME}=${sessionA}; ${CART_COOKIE}=${capLate}`,
+              "cf-connecting-ip": "203.0.113.10",
+            },
+          }),
+          runtimeEnv(),
+          execCtx,
+        );
+        return {
+          status: response.status,
+          location: response.headers.get("location"),
+          clearedSessionCookie: response.headers.getSetCookie().includes(CLEAR_PLAYGROUND_COOKIE),
+          forwardedHasSession: forwardedSession !== undefined,
+          receiptKind: forwardedReturn?.kind ?? null,
+          paymentsDelta: payments.calls.length - callsBeforeWorker,
+        };
+      } finally {
+        Date.now = realDateNow;
+      }
+    };
+
+    const workerLateAtT59 = await runWorkerEntry(t0 + 59 * 60_000);
+    assert.deepEqual(workerLateAtT59, {
+      status: 200,
+      location: null,
+      clearedSessionCookie: false,
+      forwardedHasSession: true,
+      receiptKind: "paid",
+      paymentsDelta: 0,
+    });
+
+    const workerLateAtT61 = await runWorkerEntry(t0 + 61 * 60_000);
+    assert.deepEqual(workerLateAtT61, {
+      status: 302,
+      location: "/playground",
+      clearedSessionCookie: true,
+      forwardedHasSession: false,
+      receiptKind: "unavailable",
+      paymentsDelta: 0,
+    });
+    delete /** @type {Record<string, unknown>} */ (globalThis).__playgroundAstroHandlerFetch;
+    delete /** @type {Record<string, unknown>} */ (globalThis).__dinkusPlaygroundEnv;
+    delete /** @type {Record<string, unknown>} */ (globalThis).__dinkusPlaygroundRequestOrigin;
+    globalThis.fetch = playgroundDinkusKitFetch(originalFetch.bind(globalThis), {
+      env: runtimeEnv,
+      origin: () => STORE_ORIGIN,
+    });
     sharedDo.close();
 
     // --- T+77m: Past late-session Stripe deadline (T+76m), binding itself expires fail-closed ---
@@ -539,6 +637,8 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
         t61_late_order_owner: lateOwnerT61.kind,
         t61_late_order_foreign: lateForeignT61.kind,
         t61_worker_ulid_usable: workerUsableAtT61,
+        t59_worker_entry_late_control: workerLateAtT59,
+        t61_worker_entry_late_expired: workerLateAtT61,
         t77_late_order_expired: lateExpiredT77.kind,
         t77_late_expired_payments_delta: lateExpiredPaymentsDelta,
       }, null, 2));
