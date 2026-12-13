@@ -347,7 +347,7 @@ await returnMatrix("restarted");
 await server.stop();
 
 server = await startPlaygroundWorker({ name: "checkout-proof-expired", port, persistTo,
-  vars: { ...READY, DINKUS_LOCAL_PROOF_NOW: String(Date.now() + 2_000_000) } });
+  vars: { ...READY, DINKUS_LOCAL_PROOF_NOW: String(Date.now() + 3_700_000) } });
 await warmSession(session);
 cases["expired:page:authorized"] = await page("/checkout/success", cookie);
 cases["expired:registry:authorized"] = await request(`${COMMERCE}/checkout/guest/cart`, session, {}, capability);

@@ -24,6 +24,7 @@ import {
   PAYMENTS_CLIENT_IP_HEADER,
   readPaymentsConfig,
 } from "./index.js";
+import { playgroundSessionExpiresAt } from "../playground/contract.js";
 
 export const PAYMENTS_PLAYGROUND_BINDING_REF = "playground";
 export { PAYMENTS_STRIPE_ACCOUNT_ENV, playgroundCheckoutConfigured, playgroundEnvOf } from "./index.js";
@@ -474,11 +475,15 @@ export function playgroundPaymentsFetch(
           recordProvisionalTenantOwnership();
           throw new Error("Payments attempt identity mismatch");
         }
-        const expiresAt = convertedDeadline(result.session?.expiresAt, env);
-        if (expiresAt === null) {
+        const stripeExpiresAt = convertedDeadline(result.session?.expiresAt, env);
+        if (stripeExpiresAt === null) {
           recordProvisionalTenantOwnership();
           throw new Error("Payments expiry unavailable");
         }
+        const sessionDeadline = playgroundSessionExpiresAt(currentVisitor.sessionId, playgroundNow(env));
+        const expiresAt = sessionDeadline !== undefined
+          ? Math.max(stripeExpiresAt, sessionDeadline)
+          : stripeExpiresAt;
         const fresh = await readOwned(bindingStore, attemptId);
         if (fresh && fresh.value.expiresAt <= playgroundNow(env)) {
           throw new Error("Checkout attempt expired");

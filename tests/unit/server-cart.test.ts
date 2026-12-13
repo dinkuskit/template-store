@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   COMMERCE_REGISTRY_RUNTIME_ID,
@@ -30,6 +30,13 @@ import {
 import { getPickUp, postAdd, postChange, postStop, postUpdate, postUpdateForm } from "../../src/features/guest-cart/cart-routes.js";
 import { loadCheckoutReturn } from "../../src/features/guest-cart/server-return.js";
 import { loadServerCartPage } from "../../src/features/guest-cart/server-view.js";
+import {
+  publishPlaygroundCheckoutBindings,
+  type PlaygroundCheckoutBindingRecord,
+  type PlaygroundCheckoutBindingStore,
+} from "../../src/features/playground-checkout/binding-auth.js";
+import { playgroundPaymentsFetch, withCheckoutVisitor } from "../../src/features/playground-checkout/payments-port.js";
+import { PLAYGROUND_COOKIE_NAME } from "../../src/features/playground/contract.js";
 
 type Line = { catalogItemId: string; quantity: number };
 type Attempt = { attemptId: string; state: "pending" | "paid" | "recoverable-failure" | "released-retry"; redirectUrl: string | null; order?: Record<string, unknown> };
@@ -802,5 +809,229 @@ describe("abandoned cart email links (commerce-abandoned-cart-email-20261122)", 
     const refused = await postStop(apiContext(commerce, fakeCookies({ [CART_COOKIE]: "cap9.secret" }), "/cart/stop", confirm("cap9")));
     expect(refused.headers.get("location")).toBe("/cart?cart_error=STOP_EXPIRED");
     expect(stops()).toBe(2);
+  });
+});
+
+describe("playground receipt lifetime and cart rotation", () => {
+  const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+  const ulidAt = (ms: number, suffix = "0000000000000000"): string => {
+    let value = ms;
+    let time = "";
+    for (let i = 0; i < 10; i += 1) {
+      time = ULID_ALPHABET[value % 32] + time;
+      value = Math.floor(value / 32);
+    }
+    return `${time}${suffix}`;
+  };
+
+  function createMemoryBindingStore(): PlaygroundCheckoutBindingStore {
+    let seq = 0;
+    const entries = new Map<string, { value: PlaygroundCheckoutBindingRecord; revision: string }>();
+    const locks = new Map<string, { sessionId: string; leaseId: string; committed: boolean }>();
+    const nextRev = () => `rev-${++seq}`;
+    return {
+      get: async (id) => entries.get(id)?.value ?? null,
+      put: async (id, value) => { entries.set(id, { value, revision: nextRev() }); },
+      reserve: async (id, sessionId) => {
+        const existing = locks.get(id);
+        if (existing) {
+          if (existing.sessionId !== sessionId || !existing.committed) return null;
+          return {
+            release: async () => {},
+            verify: async () => locks.get(id)?.sessionId === sessionId,
+            commitOwnership: async () => { existing.committed = true; },
+          };
+        }
+        const leaseId = crypto.randomUUID();
+        const record = { sessionId, leaseId, committed: false };
+        locks.set(id, record);
+        return {
+          release: async () => {
+            const current = locks.get(id);
+            if (current && !current.committed && current.leaseId === leaseId) locks.delete(id);
+          },
+          verify: async () => {
+            const current = locks.get(id);
+            return Boolean(current && current.sessionId === sessionId && (current.committed || current.leaseId === leaseId));
+          },
+          commitOwnership: async () => { record.committed = true; },
+        };
+      },
+      getVersioned: async (id) => {
+        const entry = entries.get(id);
+        return entry ? { value: entry.value, revision: entry.revision } : null;
+      },
+      compareAndSet: async (id, expectedRevision, value) => {
+        const current = entries.get(id);
+        if (expectedRevision === null) {
+          if (current) return { applied: false };
+        } else if (!current || current.revision !== expectedRevision) {
+          return { applied: false };
+        }
+        const revision = nextRev();
+        entries.set(id, { value, revision });
+        return { applied: true, revision };
+      },
+      compareAndDelete: async (id, expectedRevision) => {
+        const current = entries.get(id);
+        if (!current || current.revision !== expectedRevision) return false;
+        entries.delete(id);
+        return true;
+      },
+    };
+  }
+
+  function playgroundContext(
+    commerce: ReturnType<typeof fakeCommerce>,
+    jar: ReturnType<typeof fakeCookies>,
+    bindings: PlaygroundCheckoutBindingStore,
+    env: Record<string, unknown> = {},
+    init: RequestInit & { url?: string } = {},
+  ): ServerCartContext & { jar: ReturnType<typeof fakeCookies> } {
+    const base = context(commerce, jar, {
+      ...init,
+      url: init.url ?? "https://playground.dinkuskit.com/cart",
+    });
+    const locals = base.locals as unknown as Record<string, unknown>;
+    locals.__playgroundDb = {};
+    locals.__playgroundEnv = env;
+    publishPlaygroundCheckoutBindings(locals, bindings);
+    return base;
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("keeps paid receipts readable at minute 35, rotates paid carts at minutes 6 and 35, and recovers from expired bindings at minute 61", async () => {
+    const sessionStart = 1_800_000_000_000;
+    const visitorA = ulidAt(sessionStart, "AAAAAAAAAAAAAAAA");
+    const visitorB = ulidAt(sessionStart, "BBBBBBBBBBBBBBBB");
+    let now = sessionStart + 2 * 60_000; // minute 2
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+
+    const bindings = createMemoryBindingStore();
+    const paymentsEnv = {
+      DINKUS_CHECKOUT_ENABLED: "1",
+      PAYMENTS_URL: "https://payments.dinkuskit.com",
+      PAYMENTS_STORE_KEY: `dk_store_${"k".repeat(43)}`,
+      PAYMENTS_STRIPE_ACCOUNT_ID: "acct_TEST1",
+      EMDASH_SITE_URL: "https://playground.dinkuskit.com",
+    };
+    const scopedPayments = playgroundPaymentsFetch(paymentsEnv, {
+      fetchImpl: (async (_url: string, init: RequestInit) => Response.json({
+        outcome: "open",
+        attemptId: (JSON.parse(init.body as string) as { attemptId?: string }).attemptId,
+        session: { sessionId: "cs_test_pg", expiresAt: Math.floor((now + 31 * 60_000) / 1000) },
+      })) as never,
+    });
+    const bindAttempt = async (attemptId: string, sessionId: string) => {
+      const response = await withCheckoutVisitor("203.0.113.7", sessionId, () =>
+        scopedPayments("https://payments.dinkuskit.com/v1/checkout/session", {
+          method: "POST",
+          body: JSON.stringify({ attemptId }),
+        }), bindings);
+      expect(response.status).toBe(200);
+    };
+
+    const commerce = fakeCommerce();
+    const jarA = fakeCookies({ [PLAYGROUND_COOKIE_NAME]: visitorA });
+
+    // Order #1 at minute 2: paid, receipt visible, then next Add to cart at minute 6 rotates cleanly.
+    expect((await addToServerCart(playgroundContext(commerce, jarA, bindings, paymentsEnv), { catalogItemId: "item_hat", quantity: 1 })).ok).toBe(true);
+    await bindAttempt("att_cap1", visitorA);
+    commerce.carts.get("cap1")!.attempt = { attemptId: "att_cap1", state: "paid", redirectUrl: null, order: { number: 1001 } };
+    expect(await loadCheckoutReturn(playgroundContext(commerce, jarA, bindings, paymentsEnv, { url: "https://playground.dinkuskit.com/checkout/success" })))
+      .toMatchObject({ kind: "paid", order: { orderNumber: "1001" } });
+
+    now = sessionStart + 6 * 60_000; // minute 6
+    expect((await addToServerCart(playgroundContext(commerce, jarA, bindings, paymentsEnv), { catalogItemId: "item_cap", quantity: 1 })).ok).toBe(true);
+    expect(jarA.jar.get(CART_COOKIE)).toBe("cap2.secret");
+
+    // Order #2 paid at minute 6; at minute 35 (past Stripe's 31-min expiry, inside 60-min session),
+    // Visitor A still views the paid receipt cleanly, Visitor B is denied, and next Add to cart rotates cleanly.
+    await bindAttempt("att_cap2", visitorA);
+    commerce.carts.get("cap2")!.attempt = { attemptId: "att_cap2", state: "paid", redirectUrl: null, order: { number: 1002 } };
+
+    now = sessionStart + 35 * 60_000; // minute 35
+    expect(await loadCheckoutReturn(playgroundContext(commerce, jarA, bindings, paymentsEnv, { url: "https://playground.dinkuskit.com/checkout/success" })))
+      .toMatchObject({ kind: "paid", order: { orderNumber: "1002" } });
+    const jarB = fakeCookies({ [PLAYGROUND_COOKIE_NAME]: visitorB, [CART_COOKIE]: "cap2.secret" });
+    expect(await loadCheckoutReturn(playgroundContext(commerce, jarB, bindings, paymentsEnv, { url: "https://playground.dinkuskit.com/checkout/success" })))
+      .toEqual({ kind: "unavailable" });
+
+    expect((await addToServerCart(playgroundContext(commerce, jarA, bindings, paymentsEnv), { catalogItemId: "item_hat", quantity: 2 })).ok).toBe(true);
+    expect(jarA.jar.get(CART_COOKIE)).toBe("cap3.secret");
+    expect(jarA.jar.get(CART_COUNT_COOKIE)).toBe("2");
+
+    // Minute 61 (past 60-min Playground TTL): Order #2's binding has expired fail-closed,
+    // and Add to cart with that stale cart cookie rotates cleanly to a fresh cart instead of locking out.
+    now = sessionStart + 61 * 60_000;
+    const staleJar = fakeCookies({ [PLAYGROUND_COOKIE_NAME]: visitorA, [CART_COOKIE]: "cap2.secret" });
+    expect(await loadCheckoutReturn(playgroundContext(commerce, staleJar, bindings, paymentsEnv, { url: "https://playground.dinkuskit.com/checkout/success" })))
+      .toEqual({ kind: "unavailable" });
+    const recovered = await addToServerCart(playgroundContext(commerce, staleJar, bindings, paymentsEnv), { catalogItemId: "item_cap", quantity: 1 });
+    expect(recovered).toMatchObject({ ok: true, cart: { lines: [{ catalogItemId: "item_cap", quantity: 1 }], itemCount: 1 } });
+    expect(staleJar.jar.get(CART_COOKIE)).toBe("cap4.secret");
+    expect(staleJar.jar.get(CART_COUNT_COOKIE)).toBe("1");
+  });
+
+  it("rotates a stale expired-binding cart in Playground without masking active unpaid checkouts or Commerce outages", async () => {
+    const now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const bindings = createMemoryBindingStore();
+    await bindings.put("att_expired", {
+      recordKind: "playground-checkout-binding",
+      attemptId: "att_expired",
+      sessionId: "visitor-a",
+      expiresAt: now - 1_000,
+    });
+
+    // 1. Expired binding on a paid Playground cart rotates cleanly on addToServerCart.
+    const commerce = fakeCommerce();
+    const jar = fakeCookies({ [PLAYGROUND_COOKIE_NAME]: "visitor-a" });
+    await addToServerCart(playgroundContext(commerce, jar, bindings), { catalogItemId: "item_hat", quantity: 1 });
+    commerce.carts.get("cap1")!.attempt = { attemptId: "att_expired", state: "paid", redirectUrl: null };
+    expect(await readServerCart(playgroundContext(commerce, jar, bindings)))
+      .toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+    const added = await addToServerCart(playgroundContext(commerce, jar, bindings), { catalogItemId: "item_cap", quantity: 1 });
+    expect(added).toMatchObject({ ok: true, cart: { lines: [{ catalogItemId: "item_cap", quantity: 1 }], itemCount: 1 } });
+    expect(jar.jar.get(CART_COOKIE)).toBe("cap2.secret");
+
+    // 2. Active unpaid checkout in Playground stays held (CHECKOUT_FROZEN) and does not rotate.
+    commerce.carts.get("cap2")!.attempt = {
+      attemptId: "att_open",
+      state: "pending",
+      redirectUrl: "https://checkout.stripe.com/c/pay/cs_open",
+    };
+    const held = await addToServerCart(playgroundContext(commerce, jar, bindings), { catalogItemId: "item_hat", quantity: 1 });
+    expect(held).toMatchObject({ ok: false, error: { code: "CHECKOUT_FROZEN" } });
+    expect(jar.jar.get(CART_COOKIE)).toBe("cap2.secret");
+
+    // 3. Genuine Commerce outage in Playground fails closed without rotating the cart cookie or calling prepare.
+    const outageCommerce = fakeCommerce();
+    const outageDispatch = outageCommerce.dispatch;
+    let failReads = false;
+    outageCommerce.dispatch = async (pluginId, method, path, req) => {
+      if (failReads && path === "checkout/guest/cart") {
+        return { success: true, data: { ok: false, error: { code: "UNAVAILABLE", message: "Commerce down" } } };
+      }
+      return outageDispatch(pluginId, method, path, req);
+    };
+    const outageJar = fakeCookies({ [PLAYGROUND_COOKIE_NAME]: "visitor-a" });
+    await addToServerCart(playgroundContext(outageCommerce, outageJar, bindings), { catalogItemId: "item_hat", quantity: 1 });
+    expect(outageJar.jar.get(CART_COOKIE)).toBe("cap1.secret");
+    const prepareBefore = outageCommerce.calls.filter((call) => call.route === "prepare").length;
+    failReads = true;
+    const outageResult = await addToServerCart(playgroundContext(outageCommerce, outageJar, bindings), { catalogItemId: "item_cap", quantity: 1 });
+    expect(outageResult).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(outageJar.jar.get(CART_COOKIE)).toBe("cap1.secret");
+    expect(outageCommerce.calls.filter((call) => call.route === "prepare").length).toBe(prepareBefore);
+
+    // 4. Non-playground outage also fails closed without rotating the cart cookie.
+    const prodJar = fakeCookies({ [CART_COOKIE]: "cap1.secret" });
+    const prodOutage = await addToServerCart(context(outageCommerce, prodJar), { catalogItemId: "item_cap", quantity: 1 });
+    expect(prodOutage).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(prodJar.jar.get(CART_COOKIE)).toBe("cap1.secret");
   });
 });
