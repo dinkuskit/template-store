@@ -44,6 +44,7 @@ export const PLAYGROUND_SEED_VERSION = 1;
 export interface PlaygroundSeedMarker {
   version: number;
   connected: boolean;
+  commerceId?: string;
 }
 
 const SAFE = /^[A-Za-z0-9_-]+$/;
@@ -161,14 +162,18 @@ export async function ensurePlaygroundDemoCatalog(
   const needsConnect = options.origin.startsWith("https://");
   const optionsRepo = new OptionsRepository(db);
   const marker = await optionsRepo.get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION);
-  if (marker && marker.version === seedVersion) {
+  if (marker && marker.version === seedVersion && marker.commerceId === PLAYGROUND_COMMERCE_ID) {
     if (!needsConnect || marker.connected) {
       return { created: [], connected: marker.connected };
     }
     // Catalog, settings, pages, and sample orders are already seeded; only retry Commerce Connect.
     const connected = await ensureCommerceConnected(options.runtime, options.origin);
     if (connected) {
-      await optionsRepo.set(PLAYGROUND_SEED_MARKER_OPTION, { version: seedVersion, connected: true });
+      await optionsRepo.set(PLAYGROUND_SEED_MARKER_OPTION, {
+        version: seedVersion,
+        connected: true,
+        commerceId: PLAYGROUND_COMMERCE_ID,
+      });
     }
     return { created: [], connected };
   }
@@ -200,7 +205,11 @@ export async function ensurePlaygroundDemoCatalog(
   }
   await ensurePlaygroundSampleOrders(db, skus);
 
-  await optionsRepo.set(PLAYGROUND_SEED_MARKER_OPTION, { version: seedVersion, connected });
+  await optionsRepo.set(PLAYGROUND_SEED_MARKER_OPTION, {
+    version: seedVersion,
+    connected,
+    commerceId: PLAYGROUND_COMMERCE_ID,
+  });
   return { created, connected };
 }
 
