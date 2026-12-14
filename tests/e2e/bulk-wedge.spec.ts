@@ -37,9 +37,10 @@ test("a product sold in pack sizes shows its volume pricing ladder and the picke
     details: [
       // The general lot: its report is a script address, which must never become a link.
       table("coa-general", [["Lot", "ISO-2611-A"], ["Tested", "2026-11-03"], ["Purity", "99.2%"], ["Lab", "North Ridge Labs"], ["Report", "javascript:alert(1)"]]),
-      // The 100g size's own lot, matched by its SKU.
+      // The 100g size's own lot, matched by its SKU. Its report address is as long as a lab's usually is, and
+      // the Specification table that also shows it must wrap it on a phone.
       table("coa-100g", [["Lot", "ISO-2611-C"], ["Tested", "2026-11-17"], ["Purity", "99.6%"], ["Lab", "North Ridge Labs"],
-        ["Report", "https://labs.example.test/coa/ISO-2611-C.pdf"], ["SKU", `${sku}-100G`]]),
+        ["Report", "https://labs.example.test/certificates/2026/north-ridge-labs/ISO-2611-C.pdf"], ["SKU", `${sku}-100G`]]),
     ],
   } } });
   expect(created.ok(), await created.text()).toBe(true);
@@ -136,7 +137,7 @@ test("a product sold in pack sizes shows its volume pricing ladder and the picke
     await expect(shown.locator("[data-coa-purity]")).toHaveText("Purity 99.6%");
     const report = shown.locator("[data-coa-report]");
     await expect(report).toContainText("View COA (PDF)");
-    await expect(report).toHaveAttribute("href", "https://labs.example.test/coa/ISO-2611-C.pdf");
+    await expect(report).toHaveAttribute("href", "https://labs.example.test/certificates/2026/north-ridge-labs/ISO-2611-C.pdf");
     await expect(report).toHaveAttribute("rel", "noopener noreferrer");
     await shown.locator("summary").click();
     await expect(shown.locator("[data-coa-tested] time")).toHaveAttribute("datetime", "2026-11-17");

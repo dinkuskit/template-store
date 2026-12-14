@@ -413,9 +413,10 @@ const variantJsonLd = productJsonLd && linkedProduct && item && productName && v
   .product-details :global(.product-section__body){padding-bottom:1rem;line-height:1.6}
   .product-details :global(.product-specs h2){font-size:1.15rem;margin:0 0 .5rem}
   .product-details :global(.product-specs dl){display:grid;margin:0;border-top:1px solid var(--store-line)}
-  .product-details :global(.product-specs dl > div){display:grid;grid-template-columns:minmax(8rem,1fr) 2fr;gap:1rem;padding:.6rem 0;border-bottom:1px solid var(--store-line)}
+  .product-details :global(.product-specs dl > div){display:grid;grid-template-columns:minmax(8rem,1fr) minmax(0,2fr);gap:1rem;padding:.6rem 0;border-bottom:1px solid var(--store-line)}
   .product-details :global(.product-specs dt){font-weight:800}
-  .product-details :global(.product-specs dd){margin:0}
+  /* A long value with nowhere to break, such as a report address, wraps instead of widening the page. */
+  .product-details :global(.product-specs dd){margin:0;overflow-wrap:anywhere}
   .product-detail__price{display:flex;gap:.7rem;align-items:baseline;font-size:1.5rem}.product-detail__price[hidden]{display:none}.product-detail__price s{color:var(--store-muted)}
   .product-detail__status{font-size:1.25rem;font-weight:800;margin:2rem 0 .5rem}
   .product-detail__notice{line-height:1.5;color:var(--store-muted)}
