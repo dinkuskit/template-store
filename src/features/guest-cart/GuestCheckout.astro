@@ -57,6 +57,9 @@ const refused = (coupons?.results ?? []).filter((result): result is Extract<Coup
 const unchecked = coupons?.codes.filter((code) => !coupons.results.some((result) => result.code === code)) ?? [];
 const { view } = page;
 // Shown disabled until Commerce publishes the store's allowed shipping countries.
+const ENABLED_SHIPPING_COUNTRIES = [{ code: "US", name: "United States" }] as const;
+const singleShippingCountry = ENABLED_SHIPPING_COUNTRIES.length === 1 ? ENABLED_SHIPPING_COUNTRIES[0].code : null;
+const deliveryCountry = values ? value("delivery[country]").toUpperCase() : (singleShippingCountry ?? "");
 const COMING_SOON_SHIPPING_COUNTRIES = ["Canada", "United Kingdom", "Australia", "Germany", "France", "Japan"];
 // A billing address may be in every country, so its list holds each country the runtime names.
 const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
@@ -158,7 +161,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
         <legend>Checkout contact</legend>
         <p>Commerce uses your email for checkout. Every order needs a billing address; a delivery address is required only when the basket contains a physical item.</p>
         <label for="guest-cart-email">Email</label>
-        <input id="guest-cart-email" name="email" data-guest-cart-email type="email" maxlength="254" autocomplete="email" required value={value("email")} {...invalidAttrs("email")} />
+        <input id="guest-cart-email" name="email" data-guest-cart-email type="email" inputmode="email" maxlength="254" autocomplete="email" required value={value("email")} {...invalidAttrs("email")} />
         {fieldError("email") && <p id={errorId("email")} data-guest-cart-contact-error="email" role="alert">{fieldError("email")}</p>}
         {phoneField.visible && (
           <>
@@ -179,14 +182,14 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
             {address("delivery").map(({ field, label, auto, required }) => (
               <>
                 <label for={`guest-cart-delivery-${dataName(field)}`}>{label}{!required && <span> (optional)</span>}{field === "region" && <span> (required for United States delivery)</span>}</label>
-                <input id={`guest-cart-delivery-${dataName(field)}`} name={`delivery[${field}]`} {...{ [`data-guest-cart-delivery-${dataName(field)}`]: "" }} maxlength="200" autocomplete={`shipping ${auto}`} required={required} value={value(`delivery[${field}]`)} {...invalidAttrs(`delivery[${field}]`)} />
+                <input id={`guest-cart-delivery-${dataName(field)}`} name={`delivery[${field}]`} {...{ [`data-guest-cart-delivery-${dataName(field)}`]: "" }} maxlength="200" autocomplete={`shipping ${auto}`} inputmode={field === "postalCode" && singleShippingCountry === "US" ? "numeric" : undefined} required={required} value={value(`delivery[${field}]`)} {...invalidAttrs(`delivery[${field}]`)} />
                 {fieldError(`delivery[${field}]`) && <p id={errorId(`delivery[${field}]`)} data-guest-cart-contact-error={`delivery-${dataName(field)}`} role="alert">{fieldError(`delivery[${field}]`)}</p>}
               </>
             ))}
             <label for="guest-cart-delivery-country">Country</label>
             <select id="guest-cart-delivery-country" name="delivery[country]" data-guest-cart-delivery-country autocomplete="shipping country" required {...invalidAttrs("delivery[country]")}>
               <option value="">Select a country</option>
-              <option value="US" selected={value("delivery[country]").toUpperCase() === "US"}>United States</option>
+              {ENABLED_SHIPPING_COUNTRIES.map(({ code, name }) => <option value={code} selected={deliveryCountry === code}>{name}</option>)}
               {COMING_SOON_SHIPPING_COUNTRIES.map((name) => <option value="" disabled>{name} (coming soon)</option>)}
             </select>
             {fieldError("delivery[country]") && <p id={errorId("delivery[country]")} data-guest-cart-contact-error="delivery-country" role="alert">{fieldError("delivery[country]")}</p>}
@@ -417,6 +420,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
   @media(max-width:54rem){
     .guest-checkout-grid{grid-template-columns:1fr}
   }
+  .guest-cart-billing-same:has([data-guest-cart-billing-same]:checked)+[data-guest-cart-billing]{display:none}
 </style>
 <script>
   import { hydrateServerCheckout } from "./checkout-script.ts";
