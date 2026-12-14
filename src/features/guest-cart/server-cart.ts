@@ -679,6 +679,19 @@ export async function startServerCheckout(
     }
     return failure(answer.code, extra);
   }
+  // D8 post-start read elimination: skip the redundant readServerCart when the answer
+  // already tells us the terminal state of the cart.
+  if (answer.checkout.state === "paid") {
+    // Zero-dollar or free checkout: cart is now empty; reset the count cookie.
+    syncCount(ctx, 0);
+    return { ok: true, cart: emptyCart(), checkout: answer.checkout };
+  }
+  if (answer.checkout.redirectUrl) {
+    // Open payment redirect: the cart is held during payment; no need to re-read it.
+    // Only sync the count when Commerce returns the cart; otherwise leave the existing count intact.
+    if (answer.cart) syncCount(ctx, answer.cart.itemCount);
+    return { ok: true, cart: answer.cart ?? emptyCart(), checkout: answer.checkout };
+  }
   const read = await readServerCart(ctx);
   return { ok: true, cart: read.cart ?? emptyCart(), checkout: answer.checkout };
 }

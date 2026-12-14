@@ -11,6 +11,7 @@ import {
 import {
   cartErrorText,
   cartKeyId,
+  readCartKey,
   readContactRequirements,
   readServerCart,
   type ServerCartContext,
@@ -49,27 +50,14 @@ export function openPaymentUrl(result: ServerCartResult): string | null {
   }
 }
 
-/**
- * Everything /cart and /checkout draw on the server: the cart from Commerce, each line's current name, photo and
- * price from Commerce's catalog, and the notes a plain form redirect leaves in the query.
- */
-export async function loadServerCartPage(ctx: ServerCartContext, checkoutAdmitted: boolean): Promise<ServerCartPage> {
-  const result = await readServerCart(ctx);
+function buildServerCartPage(
+  ctx: ServerCartContext,
+  result: ServerCartResult,
+  snapshots: readonly GuestCartCatalogSnapshot[] | null,
+  snapshotFailed: boolean,
+  checkoutAdmitted: boolean,
+): ServerCartPage {
   const lines = result.cart?.lines ?? [];
-  let snapshots: GuestCartCatalogSnapshot[] | null = [];
-  let snapshotFailed = false;
-  if (lines.length) {
-    try {
-      snapshots = projectGuestCartCatalogSnapshots(await readCommerceCatalogSnapshots(
-        lines.map((line) => line.catalogItemId),
-        { runtime: ctx.locals.emdash as never, request: ctx.request },
-      ));
-      snapshotFailed = snapshots === null;
-    } catch {
-      snapshots = null;
-      snapshotFailed = true;
-    }
-  }
   const view = presentGuestCart({
     intent: { version: GUEST_CART_VERSION, lines: lines.map((line) => ({ id: line.catalogItemId, quantity: line.quantity })) },
     snapshots,
@@ -95,6 +83,30 @@ export async function loadServerCartPage(ctx: ServerCartContext, checkoutAdmitte
   };
 }
 
+/**
+ * Everything /cart and /checkout draw on the server: the cart from Commerce, each line's current name, photo and
+ * price from Commerce's catalog, and the notes a plain form redirect leaves in the query.
+ */
+export async function loadServerCartPage(ctx: ServerCartContext, checkoutAdmitted: boolean): Promise<ServerCartPage> {
+  const result = await readServerCart(ctx);
+  const lines = result.cart?.lines ?? [];
+  let snapshots: GuestCartCatalogSnapshot[] | null = [];
+  let snapshotFailed = false;
+  if (lines.length) {
+    try {
+      snapshots = projectGuestCartCatalogSnapshots(await readCommerceCatalogSnapshots(
+        lines.map((line) => line.catalogItemId),
+        { runtime: ctx.locals.emdash as never, request: ctx.request },
+      ));
+      snapshotFailed = snapshots === null;
+    } catch {
+      snapshots = null;
+      snapshotFailed = true;
+    }
+  }
+  return buildServerCartPage(ctx, result, snapshots, snapshotFailed, checkoutAdmitted);
+}
+
 export type CheckoutSsrData<TCouponBox> = Readonly<{
   checkoutAdmission: GuestCheckoutAdmission;
   effectiveAdmission: GuestCheckoutAdmission;
@@ -108,6 +120,9 @@ export type CheckoutSsrData<TCouponBox> = Readonly<{
  * Loads everything GET/POST /checkout needs before rendering or handling a form post:
  * Commerce checkout admission, the server cart + catalog snapshots, contact phone requirements,
  * and whether the Coupons plugin box is available.
+ *
+ * D8 SSR overlap: admission, readServerCart, and loadCouponBox run in parallel (wave 1 = 15 ms),
+ * then catalog snapshots (wave 2 = 15 ms, only when cart is non-empty), dropping depth to <= 2.
  */
 export async function loadGuestCheckoutSsrData<TCouponBox>(input: Readonly<{
   cartContext: ServerCartContext;
@@ -117,21 +132,80 @@ export async function loadGuestCheckoutSsrData<TCouponBox>(input: Readonly<{
   loadCouponBox: () => Promise<TCouponBox>;
 }>): Promise<CheckoutSsrData<TCouponBox>> {
   const { cartContext, playgroundAdmission, couponsOff, loadAdmission, loadCouponBox } = input;
-  const checkoutAdmission = await (loadAdmission
-    ? loadAdmission()
-    : acquireGuestCheckoutAdmission({
-        runtime: cartContext.locals.emdash as never,
-        request: cartContext.request,
-      }).catch(() => null));
+
+  // Skip the couponBox subrequest when no cart key exists: readServerCart will exit synchronously
+  // with NO_CART and coupons will always be couponsOff, so the subrequest is wasted.
+  const hasCartKey = Boolean(readCartKey(cartContext.cookies));
+
+  // Wave 1: admission + readServerCart + couponBox in parallel (depth 1 → 15 ms).
+  const [admissionSettled, cartSettled, couponSettled] = await Promise.allSettled([
+    loadAdmission
+      ? loadAdmission()
+      : acquireGuestCheckoutAdmission({
+          runtime: cartContext.locals.emdash as never,
+          request: cartContext.request,
+        }).catch(() => null),
+    readServerCart(cartContext),
+    hasCartKey ? loadCouponBox() : Promise.resolve(couponsOff),
+  ]);
+
+  const checkoutAdmission: GuestCheckoutAdmission =
+    admissionSettled.status === "fulfilled" ? admissionSettled.value : null;
   const effectiveAdmission = playgroundAdmission ?? checkoutAdmission;
   const admitted = Boolean(effectiveAdmission);
-  const page = await loadServerCartPage(cartContext, admitted);
-  const contactRequirements = !page.view.empty && !page.paymentHeld
-    ? await readContactRequirements(cartContext, {
-        fromReadiness: checkoutAdmission?.contactRequirements,
-        readinessChecked: Boolean(checkoutAdmission),
-      })
-    : DEFAULT_CONTACT_REQUIREMENTS;
-  const coupons = !page.view.empty && !page.paymentHeld ? await loadCouponBox() : couponsOff;
+
+  const rawResult: ServerCartResult =
+    cartSettled.status === "fulfilled"
+      ? cartSettled.value
+      : { ok: false, error: { code: "UNAVAILABLE", message: cartErrorText("UNAVAILABLE") } };
+
+  const lines = rawResult.cart?.lines ?? [];
+  const isPaymentHeld = paymentHoldsCart(rawResult);
+
+  // readinessChecked=true whenever the admission wave ran (even if it returned null/unavailable),
+  // so readContactRequirements skips the duplicate readiness subrequest on the admitted=false path.
+  const readinessChecked = admissionSettled.status === "fulfilled";
+
+  // Wave 2: catalog snapshots + contactRequirements in parallel.
+  // - For admitted=true: contactRequirements is instant (fromReadiness populated) → no extra wave.
+  // - For admitted=false non-empty non-held: catalog + callCommerce("prepare") run together,
+  //   collapsing what was previously depth 3 (45 ms) in production to depth 2 (30 ms).
+  let snapshots: GuestCartCatalogSnapshot[] | null = [];
+  let snapshotFailed = false;
+  let contactRequirements: GuestCheckoutContactRequirements = DEFAULT_CONTACT_REQUIREMENTS;
+
+  if (lines.length) {
+    const [snapSettled, contactSettled] = await Promise.allSettled([
+      readCommerceCatalogSnapshots(
+        lines.map((line) => line.catalogItemId),
+        { runtime: cartContext.locals.emdash as never, request: cartContext.request },
+      ),
+      !isPaymentHeld
+        ? readContactRequirements(cartContext, {
+            fromReadiness: checkoutAdmission?.contactRequirements,
+            readinessChecked,
+          })
+        : Promise.resolve(DEFAULT_CONTACT_REQUIREMENTS),
+    ]);
+    if (snapSettled.status === "fulfilled") {
+      snapshots = projectGuestCartCatalogSnapshots(snapSettled.value);
+      snapshotFailed = snapshots === null;
+    } else {
+      snapshots = null;
+      snapshotFailed = true;
+    }
+    if (contactSettled.status === "fulfilled") {
+      contactRequirements = contactSettled.value;
+    }
+  }
+
+  const page = buildServerCartPage(cartContext, rawResult, snapshots, snapshotFailed, admitted);
+  const coupons =
+    !page.view.empty && !isPaymentHeld
+      ? couponSettled.status === "fulfilled"
+        ? couponSettled.value
+        : couponsOff
+      : couponsOff;
+
   return { checkoutAdmission, effectiveAdmission, admitted, page, contactRequirements, coupons };
 }
