@@ -26,29 +26,29 @@ const VALID_US_PHYSICAL = {
   billingSame: "on",
 };
 
-describe("Checkout UX friction cuts (D9-D12)", () => {
+describe("Checkout UX defaults, billing collapse, input hygiene, and client validation", () => {
   const astroSrc = readFileSync(resolve("src/features/guest-cart/GuestCheckout.astro"), "utf8");
 
-  it("D9: pre-selects US on fresh single-country checkout while preserving posted/restored values", () => {
+  it("pre-selects US on fresh single-country checkout while preserving posted/restored values", () => {
     expect(astroSrc).toContain("const singleShippingCountry = ENABLED_SHIPPING_COUNTRIES.length === 1");
     expect(astroSrc).toContain('const deliveryCountry = values ? value("delivery[country]").toUpperCase() : (singleShippingCountry ?? "");');
     expect(astroSrc).toContain('<option value="">Select a country</option>');
   });
 
-  it("D10: collapses same-as-shipping billing from first paint via CSS :has() without server hidden attribute", () => {
+  it("collapses same-as-shipping billing from first paint via CSS :has() without server hidden attribute", () => {
     expect(astroSrc).toContain(".guest-cart-billing-same:has([data-guest-cart-billing-same]:checked)+[data-guest-cart-billing]{display:none}");
     // Must not use a server-rendered hidden attribute on the billing fieldset (preserves JS-off separate billing)
     expect(astroSrc).not.toMatch(/data-guest-cart-billing[^>]*\bhidden=/);
   });
 
-  it("D11: applies inputmode=email and US-only inputmode=numeric while preserving type=text for leading-zero ZIPs", () => {
+  it("applies inputmode=email and US-only inputmode=numeric while preserving type=text for leading-zero ZIPs", () => {
     expect(astroSrc).toContain('type="email" inputmode="email"');
     expect(astroSrc).toContain('inputmode={field === "postalCode" && singleShippingCountry === "US" ? "numeric" : undefined}');
     // Billing postalCode must remain international-safe without numeric inputmode
     expect(astroSrc).not.toMatch(/name=\{`billing\[\$\{field\}\]`\}[^>]*inputmode=/);
   });
 
-  it("D12 positive rejection corpus: blocks every invalid Start/Pay case and stays a strict subset of server rejection", () => {
+  it("positive rejection corpus: blocks every invalid Start/Pay case and stays a strict subset of server rejection", () => {
     const serverUsZipRe = /^(?:\d{5}(?:-\d{4})?|\d{9})$/u;
     const positiveRejectionCases: Array<{
       name: string;
@@ -90,7 +90,7 @@ describe("Checkout UX friction cuts (D9-D12)", () => {
     }
   });
 
-  it("D11/D12 acceptance corpus: accepts leading-zero US ZIP, ZIP+4 hyphenated and hyphenless, full state names, and separate billing", () => {
+  it("acceptance corpus: accepts leading-zero US ZIP, ZIP+4 hyphenated and hyphenless, full state names, and separate billing", () => {
     const validCases = [
       { name: "leading-zero 5-digit ZIP", data: { ...VALID_US_PHYSICAL, "delivery[postalCode]": "02138" }, needsDelivery: true, requirePhone: false },
       { name: "hyphenated ZIP+4", data: { ...VALID_US_PHYSICAL, "delivery[postalCode]": "02138-1234" }, needsDelivery: true, requirePhone: false },
@@ -133,7 +133,7 @@ describe("Checkout UX friction cuts (D9-D12)", () => {
     }
   });
 
-  it("D12: coupon apply and remove submitters bypass Pay/Start client validation", () => {
+  it("coupon apply and remove submitters bypass Pay/Start client validation", () => {
     const fakeApply = { matches: (sel: string) => sel === "[data-guest-cart-coupon-apply]", getAttribute: () => null } as unknown as HTMLElement;
     const fakeRemove = { matches: () => false, getAttribute: (n: string) => (n === "name" ? "couponRemove" : null) } as unknown as HTMLElement;
     const fakePay = { matches: () => false, getAttribute: () => null } as unknown as HTMLElement;

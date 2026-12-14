@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  COMMERCE_REGISTRY_RUNTIME_ID,
   GUEST_CHECKOUT_CAPABILITY_HEADER,
   GUEST_CHECKOUT_PROJECTION_SCHEMA,
 } from "../../src/features/guest-cart/index.js";
@@ -226,7 +225,7 @@ const VALID_CONTACT = {
   billing: { name: "Ada", line1: "1 Main St", city: "Asheville", region: "NC", postalCode: "28801", country: "US" },
 };
 
-describe("Checkout SSR & Start virtual-clock benchmark + oracle (D8)", () => {
+describe("Checkout SSR & Start virtual-clock benchmark and equivalence", () => {
   it("verifies equivalence across deterministic and randomized completion schedules", async () => {
     resetContactRequirementsCacheForTest();
     // 1. Populated cart SSR + open-payment start

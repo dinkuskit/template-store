@@ -679,8 +679,8 @@ export async function startServerCheckout(
     }
     return failure(answer.code, extra);
   }
-  // D8 post-start read elimination: skip the redundant readServerCart when the answer
-  // already tells us the terminal state of the cart.
+  // Skip the redundant readServerCart when the start answer already tells us
+  // the terminal state of the cart.
   if (answer.checkout.state === "paid") {
     // Zero-dollar or free checkout: cart is now empty; reset the count cookie.
     syncCount(ctx, 0);

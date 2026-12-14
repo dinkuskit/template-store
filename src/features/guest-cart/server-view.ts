@@ -121,8 +121,8 @@ export type CheckoutSsrData<TCouponBox> = Readonly<{
  * Commerce checkout admission, the server cart + catalog snapshots, contact phone requirements,
  * and whether the Coupons plugin box is available.
  *
- * D8 SSR overlap: admission, readServerCart, and loadCouponBox run in parallel (wave 1 = 15 ms),
- * then catalog snapshots (wave 2 = 15 ms, only when cart is non-empty), dropping depth to <= 2.
+ * Overlaps admission, readServerCart, and loadCouponBox in parallel (wave 1),
+ * then loads catalog snapshots and contact requirements (wave 2, only when cart is non-empty).
  */
 export async function loadGuestCheckoutSsrData<TCouponBox>(input: Readonly<{
   cartContext: ServerCartContext;
