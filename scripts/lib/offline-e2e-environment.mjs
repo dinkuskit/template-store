@@ -78,8 +78,15 @@ export function buildOfflineE2EEnvironment(inherited, options, resolve = resolve
   const pairedReviews = validated.profile === "proof"
     ? resolveReviews({ [PAIRED_REVIEWS_DIR_ENV]: inherited?.[PAIRED_REVIEWS_DIR_ENV] }, validated.root) ?? ""
     : "";
+  // The proof store turns on the bulk pieces' two store settings (src/features/bulk-wedge), so the browser
+  // tests see the cart's free-shipping progress bar and the ladder's quote link; the shipping store sets
+  // neither and shows neither.
+  const bulkWedge = validated.profile === "proof"
+    ? { DINKUS_FREE_SHIPPING_OVER_MINOR: "7500", DINKUS_WHOLESALE_QUOTE_URL: "mailto:wholesale@example.test" }
+    : {};
   return {
     ...env,
+    ...bulkWedge,
     ASTRO_DEV_BACKGROUND: "0",
     DINKUS_PROOF_MODE: validated.profile === "proof" ? "1" : "0",
     DINKUS_STOREFRONT_PROFILE: validated.profile,

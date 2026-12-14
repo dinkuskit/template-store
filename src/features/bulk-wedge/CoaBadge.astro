@@ -1,0 +1,69 @@
+---
+import type { CoaBadgeView } from "./coa.js";
+
+interface Props {
+  view: CoaBadgeView;
+}
+
+// Every lot is drawn on the server and the one for the first selection is shown; the script only swaps which
+// lot shows when the shopper picks another variant. The details open without script.
+const { view } = Astro.props;
+const shown = view.entries.some((entry) => entry.active);
+---
+<aside class="coa-badge" data-coa-badge aria-label="Certificate of analysis" hidden={!shown}>
+  {view.entries.map(({ record, memberIds, general, active }) => (
+    <div
+      class="coa-badge__record"
+      data-coa-record
+      data-coa-lot={record.lot}
+      data-coa-members={memberIds.join(" ")}
+      data-coa-general={String(general)}
+      hidden={!active}
+    >
+      <p class="coa-badge__line">
+        <span class="coa-badge__mark">COA</span>
+        <span data-coa-lot-text>Lot {record.lot}</span>
+        {record.purity && <span data-coa-purity>{record.purity.label} {record.purity.value}</span>}
+      </p>
+      {record.report && (
+        <a class="coa-badge__report" href={record.report.href} target="_blank" rel="noopener noreferrer" data-coa-report>
+          {record.report.pdf ? "View COA (PDF)" : "View COA"}<span class="sr-only"> for lot {record.lot}, opens in a new tab</span>
+        </a>
+      )}
+      <details class="coa-badge__drawer" data-coa-drawer>
+        <summary>Batch details</summary>
+        <dl>
+          <div><dt>Lot</dt><dd>{record.lot}</dd></div>
+          {record.tested && (
+            <div>
+              <dt>Tested</dt>
+              <dd data-coa-tested>{record.tested.iso ? <time datetime={record.tested.iso}>{record.tested.text}</time> : record.tested.text}</dd>
+            </div>
+          )}
+          {record.purity && <div><dt>{record.purity.label}</dt><dd>{record.purity.value}</dd></div>}
+          {record.lab && <div><dt>Lab</dt><dd data-coa-lab>{record.lab}</dd></div>}
+          {record.sku && <div><dt>SKU</dt><dd>{record.sku}</dd></div>}
+        </dl>
+      </details>
+    </div>
+  ))}
+</aside>
+<style>
+  .coa-badge{margin:1rem 0 0;padding:.7rem .85rem;border:var(--store-border-width) solid var(--store-line);border-radius:var(--store-radius-card);background:var(--store-surface);color:var(--store-ink);min-width:0;overflow-wrap:anywhere}
+  .coa-badge[hidden],.coa-badge__record[hidden]{display:none}
+  .coa-badge__record{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .9rem}
+  .coa-badge__line{display:flex;flex-wrap:wrap;align-items:center;gap:.3rem .7rem;margin:0;font-size:.95rem}
+  .coa-badge__mark{padding:.1rem .45rem;border-radius:var(--store-radius-pill);background:var(--store-stock);color:var(--store-stock-ink);font-family:var(--font-mono);font-size:.8rem;font-weight:800;letter-spacing:.06em}
+  .coa-badge__report{display:inline-flex;align-items:center;min-height:44px;color:var(--store-ink);font-weight:800;text-underline-offset:.2em}
+  .coa-badge__drawer{flex-basis:100%}
+  summary{display:inline-flex;align-items:center;min-height:44px;color:var(--store-muted);font-weight:700;cursor:pointer}
+  dl{display:grid;margin:.25rem 0 0;border-top:1px solid var(--store-line)}
+  dl > div{display:grid;grid-template-columns:minmax(6rem,1fr) 2fr;gap:1rem;padding:.45rem 0;border-bottom:1px solid var(--store-line)}
+  dt{font-weight:800}
+  dd{margin:0}
+  .coa-badge__report:focus-visible,summary:focus-visible{outline:3px solid var(--store-focus-ring);outline-offset:2px}
+</style>
+<script>
+  import { hydrateCoaBadge } from "./coa-client.ts";
+  hydrateCoaBadge();
+</script>

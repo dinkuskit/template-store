@@ -1,0 +1,66 @@
+---
+import type { ReorderView } from "./reorder.js";
+
+interface Props {
+  view: ReorderView;
+  /** The order number and email the buyer just looked the order up with; the button posts them again. */
+  orderNumber: string;
+  email: string;
+  /** Why the last try to add the order did not go through. */
+  error?: string | null | undefined;
+}
+
+// A plain server form, like the lookup above it: the button posts the same order number and email back to
+// /track-order, which finds the order again and adds its lines itself. The browser never names an item or a price.
+const { view, orderNumber, email, error = null } = Astro.props;
+---
+<section class="reorder-card" data-reorder-card aria-labelledby="reorder-card-title">
+  <h2 id="reorder-card-title">Order it again</h2>
+  <p class="reorder-card__intro">Today's prices and stock for what was in this order.</p>
+  {error && <p class="reorder-card__alert" data-reorder-error role="alert">{error}</p>}
+  <ul class="reorder-card__lines" data-reorder-lines>
+    {view.lines.map((line) => (
+      <li data-reorder-line={line.id} data-reorder-addable={String(line.addable)} data-reorder-price-change={line.priceChange}>
+        <span class="reorder-card__item">
+          {line.name} × {line.quantity}
+          {line.options && <small data-reorder-line-options>{line.options}</small>}
+          {line.paidText && <small data-reorder-line-paid>Paid {line.paidText} each</small>}
+          {line.quantityNote && <small data-reorder-line-limit>{line.quantityNote}</small>}
+        </span>
+        <span class="reorder-card__flags">
+          {line.priceNote && <span class="reorder-card__flag" data-reorder-price-note={line.priceChange}>{line.priceNote}</span>}
+          {line.stockNote && <span class="reorder-card__flag" data-reorder-stock-note={line.addable ? "buyable" : "blocked"}>{line.stockNote}</span>}
+        </span>
+      </li>
+    ))}
+  </ul>
+  {view.estimateText && <p class="reorder-card__estimate" data-reorder-estimate>Today's price for these items <strong>{view.estimateText}</strong></p>}
+  {view.note && <p class="reorder-card__note" data-reorder-note>{view.note}</p>}
+  <form method="post" action="/track-order?reorder=1" data-reorder-form>
+    <input type="hidden" name="orderNumber" value={orderNumber} />
+    <input type="hidden" name="email" value={email} />
+    <button type="submit" data-reorder-submit disabled={!view.canReorder}>{view.buttonLabel}</button>
+  </form>
+</section>
+<style>
+  .reorder-card{width:min(40rem,calc(100% - 2rem));box-sizing:border-box;margin:0 auto 3rem;padding:clamp(1.25rem,3vw,2rem);border:var(--store-border-width) solid var(--store-ink-border);border-radius:var(--store-radius-card);background:var(--store-surface);box-shadow:4px 4px 0 var(--store-shadow);overflow-wrap:anywhere}
+  h2{margin:0 0 .4rem;font-size:1.4rem;letter-spacing:-.02em}
+  p{line-height:1.6}
+  .reorder-card__intro,.reorder-card__note{margin:0 0 .75rem;color:var(--store-muted)}
+  .reorder-card__alert{margin:0 0 .75rem;padding:.8rem 1rem;border-radius:.6rem;background:var(--store-alert);color:var(--store-alert-ink)}
+  .reorder-card__lines{list-style:none;margin:0 0 1rem;padding:0;border-top:1px solid var(--store-line)}
+  .reorder-card__lines li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.4rem 1rem;padding:.75rem 0;border-bottom:1px solid var(--store-line)}
+  .reorder-card__lines li[data-reorder-addable="false"] .reorder-card__item{color:var(--store-muted)}
+  .reorder-card__item{min-width:0;font-weight:700}
+  small{display:block;margin-top:.2rem;color:var(--store-muted);font-weight:400}
+  .reorder-card__flags{display:flex;flex-wrap:wrap;align-items:flex-start;gap:.4rem}
+  .reorder-card__flag{padding:.15rem .5rem;border-radius:var(--store-radius-pill);font-size:.85rem;font-weight:800;font-variant-numeric:tabular-nums}
+  [data-reorder-price-note="up"],[data-reorder-stock-note="buyable"]{background:var(--store-backorder);color:var(--store-backorder-ink)}
+  [data-reorder-price-note="down"]{background:var(--store-stock);color:var(--store-stock-ink)}
+  [data-reorder-stock-note="blocked"]{background:var(--store-alert);color:var(--store-alert-ink)}
+  .reorder-card__estimate{display:flex;justify-content:space-between;gap:1rem;margin:0 0 .75rem;font-variant-numeric:tabular-nums}
+  .reorder-card__estimate strong{font-family:var(--font-mono)}
+  button{min-height:44px;padding:.7rem 1.2rem;border:var(--store-border-width) solid var(--dinkus-action-background);border-radius:.4rem;background:var(--dinkus-action-background);color:var(--dinkus-action-color);font:inherit;font-weight:800;cursor:pointer}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  button:focus-visible{outline:3px solid var(--store-focus-ring);outline-offset:2px}
+</style>

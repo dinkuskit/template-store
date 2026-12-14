@@ -10,6 +10,9 @@ import { isCheckoutEnabled, playgroundCheckoutAdmission, showsSandboxCheckoutNot
 import { playgroundCheckoutConfigured, playgroundEnvOf } from "../features/playground-checkout/payments-port.js";
 import { isDemoCatalogProfile } from "../features/playground/demo-products.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
+import { FreeShippingProgress } from "../features/bulk-wedge/ui.ts";
+import { freeShippingProgressView, readBulkWedgeConfig } from "../features/bulk-wedge/index.js";
+import { GUEST_CART_VERSION, presentGuestCheckoutBreakdown } from "../features/guest-cart/index.js";
 import "../features/store-shell/global.css";
 
 const profile = readStorefrontProfile();
@@ -32,6 +35,23 @@ const cartPage = await loadServerCartPage(
   { locals: Astro.locals, request: Astro.request, url: Astro.url, cookies: Astro.cookies },
   Boolean(cartAdmission),
 );
+// The free-shipping progress bar (src/features/bulk-wedge), drawn only when the store set an amount, the cart's
+// subtotal is confirmed and every line can be bought: a sold-out line counts toward the subtotal shown but
+// never toward an order. The subtotal is the same sum the cart shows, from Commerce's catalog prices.
+const freeShippingOverMinor = readBulkWedgeConfig().freeShippingOverMinor;
+const freeShipping = freeShippingOverMinor && cartPage.view.subtotalText && cartPage.view.lines.every((line) => line.sellable)
+  ? freeShippingProgressView({
+      subtotalMinor: presentGuestCheckoutBreakdown({
+        intent: {
+          version: GUEST_CART_VERSION,
+          lines: (cartPage.result.cart?.lines ?? []).map((line) => ({ id: line.catalogItemId, quantity: line.quantity })),
+        },
+        snapshots: cartPage.snapshots,
+      }).subtotalMinor,
+      thresholdMinor: freeShippingOverMinor,
+      needsDelivery: cartPage.view.needsDelivery,
+    })
+  : null;
 ---
 <!doctype html>
 <html lang="en">
@@ -45,7 +65,9 @@ const cartPage = await loadServerCartPage(
     <StoreHeader profile={profile} />
     <main id="main-content" tabindex="-1">
       {sandboxCheckout && <SandboxCheckoutNotice />}
-      <GuestCart checkoutAdmission={cartAdmission} page={cartPage} />
+      <GuestCart checkoutAdmission={cartAdmission} page={cartPage}>
+        <FreeShippingProgress slot="after-subtotal" view={freeShipping} />
+      </GuestCart>
     </main>
     <StoreFooter profile={profile} />
   </body>

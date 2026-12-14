@@ -1,9 +1,8 @@
-import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
-import { COMMERCE_ID } from "./helpers/product-page";
+import { commerceRows, seedPaidOrders } from "./helpers/paid-orders";
 
 const proofRoot = resolve("runs/order-lookup-20261122/browser");
 
@@ -120,40 +119,6 @@ for (const preset of ["aizome", "forest", "cobalt"]) for (const theme of ["light
   });
 }
 
-// Paid orders as Commerce's paid-order receiver stores them ({ paidOrder, emailKey, number, revision }), written into
-// the installed Commerce's own storage (its Registry runtime id), so the page reads them through the real route.
-const COMMERCE_RUNTIME_ID = COMMERCE_ID;
-const DATABASE = ".artifacts/e2e/content.db";
-const sql = (value: string) => `'${value.replaceAll("'", "''")}'`;
-const sqlite = (statement: string) => execFileSync("sqlite3", ["-json", DATABASE, statement], { encoding: "utf8" });
-const rows = <T>(statement: string): T[] => { const out = sqlite(statement).trim(); return out ? JSON.parse(out) as T[] : []; };
-const usd = (minor: string) => ({ currency: "USD", minor });
-function paidOrderRow(orderId: string, number: number, email: string, name: string) {
-  return {
-    number, revision: 1, emailKey: email.toLowerCase(),
-    paidOrder: {
-      schema: "dinkuskit.commerce.paid-order/v1", orderId, receiptId: `rcpt-${orderId}`, attemptId: `attempt-${orderId}`,
-      paymentId: `pi_${orderId}`, paidAt: "2026-11-01T15:00:00.000Z", mode: "test",
-      lines: [{ catalogItemId: "item-hat", quantity: 2, name: "Red hat", unitPrice: usd("1200") }], total: usd("2400"),
-      contactSnapshot: { schema: "dinkuskit.commerce.checkout-contact/v1", requirePhoneNumber: false, revision: null,
-        contact: { email, phone: "555-0100", delivery: { name, line1: "1 Lookup Way", city: "Springfield", region: "IL", postalCode: "62701", country: "US" } } },
-    },
-  };
-}
-
-function seedPaidOrders(orders: { id: string; number: number; email: string; name: string }[]) {
-  // Playwright global setup has already warmed the installed Commerce and seeded its catalog.
-  const columns = rows<{ name: string }>("PRAGMA table_info(_plugin_storage)").map((c) => c.name);
-  const now = new Date().toISOString();
-  for (const order of orders) {
-    const row: Record<string, string> = { plugin_id: COMMERCE_RUNTIME_ID, collection: "orders", id: order.id,
-      data: JSON.stringify(paidOrderRow(order.id, order.number, order.email, order.name)), created_at: now, updated_at: now,
-      ...(columns.includes("revision") ? { revision: crypto.randomUUID() } : {}) };
-    const keys = Object.keys(row).filter((key) => columns.includes(key));
-    sqlite(`INSERT INTO _plugin_storage (${keys.join(",")}) VALUES (${keys.map((key) => sql(row[key]!)).join(",")})`);
-  }
-}
-
 async function lookUp(page: Page, orderNumber: string, email: string) {
   await page.goto("/track-order");
   await page.getByLabel("Order number").fill(orderNumber);
@@ -213,8 +178,7 @@ test("the installed Commerce finds one order for its number and email, and limit
   expect(await page.content()).not.toContain("Sam Shopper");
   await page.screenshot({ path: resolve(root, "limited.png"), fullPage: true });
   trace.push({ step: "right pair after 5 wrong tries", orderNumber: String(sam.number), email: sam.email, status: 429 });
-  const guesses = rows<{ data: string }>(`SELECT data FROM _plugin_storage WHERE plugin_id = ${sql(COMMERCE_RUNTIME_ID)} AND collection = 'order_lookup_guesses'`)
-    .map((row) => JSON.parse(row.data) as { tries?: number });
+  const guesses = commerceRows<{ tries?: number }>("order_lookup_guesses");
   expect(guesses.some((row) => row.tries === 5)).toBe(true);
   await writeFile(resolve(root, "trace.json"), JSON.stringify({ commerce: "installed Registry build", trace }, null, 2));
   console.log(JSON.stringify({ project: testInfo.project.name, trace }));

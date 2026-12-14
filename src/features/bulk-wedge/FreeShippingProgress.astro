@@ -1,0 +1,41 @@
+---
+import type { FreeShippingProgressView } from "./free-shipping.js";
+
+interface Props {
+  /** Null draws nothing: no free-shipping amount is set, or the cart's subtotal is not confirmed. */
+  view: FreeShippingProgressView | null;
+}
+
+// Both states draw the same box: one line of text, a bar of fixed height and the same small print. Only the
+// headline's words and the fill change between "away from" and "unlocked", so the cart below never moves. The
+// fill is scaled, not resized, for the same reason.
+const { view } = Astro.props;
+---
+{view && (
+  <div class="free-shipping" data-free-shipping data-free-shipping-state={view.state} data-free-shipping-remaining-minor={view.remainingMinor}>
+    <p class="free-shipping__message" data-free-shipping-message>{view.message}</p>
+    <div
+      class="free-shipping__track"
+      role="progressbar"
+      aria-label="Progress to free shipping"
+      aria-valuemin="0"
+      aria-valuemax="100"
+      aria-valuenow={String(view.percent)}
+      aria-valuetext={view.message}
+    >
+      <div class="free-shipping__fill" style={`--free-shipping-progress:${view.percent / 100}`}></div>
+    </div>
+    <p class="free-shipping__detail" data-free-shipping-detail>{view.detail}</p>
+  </div>
+)}
+<style>
+  .free-shipping{display:grid;gap:.4rem;max-width:32rem;margin:1rem 0 0;font-variant-numeric:tabular-nums}
+  .free-shipping__message{margin:0;min-height:1.5em;line-height:1.5;font-weight:800;color:var(--store-ink)}
+  /* On a narrow phone the longer headline can take two lines; both states keep room for two, so nothing moves. */
+  @media(max-width:24rem){.free-shipping__message{min-height:3em}}
+  .free-shipping__track{height:.6rem;border:var(--store-border-width) solid var(--store-ink-border);border-radius:var(--store-radius-pill);background:var(--store-surface-subtle);overflow:hidden}
+  .free-shipping__fill{height:100%;background:var(--store-accent);transform:scaleX(var(--free-shipping-progress,0));transform-origin:left center;transition:transform .3s ease}
+  .free-shipping[data-free-shipping-state="unlocked"] .free-shipping__fill{background:var(--store-stock-ink)}
+  .free-shipping__detail{margin:0;line-height:1.5;font-size:.85rem;color:var(--store-muted)}
+  @media(prefers-reduced-motion:reduce){.free-shipping__fill{transition:none}}
+</style>

@@ -39,6 +39,24 @@ export type OrderLookupView = Readonly<{
 
 export type OrderLookupForm = Readonly<{ orderNumber: string; email: string }>;
 
+/** One line of a found order as the buyer could order it again: the Commerce item, how many, and what one cost. */
+export type OrderReorderLine = Readonly<{
+  catalogItemId: string;
+  name: string;
+  options: string | null;
+  quantity: number;
+  /** USD minor units paid for one; null when the order was not priced in USD. */
+  paidUnitMinor: string | null;
+}>;
+
+// Kept beside each view, not on it: the page's order view stays exactly what it shows.
+const reorderLinesByView = new WeakMap<OrderLookupView, readonly OrderReorderLine[]>();
+
+/** The lines of an order `orderLookupView` produced, for ordering it again; empty for a view made elsewhere. */
+export function orderLookupReorderLines(order: OrderLookupView): readonly OrderReorderLine[] {
+  return reorderLinesByView.get(order) ?? [];
+}
+
 export type OrderLookupOutcome =
   | Readonly<{ ok: true; order: OrderLookupView }>
   | Readonly<{ ok: false; code: LookupCode; message: string; form: OrderLookupForm }>;
@@ -96,6 +114,7 @@ export function orderLookupView(value: unknown): OrderLookupView | null {
       !Array.isArray(order.lines) || order.lines.length > 100) return null;
   const choices = Array.isArray(order.choices) ? order.choices.map(record) : [];
   const lines: OrderLookupView["lines"][number][] = [];
+  const reorderLines: OrderReorderLine[] = [];
   for (const entry of order.lines) {
     const line = record(entry);
     const id = text(line?.catalogItemId), name = text(line?.name), unit = money(line?.unitPrice);
@@ -116,6 +135,13 @@ export function orderLookupView(value: unknown): OrderLookupView | null {
       options: options || null,
       amount: unit && Number.isSafeInteger(minor) ? amount({ currency: unit.currency, minor: String(minor) }) ?? "" : "",
     });
+    reorderLines.push({
+      catalogItemId: id,
+      name,
+      options: options || null,
+      quantity,
+      paidUnitMinor: unit && unit.currency === "USD" && /^\d{1,15}$/u.test(unit.minor) ? unit.minor : null,
+    });
   }
   const pricing = record(order.pricing);
   const shipping = record(pricing?.shipping);
@@ -129,7 +155,7 @@ export function orderLookupView(value: unknown): OrderLookupView | null {
   ] as const).flatMap(([label, shown]) => shown ? [{ label, amount: shown }] : []);
   const shipTo = delivery(order.delivery);
   const completed = order.status === "completed" ? record(order.completed) : null;
-  return {
+  const view: OrderLookupView = {
     number: String(order.number),
     status: order.status === "completed" ? "Completed" : "Processing",
     paidOn: paidOn(order.paidAt),
@@ -140,6 +166,8 @@ export function orderLookupView(value: unknown): OrderLookupView | null {
     carrier: text(completed?.carrier),
     tracking: text(completed?.tracking),
   };
+  reorderLinesByView.set(view, reorderLines);
+  return view;
 }
 
 function unwrap(body: unknown): unknown {

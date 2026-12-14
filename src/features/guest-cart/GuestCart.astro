@@ -65,6 +65,9 @@ const alertText = [page.error, view.snapshotError].filter(Boolean).join(" ");
     ))}
   </div>
   {view.subtotalText && <p class="guest-cart-subtotal" data-guest-cart-subtotal>Subtotal <strong data-guest-cart-subtotal-amount>{view.subtotalText}</strong></p>}
+  {/* The page may add a note under the subtotal, such as the free-shipping progress bar. It sits inside the body
+      the page script swaps, so it follows every cart change. */}
+  <slot name="after-subtotal" />
   <div class="guest-cart-checkout">
     {page.openPayment ? (
       <>
