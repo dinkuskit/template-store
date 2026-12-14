@@ -209,3 +209,36 @@ export async function loadGuestCheckoutSsrData<TCouponBox>(input: Readonly<{
 
   return { checkoutAdmission, effectiveAdmission, admitted, page, contactRequirements, coupons };
 }
+
+export type ShippingCountryOption = Readonly<{ code: string; name: string }>;
+
+/** Shown enabled until Commerce publishes the store's allowed shipping countries. */
+export const ENABLED_SHIPPING_COUNTRIES: readonly ShippingCountryOption[] = [
+  { code: "US", name: "United States" },
+];
+
+/**
+ * Resolves the selected delivery country: on a fresh checkout with a single enabled
+ * shipping country, pre-select that country; posted/restored form values always win.
+ */
+export function resolveDeliveryCountry(
+  values: Readonly<Record<string, string>> | null | undefined,
+  enabledCountries: readonly ShippingCountryOption[] = ENABLED_SHIPPING_COUNTRIES,
+): string {
+  if (values) return (values["delivery[country]"] ?? "").toUpperCase();
+  return enabledCountries.length === 1 ? enabledCountries[0]!.code : "";
+}
+
+/**
+ * Applies `inputmode="numeric"` only to delivery postal codes when shipping is US-only
+ * (keeping `type="text"` for leading-zero ZIPs and ZIP+4); billing and multi-country
+ * shipping stay alphanumeric.
+ */
+export function resolvePostalInputMode(
+  kind: "delivery" | "billing",
+  enabledCountries: readonly ShippingCountryOption[] = ENABLED_SHIPPING_COUNTRIES,
+): "numeric" | undefined {
+  return kind === "delivery" && enabledCountries.length === 1 && enabledCountries[0]!.code === "US"
+    ? "numeric"
+    : undefined;
+}

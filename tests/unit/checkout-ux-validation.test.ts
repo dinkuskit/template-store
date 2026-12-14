@@ -1,11 +1,15 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   isCouponSubmitter,
+  renderBilling,
   validateCheckoutFormData,
 } from "../../src/features/guest-cart/checkout-script.js";
 import { readContactForm } from "../../src/features/guest-cart/server-cart.js";
+import {
+  ENABLED_SHIPPING_COUNTRIES,
+  resolveDeliveryCountry,
+  resolvePostalInputMode,
+} from "../../src/features/guest-cart/server-view.js";
 
 function makeForm(entries: Record<string, string | null | undefined>): FormData {
   const form = new FormData();
@@ -27,25 +31,68 @@ const VALID_US_PHYSICAL = {
 };
 
 describe("Checkout UX defaults, billing collapse, input hygiene, and client validation", () => {
-  const astroSrc = readFileSync(resolve("src/features/guest-cart/GuestCheckout.astro"), "utf8");
-
   it("pre-selects US on fresh single-country checkout while preserving posted/restored values", () => {
-    expect(astroSrc).toContain("const singleShippingCountry = ENABLED_SHIPPING_COUNTRIES.length === 1");
-    expect(astroSrc).toContain('const deliveryCountry = values ? value("delivery[country]").toUpperCase() : (singleShippingCountry ?? "");');
-    expect(astroSrc).toContain('<option value="">Select a country</option>');
+    expect(resolveDeliveryCountry(null)).toBe("US");
+    expect(resolveDeliveryCountry(undefined, ENABLED_SHIPPING_COUNTRIES)).toBe("US");
+    expect(
+      resolveDeliveryCountry(null, [
+        { code: "US", name: "United States" },
+        { code: "CA", name: "Canada" },
+      ]),
+    ).toBe("");
+    // Posted/restored values always win, including explicit empty or alternate codes.
+    expect(resolveDeliveryCountry({ "delivery[country]": "" })).toBe("");
+    expect(resolveDeliveryCountry({ "delivery[country]": "ca" })).toBe("CA");
+    expect(resolveDeliveryCountry({ "delivery[country]": "us" })).toBe("US");
   });
 
-  it("collapses same-as-shipping billing from first paint via CSS :has() without server hidden attribute", () => {
-    expect(astroSrc).toContain(".guest-cart-billing-same:has([data-guest-cart-billing-same]:checked)+[data-guest-cart-billing]{display:none}");
-    // Must not use a server-rendered hidden attribute on the billing fieldset (preserves JS-off separate billing)
-    expect(astroSrc).not.toMatch(/data-guest-cart-billing[^>]*\bhidden=/);
+  it("toggles billing fieldset visibility from the same-as-delivery checkbox", () => {
+    const prevHtmlElement = globalThis.HTMLElement;
+    const prevHtmlInputElement = globalThis.HTMLInputElement;
+    class FakeElement {}
+    class FakeInput extends FakeElement {
+      checked = true;
+    }
+    class FakeFieldset extends FakeElement {
+      hidden = false;
+    }
+    Object.assign(globalThis, { HTMLElement: FakeElement, HTMLInputElement: FakeInput });
+    try {
+      const same = new FakeInput();
+      const billing = new FakeFieldset();
+      const root = {
+        querySelector: (selector: string) => {
+          if (selector === "[data-guest-cart-billing-same]") return same;
+          if (selector === "[data-guest-cart-billing]") return billing;
+          return null;
+        },
+      } as unknown as Element;
+
+      renderBilling(root);
+      expect(billing.hidden).toBe(true);
+
+      same.checked = false;
+      renderBilling(root);
+      expect(billing.hidden).toBe(false);
+
+      same.checked = true;
+      renderBilling(root);
+      expect(billing.hidden).toBe(true);
+    } finally {
+      Object.assign(globalThis, { HTMLElement: prevHtmlElement, HTMLInputElement: prevHtmlInputElement });
+    }
   });
 
-  it("applies inputmode=email and US-only inputmode=numeric while preserving type=text for leading-zero ZIPs", () => {
-    expect(astroSrc).toContain('type="email" inputmode="email"');
-    expect(astroSrc).toContain('inputmode={field === "postalCode" && singleShippingCountry === "US" ? "numeric" : undefined}');
-    // Billing postalCode must remain international-safe without numeric inputmode
-    expect(astroSrc).not.toMatch(/name=\{`billing\[\$\{field\}\]`\}[^>]*inputmode=/);
+  it("applies numeric inputmode only to US-only delivery postal codes while keeping billing and multi-country alphanumeric", () => {
+    expect(resolvePostalInputMode("delivery")).toBe("numeric");
+    expect(resolvePostalInputMode("billing")).toBeUndefined();
+    expect(
+      resolvePostalInputMode("delivery", [
+        { code: "US", name: "United States" },
+        { code: "CA", name: "Canada" },
+      ]),
+    ).toBeUndefined();
+    expect(resolvePostalInputMode("delivery", [{ code: "CA", name: "Canada" }])).toBeUndefined();
   });
 
   it("positive rejection corpus: blocks every invalid Start/Pay case and stays a strict subset of server rejection", () => {

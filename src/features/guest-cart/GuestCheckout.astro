@@ -6,7 +6,12 @@ import {
   presentGuestCheckoutManifest,
 } from "./index.js";
 import type { GuestCheckoutAdmission, GuestCheckoutPhoneMode } from "./index.js";
-import type { ServerCartPage } from "./server-view.js";
+import {
+  ENABLED_SHIPPING_COUNTRIES,
+  resolveDeliveryCountry,
+  resolvePostalInputMode,
+  type ServerCartPage,
+} from "./server-view.js";
 import { resolveCheckoutPhoneField, type ContactFieldError, type ContactFormValues } from "./server-cart.js";
 import { formatUsdMinor } from "../store-shell/price.js";
 import type { CouponBox } from "../coupons/checkout.js";
@@ -57,9 +62,8 @@ const refused = (coupons?.results ?? []).filter((result): result is Extract<Coup
 const unchecked = coupons?.codes.filter((code) => !coupons.results.some((result) => result.code === code)) ?? [];
 const { view } = page;
 // Shown disabled until Commerce publishes the store's allowed shipping countries.
-const ENABLED_SHIPPING_COUNTRIES = [{ code: "US", name: "United States" }] as const;
-const singleShippingCountry = ENABLED_SHIPPING_COUNTRIES.length === 1 ? ENABLED_SHIPPING_COUNTRIES[0].code : null;
-const deliveryCountry = values ? value("delivery[country]").toUpperCase() : (singleShippingCountry ?? "");
+const deliveryCountry = resolveDeliveryCountry(values);
+const deliveryPostalInputMode = resolvePostalInputMode("delivery");
 const COMING_SOON_SHIPPING_COUNTRIES = ["Canada", "United Kingdom", "Australia", "Germany", "France", "Japan"];
 // A billing address may be in every country, so its list holds each country the runtime names.
 const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
@@ -182,7 +186,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
             {address("delivery").map(({ field, label, auto, required }) => (
               <>
                 <label for={`guest-cart-delivery-${dataName(field)}`}>{label}{!required && <span> (optional)</span>}{field === "region" && <span> (required for United States delivery)</span>}</label>
-                <input id={`guest-cart-delivery-${dataName(field)}`} name={`delivery[${field}]`} {...{ [`data-guest-cart-delivery-${dataName(field)}`]: "" }} maxlength="200" autocomplete={`shipping ${auto}`} inputmode={field === "postalCode" && singleShippingCountry === "US" ? "numeric" : undefined} required={required} value={value(`delivery[${field}]`)} {...invalidAttrs(`delivery[${field}]`)} />
+                <input id={`guest-cart-delivery-${dataName(field)}`} name={`delivery[${field}]`} {...{ [`data-guest-cart-delivery-${dataName(field)}`]: "" }} maxlength="200" autocomplete={`shipping ${auto}`} inputmode={field === "postalCode" ? deliveryPostalInputMode : undefined} required={required} value={value(`delivery[${field}]`)} {...invalidAttrs(`delivery[${field}]`)} />
                 {fieldError(`delivery[${field}]`) && <p id={errorId(`delivery[${field}]`)} data-guest-cart-contact-error={`delivery-${dataName(field)}`} role="alert">{fieldError(`delivery[${field}]`)}</p>}
               </>
             ))}

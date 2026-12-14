@@ -96,12 +96,12 @@ function createHarness(opts: {
     getRuntimePluginSettingsSchema: () => ({}),
     getPluginRouteMeta: (_id: string, path: string) => {
       if (path === "checkout/guest/readiness") return { public: true, methods: ["GET"] };
-      if (path === "catalog/public") return { public: true, methods: ["GET"] };
+      if (path === "catalog/public" || path === "catalog/public/item") return { public: true, methods: ["GET"] };
       if (path.startsWith("checkout/guest/")) return { public: true, methods: ["POST"] };
       if (path === "checkout/addons/start") return { public: false, methods: ["POST"] };
       return null;
     },
-    handlePublicPluginApiRoute: async (_id: string, _method: string, path: string) => {
+    handlePublicPluginApiRoute: async (_id: string, _method: string, path: string, req: Request) => {
       routesCalled.push(path);
       return clock.schedule(SUBREQUEST_MS, () => {
         if (path === "checkout/guest/readiness") {
@@ -137,21 +137,30 @@ function createHarness(opts: {
             },
           };
         }
+        if (path === "catalog/public/item") {
+          const itemId = new URL(req.url).searchParams.get("itemId") ?? "";
+          const idx = lines.findIndex((l) => l.catalogItemId === itemId);
+          if (idx === -1) return { success: true, data: null };
+          return {
+            success: true,
+            data: {
+              id: itemId,
+              name: `Item ${idx}`,
+              sku: `SKU-${idx}`,
+              price: { currency: "USD", minor: "1500" },
+              availability: { status: "in-stock", sellable: true, listable: true },
+            },
+          };
+        }
         if (path === "catalog/public") {
           return {
             success: true,
             data: {
-              ok: true,
-              items: lines.map((l, i) => ({
-                schema: "dinkuskit.commerce.public-catalog-item/v1",
-                catalogItemId: l.catalogItemId,
+              products: lines.map((l, i) => ({
+                id: l.catalogItemId,
                 name: `Item ${i}`,
-                fulfillment: "physical",
-                price: {
-                  customerPays: { currency: "USD", minor: "1500" },
-                  regular: { currency: "USD", minor: "1500" },
-                  onSale: false,
-                },
+                sku: `SKU-${i}`,
+                price: { currency: "USD", minor: "1500" },
                 availability: { status: "in-stock", sellable: true, listable: true },
               })),
             },
@@ -242,9 +251,21 @@ describe("Checkout SSR & Start virtual-clock benchmark and equivalence", () => {
 
     expect(ssr.admitted).toBe(true);
     expect(ssr.page.view.empty).toBe(false);
+    expect(ssr.page.view.snapshotError).toBeNull();
+    expect(ssr.page.view.checkoutEnabled).toBe(true);
     expect(ssr.page.view.lines.length).toBe(5);
+    for (const line of ssr.page.view.lines) {
+      expect(line.regularText).toBe("$15.00");
+      expect(line.lineTotalText).toBe("$15.00");
+      expect(line.sellable).toBe(true);
+      expect(line.reasonCode).toBeNull();
+    }
+    expect(ssr.page.view.subtotalText).toBe("$75.00");
     expect(ssr.coupons.on).toBe(true);
     expect(ssr.contactRequirements.phoneMode).toBe("hidden");
+    expect(h.routesCalled.filter((r) => r === "catalog/public/item")).toHaveLength(5);
+    expect(ssrMs).toBe(30);
+    expect(ssrDepth).toBe(2);
 
     const startStartMs = h.clock.now;
     const startStartReqs = h.clock.subrequests;
@@ -255,6 +276,8 @@ describe("Checkout SSR & Start virtual-clock benchmark and equivalence", () => {
     expect(started.ok).toBe(true);
     expect(started.checkout?.state).toBe("pending");
     expect(started.checkout?.redirectUrl).toBe("https://checkout.stripe.com/c/pay/cs_test_bench");
+    expect(startMs).toBe(15);
+    expect(startSubrequests).toBe(1);
 
     // 2. Zero-dollar paid checkout must clear cart count cookie to "0"
     const hz = createHarness({ lineCount: 2, paidZeroDollar: true });
@@ -285,6 +308,8 @@ describe("Checkout SSR & Start virtual-clock benchmark and equivalence", () => {
         loadCouponBox: hu.loadCouponBox,
       });
       expect(uSsr.admitted).toBe(false);
+      expect(uSsr.page.view.snapshotError).toBeNull();
+      expect(uSsr.page.view.subtotalText).toBe("$45.00");
       expect(uSsr.page.view.checkoutEnabled).toBe(false);
       expect(uSsr.page.view.lines.length).toBe(3);
     }
