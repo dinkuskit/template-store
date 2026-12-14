@@ -1,4 +1,6 @@
 import { readCommerceCatalogSnapshots } from "../commerce-catalog/index.js";
+import { acquireGuestCheckoutAdmission, type GuestCheckoutAdmission } from "./checkout-admission.js";
+import { DEFAULT_CONTACT_REQUIREMENTS, type GuestCheckoutContactRequirements } from "./index.js";
 import { GUEST_CART_VERSION } from "./intent.js";
 import {
   presentGuestCart,
@@ -6,7 +8,14 @@ import {
   type GuestCartCatalogSnapshot,
   type GuestCartView,
 } from "./present.js";
-import { cartErrorText, cartKeyId, readServerCart, type ServerCartContext, type ServerCartResult } from "./server-cart.js";
+import {
+  cartErrorText,
+  cartKeyId,
+  readContactRequirements,
+  readServerCart,
+  type ServerCartContext,
+  type ServerCartResult,
+} from "./server-cart.js";
 
 export type ServerCartPage = Readonly<{
   result: ServerCartResult;
@@ -84,4 +93,45 @@ export async function loadServerCartPage(ctx: ServerCartContext, checkoutAdmitte
       ? cartErrorText(errorCode)
       : unreadable ? cartErrorText(result.ok ? "UNAVAILABLE" : result.error.code) : null,
   };
+}
+
+export type CheckoutSsrData<TCouponBox> = Readonly<{
+  checkoutAdmission: GuestCheckoutAdmission;
+  effectiveAdmission: GuestCheckoutAdmission;
+  admitted: boolean;
+  page: ServerCartPage;
+  contactRequirements: GuestCheckoutContactRequirements;
+  coupons: TCouponBox;
+}>;
+
+/**
+ * Loads everything GET/POST /checkout needs before rendering or handling a form post:
+ * Commerce checkout admission, the server cart + catalog snapshots, contact phone requirements,
+ * and whether the Coupons plugin box is available.
+ */
+export async function loadGuestCheckoutSsrData<TCouponBox>(input: Readonly<{
+  cartContext: ServerCartContext;
+  playgroundAdmission: GuestCheckoutAdmission;
+  couponsOff: TCouponBox;
+  loadAdmission?: () => Promise<GuestCheckoutAdmission>;
+  loadCouponBox: () => Promise<TCouponBox>;
+}>): Promise<CheckoutSsrData<TCouponBox>> {
+  const { cartContext, playgroundAdmission, couponsOff, loadAdmission, loadCouponBox } = input;
+  const checkoutAdmission = await (loadAdmission
+    ? loadAdmission()
+    : acquireGuestCheckoutAdmission({
+        runtime: cartContext.locals.emdash as never,
+        request: cartContext.request,
+      }).catch(() => null));
+  const effectiveAdmission = playgroundAdmission ?? checkoutAdmission;
+  const admitted = Boolean(effectiveAdmission);
+  const page = await loadServerCartPage(cartContext, admitted);
+  const contactRequirements = !page.view.empty && !page.paymentHeld
+    ? await readContactRequirements(cartContext, {
+        fromReadiness: checkoutAdmission?.contactRequirements,
+        readinessChecked: Boolean(checkoutAdmission),
+      })
+    : DEFAULT_CONTACT_REQUIREMENTS;
+  const coupons = !page.view.empty && !page.paymentHeld ? await loadCouponBox() : couponsOff;
+  return { checkoutAdmission, effectiveAdmission, admitted, page, contactRequirements, coupons };
 }
