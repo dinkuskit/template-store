@@ -8,7 +8,7 @@
  * that visitor's cookie. Pass --no-build to reuse this checkout's current playground build.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   buildPlaygroundWorker,
@@ -46,8 +46,8 @@ try {
   buildPlaygroundWorker({ skip: false, cwd: worktree });
   if (!existsSync(join(worktree, "dist/server/wrangler.json"))) throw new Error("the earlier playground did not build");
 
-  const beforeManifest = JSON.parse(readFileSync(join(worktree, "package.json"), "utf8"));
-  const beforeCommerceId = beforeManifest.dinkuskit?.sourcePins?.commerce?.tag
+  const beforeUsesRegistryCommerce = existsSync(join(worktree, ".artifacts/playground-plugins/commerce/package/manifest.json"));
+  const beforeCommerceId = beforeUsesRegistryCommerce
     ? pairedCommerceRuntimeId({}, worktree)
     : "dinkus-commerce";
   let server = await startPlaygroundWorker({ name: "cutover-before", port, persistTo, vars: {}, buildDir: join(worktree, "dist/server") });

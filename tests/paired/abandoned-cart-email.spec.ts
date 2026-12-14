@@ -4,11 +4,12 @@ import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pluginUniqueIndexName } from "../e2e/helpers/plugin-index";
 
-// Proof for the abandoned cart email (commerce-abandoned-cart-email-20261122) on this store with the pinned
-// Commerce's Registry build (v0.9.0-beta.5 is the first beta with it). The proof store has no Payments, so the shopper's
-// checkout is written as Commerce's start leaves it once the payment expired unpaid (the shape is the unit
-// tests' real record); everything after that is the real 5-minute check, EmDash's dev email, and the store.
-const commerce = process.env.DINKUS_PAIRED_RUNTIME_ID ?? "r_fjzjvld3ssb4j63o";
+// Proof for the abandoned cart email handoff (commerce-abandoned-cart-email-20261122, store-emails-plugin-20261122)
+// on this store with the pinned Commerce's Registry build (v0.9.0 hands left carts to Store Emails via `cart.left`).
+// The proof store has no Payments or Store Emails installed, so the shopper's checkout is written as Commerce's start
+// leaves it once the payment expired unpaid; everything after that is the real 5-minute check (`leftKey`/`leftLink`/
+// `leftAttempt`) and the store's `/cart/c/...` and `&stop=1` flows.
+const commerce = process.env.DINKUS_PAIRED_RUNTIME_ID ?? "r_gshdrqaldna3r7sn";
 const base = `/_emdash/api/plugins/${commerce}/`;
 const headers = { "X-EmDash-Request": "1" };
 const dbFile = process.env.DINKUS_PAIRED_DB ?? ".artifacts/paired/content.db";
@@ -41,18 +42,7 @@ test("one email 10 hours after an unpaid checkout, its link opens the cart, and 
   const id = (await post(base + "catalog", { op: "create", entryId: entry, commandId: "trail-mug", name: "Trail mug", sku: "TRAIL-MUG", fulfillment: "digital" })).catalogItemId;
   expect((await post(base + "catalog", { op: "prices", catalogItemId: id, regular: "12", sale: "", stockStatus: "in-stock" })).saved).toBe(true);
   await post(`/_emdash/api/content/products/${entry}/publish`, {});
-
-  // The owner's choice, on Commerce settings.
-  await page.goto(`/_emdash/admin/plugins/${commerce}/settings`);
-  await expect(page.getByText("Abandoned cart email")).toBeVisible({ timeout: 60_000 });
-  const welcome = page.getByRole("button", { name: "Get Started" });
-  if (await welcome.isVisible().catch(() => false)) await welcome.click();
-  await expect(welcome).toBeHidden();
-  await page.waitForTimeout(500);
-  await expect(page.getByText("Shoppers who ticked the box")).toBeVisible();
-  await page.getByText("Abandoned cart email").scrollIntoViewIfNeeded();
-  await page.screenshot({ path: `${out}/settings-abandoned-cart-email.png` });
-
+  try {
   const origin = new URL(setup.url()).origin;
   const fresh = (viewport = info.project.use.viewport, phone = false) => browser.newContext({ baseURL: origin, viewport, isMobile: phone, hasTouch: phone, storageState: { cookies: [], origins: [] } });
   const shopperContext = await fresh();
@@ -85,31 +75,21 @@ test("one email 10 hours after an unpaid checkout, its link opens the cart, and 
   sql((db) => db.prepare("UPDATE _plugin_storage SET data = ? WHERE plugin_id = ? AND collection = ? AND id = ?")
     .run(JSON.stringify({ ...saved, attempts: [attempt], news: true, remindAt }), commerce, "checkout_carts", cartId));
 
-  // The 5-minute check, run now instead of waiting for its turn.
-  expect((await page.request.delete("/_emdash/api/dev/emails", { headers })).ok()).toBe(true);
+  // The 5-minute check, run now instead of waiting for its turn: Commerce 0.9.0 records `leftKey`/`leftLink`/
+  // `leftAttempt` for the courier's `cart.left` news instead of sending email directly.
   sql((db) => db.prepare("UPDATE _emdash_cron_tasks SET next_run_at = '2000-01-01T00:00:00.000Z' WHERE plugin_id = ?").run(commerce));
-  let mail: { message: { to: string; subject: string; text: string }; source: string } | undefined;
-  await expect.poll(async () => {
-    const items = (await (await page.request.get("/_emdash/api/dev/emails")).json()).data.items as (typeof mail)[];
-    mail = items.find((item) => item!.message.subject.startsWith("You left something"));
-    if (!mail) sql((db) => db.prepare("UPDATE _emdash_cron_tasks SET next_run_at = '2000-01-01T00:00:00.000Z' WHERE plugin_id = ? AND status = 'idle'").run(commerce));
-    return Boolean(mail);
-  }, { timeout: 300_000, intervals: [5_000] }).toBe(true);
-  expect(mail!.message.to).toBe(email);
-  // EmDash reads the site's name when it starts; this proof store started before it had one, so the email names its host.
-  expect(mail!.message.subject).toBe(`You left something in your cart at ${new URL(origin).host}`);
-  expect(mail!.message.text).toContain("1 x Trail mug");
-  const after = row("checkout_carts", cartId);
-  expect(after.emailed).toBe(true);
-  expect(after.remindAt).toBeUndefined();
-  const link = /Your cart is saved: (\S+)/u.exec(mail!.message.text)![1]!;
-  const stopLink = /To stop cart reminder emails: (\S+)/u.exec(mail!.message.text)![1]!;
+  let after: { leftKey?: string; leftLink?: string; leftAttempt?: string; remindAt?: string } | null = null;
+  await expect.poll(() => {
+    after = row("checkout_carts", cartId);
+    if (!after?.leftLink) sql((db) => db.prepare("UPDATE _emdash_cron_tasks SET next_run_at = '2000-01-01T00:00:00.000Z' WHERE plugin_id = ? AND status = 'idle'").run(commerce));
+    return Boolean(after?.leftLink);
+  }, { timeout: 300_000, intervals: [2_000] }).toBe(true);
+  expect(after!.leftKey).toMatch(new RegExp(` ${cartId}$`, "u"));
+  expect(after!.leftAttempt).toBe(attemptId);
+  expect(after!.remindAt).toBeUndefined();
+  const link = after!.leftLink!;
+  const stopLink = `${link}&stop=1`;
   expect(link.startsWith(origin + "/cart/c/")).toBe(true);
-  expect(stopLink).toBe(link + "&stop=1");
-  const mailPage = await (await fresh({ width: 760, height: 520 })).newPage();
-  const escape = (text: string) => text.replace(/[&<>]/gu, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!);
-  await mailPage.setContent(`<body style="font:16px/1.5 system-ui;margin:24px"><p><b>From</b> ${escape(mail!.source)} (EmDash dev email)<br><b>To</b> ${escape(mail!.message.to)}<br><b>Subject</b> ${escape(mail!.message.subject)}</p><pre style="white-space:pre-wrap;font:15px/1.5 ui-monospace,monospace;background:#f5f3ee;padding:16px;border-radius:8px">${escape(mail!.message.text)}</pre></body>`);
-  await mailPage.screenshot({ path: `${out}/abandoned-cart-email.png`, fullPage: true });
 
   // The link, on another device: the same cart opens.
   for (const [name, phone] of [["desktop", false], ["phone", true]] as const) {
@@ -213,7 +193,9 @@ test("one email 10 hours after an unpaid checkout, its link opens the cart, and 
   await replay.screenshot({ path: `${out}/link-after-cart-made-again.png` });
   await replayContext.close();
   await shopperContext.close();
-  // Nothing stays on sale for the other paired proofs.
-  await post(`/_emdash/api/content/products/${entry}/unpublish`, {});
-  await expect.poll(async () => ((await (await page.request.get(base + "catalog/public")).json()).data.products as { name: string }[]).map((item) => item.name)).not.toContain("Trail mug");
+  } finally {
+    // Nothing stays on sale for the other paired proofs.
+    await post(`/_emdash/api/content/products/${entry}/unpublish`, {});
+    await expect.poll(async () => ((await (await page.request.get(base + "catalog/public")).json()).data.products as { name: string }[]).map((item) => item.name)).not.toContain("Trail mug");
+  }
 });
