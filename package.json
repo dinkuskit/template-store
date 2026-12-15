@@ -51,6 +51,7 @@
     "pretest:e2e": "pnpm prepare:sources",
     "test:e2e": "playwright test",
     "audit:features": "node scripts/check-features.mjs",
+    "verify:media-mapping": "node scripts/verify-media-mapping.mjs",
     "verify:playground-config": "node scripts/verify-playground-config.mjs",
     "verify:playground-http": "pnpm prepare:sources && node scripts/verify-playground-checkout-http.mjs",
     "verify:playground-cutover": "pnpm prepare:sources && node scripts/verify-playground-store-cutover.mjs",
