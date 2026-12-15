@@ -8,19 +8,23 @@
  *      has an explicit media asset or seed-upload mapping that resolves on disk or in `seed.media`.
  *   2. Scans `src/` to catch unguarded static `/images/...` references that bypass EmDash
  *      Media Library / Commerce `image` fields, while permitting explicit fallback-only usage
- *      wired behind Commerce/CMS media resolution.
+ *      directly wired behind Commerce/CMS media resolution.
  *
  * Live/Runtime mode (`--base <url>`):
  *   1. Queries `<base>/_emdash/api/plugins/<pluginId>/catalog/public` (explicit `--plugin-id`
- *      or auto-discovered) and fails non-zero if any published Commerce product has
- *      `image === null`, a malformed image, or `image.placeholder === true`.
- *   2. Fetches returned product `image.src` / `image.url` values and homepage
- *      `/_emdash/api/media/file/...` URLs anonymously (no auth headers, `redirect: "manual"`)
- *      and fails non-zero if any returns non-200 (e.g., 302 redirect to an access login page)
- *      or a non-`image/*` Content-Type.
- *   3. With `--require-media-library`, queries `<base>/_emdash/api/media?limit=1` (using
- *      supplied auth headers/env) and fails non-zero if `items.length === 0` while published
- *      products exist, or if the media endpoint fails/refuses auth.
+ *      or auto-discovered, with `redirect: "manual"` so credentials are never forwarded across
+ *      redirects) and validates every published product's primary `image` and `gallery` items
+ *      against the storefront's `readCommerceImage` contract (`id`, `alt`, valid positive/null
+ *      `width` & `height`, `placeholder === false`).
+ *   2. Resolves projected media IDs when `src`/`url` is absent (via `/_emdash/api/media/<id>`
+ *      or rendered `<img data-commerce-image>` on `<base>/`), failing closed if any published
+ *      product's media cannot be resolved or zero image probes would run.
+ *   3. Probes EVERY unique discovered image URL anonymously (zero auth headers,
+ *      `redirect: "manual"`, bounded concurrency) and fails non-zero unless `HTTP 200` with
+ *      an `image/*` Content-Type is returned.
+ *   4. With `--require-media-library`, queries `<base>/_emdash/api/media?limit=1` (with
+ *      `redirect: "manual"` and supplied auth headers/env) and fails non-zero if
+ *      `items.length === 0` while published products exist, or if auth/endpoint fails.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -34,13 +38,22 @@ const SOURCE_EXTENSIONS = new Set([".astro", ".ts", ".tsx", ".js", ".jsx", ".mjs
 const SEED_MEDIA_FIELDS = ["image", "featured_image", "featuredImage", "media", "mediaId", "mediaAsset", "gallery"];
 const SAFE_SEGMENT = /^[a-z0-9-]+$/u;
 const SAFE_PLUGIN_ID = /^[A-Za-z0-9_-]{1,128}$/u;
+const MEDIA_ID = /^[A-Za-z0-9_-]{1,128}$/u;
+const SAFE_STORAGE_KEY = /^[A-Za-z0-9._-]+$/u;
+const STORAGE_KEY_MAX = 1024;
+const MAX_ALT_LENGTH = 1024;
 const MAX_CATALOG_PAGES = 100;
-const MAX_ANONYMOUS_PROBES_PER_SOURCE = 3;
+const PROBE_CONCURRENCY = 6;
 const DEFAULT_TIMEOUT_MS = 15_000;
 let dynamicImportSeq = 0;
 
-const COMMERCE_CMS_MEDIA_SIGNAL =
-  /\b(?:resolveCommerceImage|ProductMedia|ProductGallery|handleMediaGet|getPublicMediaUrl|mediaUrl|commerceImage|product\.image|commerce\.image|linkedProduct\.image|\$media)\b/u;
+/**
+ * Matches an expression that directly reads a resolved Commerce/CMS media value or helper
+ * (never a file-wide import or trivial literal like `undefined`/`null`).
+ */
+const DIRECT_MEDIA_EXPR_SIGNAL =
+  /\b(?:resolved(?:Image|Media)?(?:\??\.(?:src|url))?|resolveCommerceImage\s*\(|commerceImage(?:\??\.(?:src|url))?|mediaUrl|getPublicMediaUrl\s*\(|handleMediaGet\s*\(|(?:product|commerce|linkedProduct|item|entry|card)\.image(?:\??\.(?:src|url))?|\$media(?:\??\.(?:src|url))?)\b/u;
+const TRIVIAL_NON_MEDIA_LITERAL = /^(?:null|undefined|false|true|0|NaN|""|''|``|\{\s*\}|\[\s*\])$/u;
 const FALLBACK_NAME_SIGNAL = /(?:fallback|placeholder)/iu;
 
 function isObject(value) {
@@ -63,6 +76,27 @@ function findAssetWithExtension(baseDir, relStem) {
     if (candidate && existsSync(candidate)) return candidate;
   }
   return null;
+}
+
+/** Run `worker` over `items` with bounded concurrency, preserving output order. */
+async function mapWithConcurrency(items, concurrency, worker) {
+  if (items.length === 0) return [];
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.max(1, Math.min(concurrency, items.length));
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const index = nextIndex;
+        nextIndex += 1;
+        if (index >= items.length) break;
+        results[index] = await worker(items[index], index);
+      }
+    }),
+  );
+
+  return results;
 }
 
 /**
@@ -149,7 +183,6 @@ function stripAstroComments(source) {
   const head = frontmatterEnd > 0 ? stripJsComments(source.slice(0, frontmatterEnd)) : "";
   const body = frontmatterEnd > 0 ? source.slice(frontmatterEnd) : source;
 
-  // Strip <!-- ... --> and {/* ... */} and CSS /* ... */ inside <style> blocks
   const preserveLines = (match) => match.replace(/[^\n]/gu, " ");
   const strippedBody = body
     .replace(/<!--[\s\S]*?-->/gu, preserveLines)
@@ -454,23 +487,57 @@ async function validateDemoSeedPolicy({ rootDir, demoSeedPath, publicDir, requir
 }
 
 /**
- * Determine whether a `/images/...` literal at `index` in comment-stripped source is
- * strictly scoped to a legitimate fallback/placeholder helper or fallback expression.
+ * Verify that the primary side of a `??`, `||`, or `? ... :` fallback expression directly
+ * references a real resolved Commerce/CMS media expression (never `undefined`/`null`/literal).
  */
-function classifyStaticImageReference(source, index, fileHasMediaWiring) {
-  const lineStart = source.lastIndexOf("\n", index) + 1;
-  const lineEndIdx = source.indexOf("\n", index);
-  const lineEnd = lineEndIdx === -1 ? source.length : lineEndIdx;
-  const beforeOnLine = source.slice(lineStart, index);
-  const windowBefore = source.slice(Math.max(0, index - 320), index);
+function hasDirectMediaPrimary(primarySide) {
+  const trimmed = primarySide.trim();
+  if (!trimmed || TRIVIAL_NON_MEDIA_LITERAL.test(trimmed)) return false;
+  return DIRECT_MEDIA_EXPR_SIGNAL.test(trimmed);
+}
 
-  // Explicit `fallbackSrc` prop/assignment/property when the file wires Commerce/CMS media
-  if (/\bfallbackSrc\s*[:=]\s*\{?\s*$/u.test(beforeOnLine) && fileHasMediaWiring) {
-    return { allowed: true, exportedHelper: null };
+/**
+ * Inspect an expression containing a `/images/` fallback (e.g. `resolved?.src ?? "/images/..."`
+ * or `resolved ? resolved.src : "/images/..."`) and ensure the primary branch directly reads
+ * Commerce/CMS media.
+ */
+function isDirectMediaFallbackExpression(expr) {
+  const imageIdx = expr.search(/["'`][^"'`]*\/images\//u);
+  if (imageIdx <= 0) return false;
+  const before = expr.slice(0, imageIdx).trimEnd();
+  if (before.endsWith("??") || before.endsWith("||")) {
+    return hasDirectMediaPrimary(before.slice(0, -2));
   }
+  if (before.endsWith(":")) {
+    const qIdx = before.lastIndexOf("?");
+    if (qIdx === -1) return false;
+    const cond = before.slice(0, qIdx).trim();
+    const consequent = before.slice(qIdx + 1, -1).trim();
+    return hasDirectMediaPrimary(cond) || hasDirectMediaPrimary(consequent);
+  }
+  return false;
+}
 
-  // Fallback side of `??`, `||`, or ternary `:` after Commerce/CMS media expression
-  if (/(?:\?\?|\|\||:)\s*$/u.test(beforeOnLine) && (COMMERCE_CMS_MEDIA_SIGNAL.test(windowBefore) || fileHasMediaWiring)) {
+/**
+ * Determine whether a `/images/...` literal at `index` in comment-stripped source is
+ * strictly scoped to a legitimate fallback/placeholder helper or direct media fallback expression.
+ */
+function classifyStaticImageReference(source, index) {
+  const lineStart = source.lastIndexOf("\n", index) + 1;
+  const beforeOnLine = source.slice(lineStart, index);
+
+  // Direct fallback side of `??`, `||`, or ternary `:` where the LHS itself reads Commerce/CMS media
+  const stmtStart = Math.max(
+    source.lastIndexOf(";", index),
+    source.lastIndexOf("{", index),
+    source.lastIndexOf("\n", index - 1),
+  ) + 1;
+  const exprSlice = source.slice(Math.max(lineStart, stmtStart), source.indexOf("\n", index) === -1 ? source.length : source.indexOf("\n", index));
+  const assignIdx = exprSlice.indexOf("=");
+  const rhs = assignIdx !== -1 && !/^[=!<>]/u.test(exprSlice.slice(assignIdx + 1))
+    ? exprSlice.slice(assignIdx + 1)
+    : exprSlice;
+  if (/(?:\?\?|\|\||:)\s*$/u.test(beforeOnLine) && isDirectMediaFallbackExpression(rhs)) {
     return { allowed: true, exportedHelper: null };
   }
 
@@ -478,7 +545,6 @@ function classifyStaticImageReference(source, index, fileHasMediaWiring) {
   const exportedFnMatches = [...source.slice(0, index).matchAll(/export\s+(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/gu)];
   const lastExportedFn = exportedFnMatches.at(-1);
   if (lastExportedFn && FALLBACK_NAME_SIGNAL.test(lastExportedFn[1])) {
-    // Verify we are still inside that function body by brace balance from its opening `{`
     const bodyStart = source.indexOf("{", lastExportedFn.index + lastExportedFn[0].length);
     if (bodyStart !== -1 && bodyStart < index) {
       let depth = 0;
@@ -497,17 +563,6 @@ function classifyStaticImageReference(source, index, fileHasMediaWiring) {
         return { allowed: true, exportedHelper: lastExportedFn[1] };
       }
     }
-  }
-
-  // Fallback-named local variable/property in a file that wires Commerce/CMS media
-  if (/\b[A-Za-z_$][A-Za-z0-9_$]*(?:fallback|placeholder)[A-Za-z0-9_$]*\s*[:=]\s*$/iu.test(beforeOnLine) && fileHasMediaWiring) {
-    return { allowed: true, exportedHelper: null };
-  }
-
-  // Check if entire line has a fallbackSrc attribute right before the literal
-  const line = source.slice(lineStart, lineEnd);
-  if (/\bfallbackSrc\s*=/u.test(line) && fileHasMediaWiring && /\bfallbackSrc\s*=\s*(?:["'`]|\{[^}]*$)/u.test(beforeOnLine)) {
-    return { allowed: true, exportedHelper: null };
   }
 
   return { allowed: false, exportedHelper: null };
@@ -591,24 +646,28 @@ function scanStorefrontSources({ rootDir, srcDir }) {
     const relPath = relative(rootDir, filePath) || filePath;
     strippedByFile.set(relPath, stripped);
 
-    const fileHasMediaWiring = COMMERCE_CMS_MEDIA_SIGNAL.test(stripped);
+    const checkedRanges = [];
 
     // 1. Ensure <ProductMedia> and <ProductGallery> never pass fallbackSrc while omitting or nulling `image`.
     for (const tag of findOpeningTags(stripped, ["ProductMedia", "ProductGallery"])) {
       const fallbackAttr = readTagAttribute(tag.attrs, "fallbackSrc");
       if (!fallbackAttr) continue;
       const imageAttr = readTagAttribute(tag.attrs, "image");
-      if (
-        !imageAttr ||
-        (imageAttr.kind === "literal" && !imageAttr.value.trim()) ||
-        (imageAttr.kind === "expression" && /^(?:null|undefined|false|""|''|``)$/u.test(imageAttr.value))
-      ) {
+      const validImageProp =
+        imageAttr !== null &&
+        ((imageAttr.kind === "expression" && !TRIVIAL_NON_MEDIA_LITERAL.test(imageAttr.value) && imageAttr.value.length > 0) ||
+          (imageAttr.kind === "literal" && imageAttr.value.trim().length > 0));
+      if (!validImageProp) {
         failures.push(`${relPath}:${tag.line}: <${tag.tagName}> passes fallbackSrc without a Commerce/CMS image prop`);
+      } else {
+        // Legitimate fallbackSrc inside a valid <ProductMedia image={...}> / <ProductGallery image={...}>
+        checkedRanges.push([tag.start, tag.end]);
       }
     }
 
     // 2. Flag unguarded static `/images/...` inside <img> / <source> tags.
-    const checkedRanges = [];
+    //    Direct literal `/images/...` on <img>/<source> is NEVER exempt (even with data-placeholder="true").
+    //    Dynamic expressions are exempt ONLY when the LHS directly references resolved Commerce/CMS media.
     for (const tag of findOpeningTags(stripped, ["img", "source"])) {
       checkedRanges.push([tag.start, tag.end]);
       for (const attrName of ["src", "srcset"]) {
@@ -616,31 +675,23 @@ function scanStorefrontSources({ rootDir, srcDir }) {
         if (!attr || !/\/images\//u.test(attr.value)) continue;
 
         if (attr.kind === "literal") {
-          const isMarkedFallback = /\bdata-(?:placeholder\s*=\s*["']true["']|fallback\b)/u.test(tag.attrs);
-          if (!(isMarkedFallback && fileHasMediaWiring)) {
-            failures.push(
-              `${relPath}:${tag.line}: unguarded static /images/ ${attrName} in <${tag.tagName}> bypasses EmDash Media Library / Commerce image fields`,
-            );
-          }
-        } else {
-          const isFallbackExpr =
-            /(?:\?\?|\|\||\?[^:]*:)\s*(?:["'`][^"'`]*\/images\/|[^)]*\/images\/)/u.test(attr.value) &&
-            (COMMERCE_CMS_MEDIA_SIGNAL.test(attr.value) || fileHasMediaWiring);
-          if (!isFallbackExpr) {
-            failures.push(
-              `${relPath}:${tag.line}: unguarded /images/ expression in <${tag.tagName} ${attrName}={...}> bypasses EmDash Media Library / Commerce image fields`,
-            );
-          }
+          failures.push(
+            `${relPath}:${tag.line}: unguarded static /images/ ${attrName} in <${tag.tagName}> bypasses EmDash Media Library / Commerce image fields`,
+          );
+        } else if (!isDirectMediaFallbackExpression(attr.value)) {
+          failures.push(
+            `${relPath}:${tag.line}: unguarded /images/ expression in <${tag.tagName} ${attrName}={...}> bypasses EmDash Media Library / Commerce image fields`,
+          );
         }
       }
     }
 
-    // 3. Scan remaining string/template literals containing `/images/` outside <img>/<source> tags.
+    // 3. Scan remaining string/template literals containing `/images/` outside checked tags.
     for (const literal of findStringLiterals(stripped)) {
       if (!/\/images\//u.test(literal.value)) continue;
       const idx = literal.start;
       if (checkedRanges.some(([start, end]) => idx >= start && idx < end)) continue;
-      const classification = classifyStaticImageReference(stripped, idx, fileHasMediaWiring);
+      const classification = classifyStaticImageReference(stripped, idx);
       if (classification.allowed) {
         if (classification.exportedHelper) exportedPlaceholderHelpers.add(classification.exportedHelper);
       } else {
@@ -712,15 +763,41 @@ function defaultCandidatePluginIds() {
   return ids;
 }
 
+function sanitizeRedirectLocation(location, baseUrl) {
+  if (!location) return "(missing Location header)";
+  try {
+    const resolved = new URL(location, baseUrl);
+    return `${resolved.origin}${resolved.pathname}`;
+  } catch {
+    return location.split(/[?#]/u, 1)[0] || "(unparseable redirect)";
+  }
+}
+
+/**
+ * Fetch JSON with `redirect: "manual"` so auth/Access headers are NEVER forwarded
+ * across redirects (same-origin or cross-origin). Any 3xx response fails immediately.
+ */
 async function fetchJsonWithTimeout(fetchImpl, url, headers, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchImpl(url, {
       method: "GET",
+      redirect: "manual",
       headers: { accept: "application/json", ...headers },
       signal: controller.signal,
     });
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel?.().catch(() => {});
+      return {
+        status: response.status,
+        ok: false,
+        redirected: true,
+        redirectLocation: sanitizeRedirectLocation(response.headers.get("location"), url),
+        json: null,
+        text: "",
+      };
+    }
     const text = await response.text();
     let json = null;
     try {
@@ -728,7 +805,7 @@ async function fetchJsonWithTimeout(fetchImpl, url, headers, timeoutMs) {
     } catch {
       json = null;
     }
-    return { status: response.status, ok: response.ok, json, text };
+    return { status: response.status, ok: response.ok, redirected: false, redirectLocation: null, json, text };
   } finally {
     clearTimeout(timer);
   }
@@ -741,17 +818,24 @@ function unwrapEnvelope(body) {
   return body;
 }
 
-async function discoverPluginIdsFromAgentsDoc(fetchImpl, baseUrl, headers, timeoutMs) {
+/**
+ * Read public `/agents.md` anonymously with `redirect: "manual"` to discover custom plugin IDs.
+ */
+async function discoverPluginIdsFromAgentsDoc(fetchImpl, baseUrl, timeoutMs) {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetchImpl(`${baseUrl}/agents.md`, {
         method: "GET",
-        headers,
+        redirect: "manual",
+        headers: { accept: "text/markdown,text/plain;q=0.9,*/*;q=0.8" },
         signal: controller.signal,
       });
-      if (!response.ok) return [];
+      if (response.status !== 200) {
+        await response.body?.cancel?.().catch(() => {});
+        return [];
+      }
       const text = await response.text();
       const ids = [];
       for (const match of text.matchAll(/\/_emdash\/api\/plugins\/([A-Za-z0-9_-]{1,128})\//gu)) {
@@ -763,16 +847,6 @@ async function discoverPluginIdsFromAgentsDoc(fetchImpl, baseUrl, headers, timeo
     }
   } catch {
     return [];
-  }
-}
-
-function sanitizeRedirectLocation(location, baseUrl) {
-  if (!location) return "(missing Location header)";
-  try {
-    const resolved = new URL(location, baseUrl);
-    return `${resolved.origin}${resolved.pathname}`;
-  } catch {
-    return location.split(/[?#]/u, 1)[0] || "(unparseable redirect)";
   }
 }
 
@@ -789,15 +863,60 @@ function resolveCandidateImageUrl(rawUrl, baseUrl) {
   }
 }
 
+function validProjectedDimension(value) {
+  if (value === null) return true;
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+/**
+ * Validate a projected Commerce image against `readCommerceImage` (`src/features/commerce-catalog/media.ts`)
+ * AND require `placeholder === false`.
+ */
+export function validateProjectedCommerceImage(value, productName, label) {
+  if (value === null || value === undefined) {
+    return { ok: false, error: `${label} has image === null` };
+  }
+  if (!isObject(value)) {
+    return { ok: false, error: `${label} has malformed image payload` };
+  }
+  if (typeof value.id !== "string" || !MEDIA_ID.test(value.id)) {
+    return { ok: false, error: `${label} has missing or invalid media id` };
+  }
+  if (typeof value.alt !== "string" || value.alt.length > MAX_ALT_LENGTH) {
+    return { ok: false, error: `${label} has missing or invalid image alt text` };
+  }
+  const effectiveAlt = value.alt.trim() || (typeof productName === "string" ? productName.trim() : "");
+  if (!effectiveAlt) {
+    return { ok: false, error: `${label} has empty image alt text` };
+  }
+  if (typeof value.placeholder !== "boolean") {
+    return { ok: false, error: `${label} has missing or non-boolean image.placeholder` };
+  }
+  if (value.placeholder === true) {
+    return { ok: false, error: `${label} has image.placeholder === true` };
+  }
+  if (!Object.hasOwn(value, "width") || !validProjectedDimension(value.width)) {
+    return { ok: false, error: `${label} has missing or invalid image.width` };
+  }
+  if (!Object.hasOwn(value, "height") || !validProjectedDimension(value.height)) {
+    return { ok: false, error: `${label} has missing or invalid image.height` };
+  }
+  return { ok: true, id: value.id, src: value.src ?? value.url ?? null };
+}
+
 /**
  * Extract `/_emdash/api/media/file/...` URLs (including inside `/_image?href=...`)
  * and rendered `<img data-commerce-image ... src="...">` URLs from homepage HTML.
  */
-function extractHomepageMediaUrls(html, baseUrl) {
+function extractHomepageMediaInfo(html, baseUrl) {
   const urls = [];
+  const productImages = new Map();
+  const placeholderProductIds = new Set();
+
   const add = (raw) => {
     const resolved = resolveCandidateImageUrl(raw, baseUrl);
     if (resolved && !urls.includes(resolved)) urls.push(resolved);
+    return resolved;
   };
 
   for (const match of html.matchAll(/(?:https?:\/\/[^"'\s)<>]+)?\/_emdash\/api\/media\/file\/[^"'\s)<>?#]+/gu)) {
@@ -812,14 +931,28 @@ function extractHomepageMediaUrls(html, baseUrl) {
     }
   }
   for (const tag of findOpeningTags(html, ["img"])) {
-    if (!/\bdata-commerce-image\b/u.test(tag.attrs)) continue;
+    const commerceAttr = readTagAttribute(tag.attrs, "data-commerce-image");
+    if (!commerceAttr || commerceAttr.kind !== "literal" || !commerceAttr.value.trim()) continue;
+    const productId = commerceAttr.value.trim();
+    const placeholderAttr = readTagAttribute(tag.attrs, "data-placeholder");
+    const isDemoPlaceholder = /\bdata-demo-placeholder\b/u.test(tag.attrs) || placeholderAttr?.value === "true";
+    if (isDemoPlaceholder) {
+      placeholderProductIds.add(productId);
+      continue;
+    }
     const src = readTagAttribute(tag.attrs, "src");
-    if (src?.kind === "literal") add(src.value);
+    if (src?.kind === "literal") {
+      const resolved = add(src.value);
+      if (resolved && !productImages.has(productId)) {
+        productImages.set(productId, resolved);
+      }
+    }
   }
-  return urls;
+
+  return { urls, productImages, placeholderProductIds };
 }
 
-async function fetchHomepageMediaUrlsAnonymously(fetchImpl, baseUrl, timeoutMs) {
+async function fetchHomepageMediaInfoAnonymously(fetchImpl, baseUrl, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -831,15 +964,70 @@ async function fetchHomepageMediaUrlsAnonymously(fetchImpl, baseUrl, timeoutMs) 
     });
     const contentType = response.headers.get("content-type") ?? "";
     if (response.status !== 200 || !/\btext\/html\b/iu.test(contentType)) {
-      return [];
+      await response.body?.cancel?.().catch(() => {});
+      return { urls: [], productImages: new Map(), placeholderProductIds: new Set() };
     }
     const html = await response.text();
-    return extractHomepageMediaUrls(html, baseUrl);
+    return extractHomepageMediaInfo(html, baseUrl);
   } catch {
-    return [];
+    return { urls: [], productImages: new Map(), placeholderProductIds: new Set() };
   } finally {
     clearTimeout(timer);
   }
+}
+
+function mediaFileUrlFromItem(item, baseUrl) {
+  if (!isObject(item)) return { ok: false, error: "malformed media item" };
+  if (typeof item.mimeType === "string" && !item.mimeType.startsWith("image/")) {
+    return { ok: false, error: `media item has non-image mimeType "${item.mimeType}"` };
+  }
+  if (item.status !== undefined && item.status !== "ready") {
+    return { ok: false, error: `media item has status "${item.status}" (expected "ready")` };
+  }
+  if (typeof item.url === "string" && item.url.trim()) {
+    const resolved = resolveCandidateImageUrl(item.url, baseUrl);
+    if (resolved) return { ok: true, url: resolved };
+  }
+  if (typeof item.storageKey === "string" && item.storageKey.trim()) {
+    const key = item.storageKey.trim();
+    if (key.length <= STORAGE_KEY_MAX && key !== "." && key !== ".." && SAFE_STORAGE_KEY.test(key)) {
+      const resolved = resolveCandidateImageUrl(`/_emdash/api/media/file/${encodeURIComponent(key)}`, baseUrl);
+      if (resolved) return { ok: true, url: resolved };
+    }
+    return { ok: false, error: `media item has unsafe storageKey "${key}"` };
+  }
+  return { ok: false, error: "media item has neither url nor storageKey" };
+}
+
+/**
+ * Resolve a projected EmDash media ID via `GET /_emdash/api/media/<id>` with `redirect: "manual"`.
+ */
+async function resolveMediaIdViaApi(fetchImpl, baseUrl, mediaId, headers, timeoutMs) {
+  const url = `${baseUrl}/_emdash/api/media/${encodeURIComponent(mediaId)}`;
+  let res;
+  try {
+    res = await fetchJsonWithTimeout(fetchImpl, url, headers, timeoutMs);
+  } catch (error) {
+    return { ok: false, redirected: false, status: 0, error: `network error: ${error.message}` };
+  }
+  if (res.redirected) {
+    return {
+      ok: false,
+      redirected: true,
+      status: res.status,
+      error: `GET /_emdash/api/media/${mediaId} returned HTTP ${res.status} redirect to ${res.redirectLocation} (redirects refused to prevent credential forwarding)`,
+    };
+  }
+  if (!res.ok) {
+    return { ok: false, redirected: false, status: res.status, error: `HTTP ${res.status}` };
+  }
+  const payload = unwrapEnvelope(res.json);
+  const item = isObject(payload?.item) ? payload.item : payload;
+  const resolved = mediaFileUrlFromItem(item, baseUrl);
+  if (!resolved.ok) {
+    return { ok: false, redirected: false, status: res.status, error: resolved.error };
+  }
+  return { ok: true, redirected: false, status: res.status, url: resolved.url };
 }
 
 /**
@@ -856,7 +1044,6 @@ async function probeImageAnonymously(fetchImpl, url, baseUrl, timeoutMs) {
       headers: { accept: "image/*,*/*;q=0.8" },
       signal: controller.signal,
     });
-    // Cancel unread response body so keep-alive sockets close cleanly.
     await response.body?.cancel?.().catch(() => {});
     const status = response.status;
     const contentType = response.headers.get("content-type") ?? "";
@@ -930,6 +1117,7 @@ export async function verifyLiveMediaMapping(options) {
   const attempted = [];
   let resolvedPluginId = null;
   let firstPagePayload = null;
+  let redirectBlocker = null;
 
   const probeCandidate = async (candidateId) => {
     const url = `${baseUrl}/_emdash/api/plugins/${encodeURIComponent(candidateId)}/catalog/public`;
@@ -938,6 +1126,11 @@ export async function verifyLiveMediaMapping(options) {
       res = await fetchJsonWithTimeout(fetchImpl, url, headers, timeoutMs);
     } catch (error) {
       attempted.push(`${candidateId} (network error: ${error.message})`);
+      return null;
+    }
+    if (res.redirected) {
+      redirectBlocker = `catalog/public for "${candidateId}" returned HTTP ${res.status} redirect to ${res.redirectLocation} (redirects refused to prevent credential forwarding)`;
+      attempted.push(`${candidateId} (HTTP ${res.status} redirect refused)`);
       return null;
     }
     const payload = res.ok ? unwrapEnvelope(res.json) : null;
@@ -955,10 +1148,11 @@ export async function verifyLiveMediaMapping(options) {
       firstPagePayload = payload;
       break;
     }
+    if (redirectBlocker) break;
   }
 
-  if (!resolvedPluginId && !explicitPluginId) {
-    const discovered = await discoverPluginIdsFromAgentsDoc(fetchImpl, baseUrl, headers, timeoutMs);
+  if (!resolvedPluginId && !explicitPluginId && !redirectBlocker) {
+    const discovered = await discoverPluginIdsFromAgentsDoc(fetchImpl, baseUrl, timeoutMs);
     for (const candidateId of discovered) {
       if (candidates.includes(candidateId)) continue;
       const payload = await probeCandidate(candidateId);
@@ -967,6 +1161,7 @@ export async function verifyLiveMediaMapping(options) {
         firstPagePayload = payload;
         break;
       }
+      if (redirectBlocker) break;
     }
   }
 
@@ -981,11 +1176,13 @@ export async function verifyLiveMediaMapping(options) {
       anonymousImageChecks: [],
       mediaLibraryChecked: requireMediaLibrary,
       mediaLibraryItemCount: null,
-      failures: [`could not read Commerce public catalog endpoint; attempted: ${attempted.join(", ")}`],
+      failures: [
+        redirectBlocker ?? `could not read Commerce public catalog endpoint; attempted: ${attempted.join(", ")}`,
+      ],
     };
   }
 
-  // Paginate through all pages of catalog/public
+  // Paginate through all pages of catalog/public (with redirect: "manual")
   const failures = [];
   const products = [];
   const seenCursors = new Set();
@@ -1014,6 +1211,12 @@ export async function verifyLiveMediaMapping(options) {
       failures.push(`catalog page ${pageCount + 1} failed: ${error.message}`);
       break;
     }
+    if (res.redirected) {
+      failures.push(
+        `catalog page ${pageCount + 1} returned HTTP ${res.status} redirect to ${res.redirectLocation} (redirects refused to prevent credential forwarding)`,
+      );
+      break;
+    }
     const unwrapped = res.ok ? unwrapEnvelope(res.json) : null;
     if (!unwrapped || !Array.isArray(unwrapped.products)) {
       failures.push(`catalog page ${pageCount + 1} returned HTTP ${res.status} with invalid payload`);
@@ -1022,52 +1225,73 @@ export async function verifyLiveMediaMapping(options) {
     pagePayload = unwrapped;
   }
 
+  // Validate every published product's primary image and gallery against readCommerceImage contract
   let validImageCount = 0;
   const catalogImageUrls = [];
+  const unresolvedMediaRefs = []; // { productId, label, mediaId, isPrimary }
+
+  const addUniqueUrl = (list, rawUrl) => {
+    const resolved = resolveCandidateImageUrl(rawUrl, baseUrl);
+    if (resolved && !list.includes(resolved)) list.push(resolved);
+    return resolved;
+  };
+
   for (const product of products) {
     const id = isObject(product) && typeof product.id === "string" && product.id ? product.id : "(unknown)";
+    const productName = isObject(product) && typeof product.name === "string" ? product.name : "";
     const detail = isObject(product)
       ? [product.name, product.sku].filter((v) => typeof v === "string" && v.trim()).join(" / ")
       : "";
-    const label = detail ? `"${id}" (${detail})` : `"${id}"`;
+    const label = detail ? `published Commerce product "${id}" (${detail})` : `published Commerce product "${id}"`;
 
     if (!isObject(product)) {
-      failures.push(`catalog entry ${label} is not an object`);
+      failures.push(`catalog entry "${id}" is not an object`);
       continue;
     }
-    if (product.image === null || product.image === undefined) {
-      failures.push(`published Commerce product ${label} has image === null`);
-    } else if (!isObject(product.image)) {
-      failures.push(`published Commerce product ${label} has malformed image payload`);
-    } else if (product.image.placeholder === true) {
-      failures.push(`published Commerce product ${label} has image.placeholder === true`);
-    } else if (typeof product.image.id !== "string" || !product.image.id.trim()) {
-      failures.push(`published Commerce product ${label} has image without a media id`);
+
+    const primary = validateProjectedCommerceImage(product.image, productName, label);
+    if (!primary.ok) {
+      failures.push(primary.error);
     } else {
       validImageCount += 1;
-      const candidateSrc = resolveCandidateImageUrl(product.image.src ?? product.image.url, baseUrl);
-      if (candidateSrc && !catalogImageUrls.includes(candidateSrc)) {
-        catalogImageUrls.push(candidateSrc);
+      const directUrl = primary.src ? addUniqueUrl(catalogImageUrls, primary.src) : null;
+      if (!directUrl) {
+        unresolvedMediaRefs.push({ productId: id, label, mediaId: primary.id, isPrimary: true });
       }
     }
 
-    if (Array.isArray(product.gallery)) {
-      for (let i = 0; i < product.gallery.length; i += 1) {
-        const item = product.gallery[i];
-        if (isObject(item) && item.placeholder === true) {
-          failures.push(`published Commerce product ${label} gallery[${i}] has placeholder === true`);
+    if (product.gallery !== undefined) {
+      if (!Array.isArray(product.gallery)) {
+        failures.push(`${label} has malformed non-array gallery payload`);
+      } else {
+        for (let i = 0; i < product.gallery.length; i += 1) {
+          const galleryLabel = `${label} gallery[${i}]`;
+          const galleryItem = validateProjectedCommerceImage(product.gallery[i], productName, galleryLabel);
+          if (!galleryItem.ok) {
+            failures.push(galleryItem.error);
+          } else {
+            const directUrl = galleryItem.src ? addUniqueUrl(catalogImageUrls, galleryItem.src) : null;
+            if (!directUrl) {
+              unresolvedMediaRefs.push({ productId: id, label: galleryLabel, mediaId: galleryItem.id, isPrimary: false });
+            }
+          }
         }
       }
     }
   }
 
   let mediaLibraryItemCount = null;
+  const mediaListItemsById = new Map();
   let mediaFallbackUrl = null;
   if (requireMediaLibrary) {
     const mediaUrl = `${baseUrl}/_emdash/api/media?limit=1`;
     try {
       const res = await fetchJsonWithTimeout(fetchImpl, mediaUrl, headers, timeoutMs);
-      if (!res.ok) {
+      if (res.redirected) {
+        failures.push(
+          `EmDash Media Library check failed: GET /_emdash/api/media?limit=1 returned HTTP ${res.status} redirect to ${res.redirectLocation} (redirects refused to prevent credential forwarding)`,
+        );
+      } else if (!res.ok) {
         const hint = res.status === 401 || res.status === 403
           ? " (supply auth credentials via --header or EMDASH_AUTH_COOKIE / EMDASH_AUTH_TOKEN)"
           : "";
@@ -1084,15 +1308,14 @@ export async function verifyLiveMediaMapping(options) {
               `EmDash Media Library is empty (0 items) while ${products.length} published Commerce product(s) exist`,
             );
           }
-          const firstItem = items[0];
-          if (isObject(firstItem)) {
-            if (typeof firstItem.url === "string" && firstItem.url.trim()) {
-              mediaFallbackUrl = resolveCandidateImageUrl(firstItem.url, baseUrl);
-            } else if (typeof firstItem.storageKey === "string" && firstItem.storageKey.trim()) {
-              mediaFallbackUrl = resolveCandidateImageUrl(
-                `/_emdash/api/media/file/${encodeURIComponent(firstItem.storageKey.trim())}`,
-                baseUrl,
-              );
+          for (const item of items) {
+            if (!isObject(item)) continue;
+            const resolved = mediaFileUrlFromItem(item, baseUrl);
+            if (resolved.ok) {
+              if (!mediaFallbackUrl) mediaFallbackUrl = resolved.url;
+              if (typeof item.id === "string" && item.id.trim()) {
+                mediaListItemsById.set(item.id.trim(), resolved.url);
+              }
             }
           }
         }
@@ -1102,37 +1325,85 @@ export async function verifyLiveMediaMapping(options) {
     }
   }
 
-  // Anonymous public image reachability check (catches auth/Access redirects and non-image responses).
-  const homepageImageUrls = await fetchHomepageMediaUrlsAnonymously(fetchImpl, baseUrl, timeoutMs);
-  const urlsToProbe = [];
-  const addBounded = (list, limit) => {
-    let added = 0;
-    for (const url of list) {
-      if (added >= limit) break;
-      if (!urlsToProbe.includes(url)) {
-        urlsToProbe.push(url);
-        added += 1;
+  // Fetch homepage HTML anonymously to discover hero/rendered product `/_emdash/api/media/file/...` URLs.
+  const homepageInfo = await fetchHomepageMediaInfoAnonymously(fetchImpl, baseUrl, timeoutMs);
+  for (const placeholderProductId of homepageInfo.placeholderProductIds) {
+    failures.push(
+      `rendered homepage <img data-commerce-image="${placeholderProductId}"> is a placeholder fallback instead of Commerce/Media Library imagery`,
+    );
+  }
+
+  // Resolve any projected media IDs whose `src`/`url` was absent in catalog/public.
+  const uniqueMissingIds = [];
+  for (const ref of unresolvedMediaRefs) {
+    if (mediaListItemsById.has(ref.mediaId)) {
+      addUniqueUrl(catalogImageUrls, mediaListItemsById.get(ref.mediaId));
+      continue;
+    }
+    if (ref.isPrimary && homepageInfo.productImages.has(ref.productId)) {
+      addUniqueUrl(catalogImageUrls, homepageInfo.productImages.get(ref.productId));
+      continue;
+    }
+    if (!uniqueMissingIds.includes(ref.mediaId)) {
+      uniqueMissingIds.push(ref.mediaId);
+    }
+  }
+
+  const resolvedMediaById = new Map();
+  if (uniqueMissingIds.length > 0) {
+    const lookups = await mapWithConcurrency(uniqueMissingIds, PROBE_CONCURRENCY, async (mediaId) => {
+      const lookup = await resolveMediaIdViaApi(fetchImpl, baseUrl, mediaId, headers, timeoutMs);
+      return [mediaId, lookup];
+    });
+    for (const [mediaId, lookup] of lookups) {
+      resolvedMediaById.set(mediaId, lookup);
+      if (lookup.ok && lookup.url) {
+        addUniqueUrl(catalogImageUrls, lookup.url);
       }
     }
-  };
-  addBounded(catalogImageUrls, MAX_ANONYMOUS_PROBES_PER_SOURCE);
-  addBounded(homepageImageUrls, MAX_ANONYMOUS_PROBES_PER_SOURCE);
-  if (urlsToProbe.length === 0 && mediaFallbackUrl) {
+  }
+
+  for (const ref of unresolvedMediaRefs) {
+    if (mediaListItemsById.has(ref.mediaId)) continue;
+    if (ref.isPrimary && homepageInfo.productImages.has(ref.productId)) continue;
+    const lookup = resolvedMediaById.get(ref.mediaId);
+    if (!lookup || !lookup.ok) {
+      if (lookup?.redirected) {
+        failures.push(lookup.error);
+      } else {
+        failures.push(
+          `could not resolve servable URL for ${ref.label} media id "${ref.mediaId}" (/_emdash/api/media/${ref.mediaId}: ${lookup?.error ?? "unavailable"})`,
+        );
+      }
+    }
+  }
+
+  // Probe EVERY unique discovered image URL anonymously (no truncation cap, bounded concurrency).
+  const urlsToProbe = [];
+  for (const url of [...catalogImageUrls, ...homepageInfo.urls]) {
+    if (!urlsToProbe.includes(url)) urlsToProbe.push(url);
+  }
+  if (mediaFallbackUrl && !urlsToProbe.includes(mediaFallbackUrl)) {
     urlsToProbe.push(mediaFallbackUrl);
   }
 
-  const anonymousImageChecks = [];
-  for (const imageUrl of urlsToProbe) {
-    const check = await probeImageAnonymously(fetchImpl, imageUrl, baseUrl, timeoutMs);
-    anonymousImageChecks.push({
+  const probeResults = await mapWithConcurrency(urlsToProbe, PROBE_CONCURRENCY, (imageUrl) =>
+    probeImageAnonymously(fetchImpl, imageUrl, baseUrl, timeoutMs));
+
+  const anonymousImageChecks = probeResults.map((check) => {
+    if (!check.ok && check.error) failures.push(check.error);
+    return {
       url: check.url,
       status: check.status,
       contentType: check.contentType,
       ok: check.ok,
-    });
-    if (!check.ok && check.error) {
-      failures.push(check.error);
-    }
+    };
+  });
+
+  if (products.length > 0 && anonymousImageChecks.length === 0) {
+    failures.push(
+      `no public image URLs could be resolved or probed anonymously while ${products.length} published Commerce product(s) exist`,
+    );
   }
 
   return {

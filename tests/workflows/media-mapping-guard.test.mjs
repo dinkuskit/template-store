@@ -9,6 +9,7 @@ import test from "node:test";
 import {
   buildAuthHeaders,
   parseCliArgs,
+  validateProjectedCommerceImage,
   verifyLiveMediaMapping,
   verifyStaticMediaMapping,
 } from "../../scripts/verify-media-mapping.mjs";
@@ -79,7 +80,7 @@ test("static mode passes against the template-store repository and CLI exits 0",
   assert.equal(parsed.mode, "static");
 });
 
-test("static mode accepts explicit seed.media mappings and fallback-only /images/ behind Commerce media", async () => {
+test("static mode accepts explicit seed.media mappings and fallback-only /images/ directly behind Commerce media", async () => {
   const fixture = makeTempFixture({
     "public/uploads/tee.webp": "fake-webp",
     "public/images/products/mug.svg": "<svg />",
@@ -176,7 +177,7 @@ test("static mode fails when a demo-seed-policy product lacks its media asset", 
   }
 });
 
-test("static mode catches unguarded static /images/ usage and bypassed ProductMedia props", async () => {
+test("static mode rejects unguarded /images/ usage, bypassed ProductMedia, undefined?? fallback, and data-placeholder literal img", async () => {
   const fixture = makeTempFixture({
     "public/merch/tee.svg": "<svg />",
     "seed/seed.json": {
@@ -199,10 +200,13 @@ const heroPhoto = "/images/products/hero.jpg";
     "src/pages/bad-bypass.astro": `---
 import ProductMedia from "../components/ProductMedia.astro";
 import { demoPlaceholderImage } from "../features/demo-placeholder.js";
+const badVar = undefined ?? "/images/products/shirt.svg";
 ---
 <ProductMedia image={null} productId="p1" fallbackSrc={demoPlaceholderImage("shirt")} />
 <ProductGallery productId="p2" fallbackSrc="/images/products/cap.svg" />
 <img src={demoPlaceholderImage("cap")} alt="Cap" />
+<img src={undefined ?? "/images/products/shirt.svg"} alt="Bypassed fallback" />
+<img src="/images/products/shirt.svg" data-placeholder="true" alt="Static placeholder img" />
 `,
   });
 
@@ -211,15 +215,18 @@ import { demoPlaceholderImage } from "../features/demo-placeholder.js";
     assert.equal(result.ok, false);
     assert.ok(result.failures.some((msg) => msg.includes("bad-direct.astro") && msg.includes("unguarded static /images/ src in <img>")));
     assert.ok(result.failures.some((msg) => msg.includes("bad-direct.astro:2") && msg.includes("unguarded static /images/ reference")));
-    assert.ok(result.failures.some((msg) => msg.includes("bad-bypass.astro") && msg.includes("<ProductMedia> passes fallbackSrc without a Commerce/CMS image prop")));
-    assert.ok(result.failures.some((msg) => msg.includes("bad-bypass.astro") && msg.includes("<ProductGallery> passes fallbackSrc without a Commerce/CMS image prop")));
-    assert.ok(result.failures.some((msg) => msg.includes("bad-bypass.astro") && msg.includes("placeholder helper used directly in <img src>")));
+    assert.ok(result.failures.some((msg) => msg.includes("bad-bypass.astro:4") && msg.includes("unguarded static /images/ reference")));
+    assert.ok(result.failures.some((msg) => msg.includes("bad-bypass.astro:6") && msg.includes("<ProductMedia> passes fallbackSrc without a Commerce/CMS image prop")));
+    assert.ok(result.failures.some((msg) => msg.includes("bad-bypass.astro:7") && msg.includes("<ProductGallery> passes fallbackSrc without a Commerce/CMS image prop")));
+    assert.ok(result.failures.some((msg) => msg.includes("bad-bypass.astro:8") && msg.includes("placeholder helper used directly in <img src>")));
+    assert.ok(result.failures.some((msg) => msg.includes("bad-bypass.astro:9") && msg.includes("unguarded /images/ expression in <img src={...}>")));
+    assert.ok(result.failures.some((msg) => msg.includes("bad-bypass.astro:10") && msg.includes("unguarded static /images/ src in <img>")));
   } finally {
     fixture.cleanup();
   }
 });
 
-test("live mode passes when all Commerce products have valid Media Library images, Media Library is populated, and public images serve anonymously as image/*", async () => {
+test("live mode passes when all Commerce products + gallery have valid Media Library images and public images serve anonymously as image/*", async () => {
   let receivedMediaCookie = null;
   const imageRequestHeaders = [];
   await withMockServer((req, res) => {
@@ -246,7 +253,15 @@ test("live mode passes when all Commerce products have valid Media Library image
                 height: 900,
                 placeholder: false,
               },
-              gallery: [{ id: "med_r2_002", alt: "Back view", width: 1200, height: 900, placeholder: false }],
+              gallery: [
+                {
+                  id: "med_r2_002",
+                  alt: "Back view",
+                  width: 1200,
+                  height: 900,
+                  placeholder: false,
+                },
+              ],
             },
           ],
         },
@@ -257,12 +272,21 @@ test("live mode passes when all Commerce products have valid Media Library image
       return sendJson(res, 200, {
         success: true,
         data: {
-          items: [{ id: "med_r2_001", storageKey: "r2-tee-001.webp", mimeType: "image/webp" }],
+          items: [{ id: "med_r2_001", storageKey: "r2-tee-001.webp", mimeType: "image/webp", status: "ready" }],
+        },
+      });
+    }
+    if (url.pathname === "/_emdash/api/media/med_r2_002") {
+      return sendJson(res, 200, {
+        success: true,
+        data: {
+          item: { id: "med_r2_002", storageKey: "r2-tee-002.webp", mimeType: "image/webp", status: "ready" },
         },
       });
     }
     if (
       url.pathname === "/_emdash/api/media/file/r2-tee-001.webp" ||
+      url.pathname === "/_emdash/api/media/file/r2-tee-002.webp" ||
       url.pathname === "/_emdash/api/media/file/hero-banner.webp"
     ) {
       imageRequestHeaders.push({ path: url.pathname, headers: { ...req.headers } });
@@ -287,10 +311,10 @@ test("live mode passes when all Commerce products have valid Media Library image
     assert.equal(result.validImageCount, 1);
     assert.equal(result.mediaLibraryChecked, true);
     assert.equal(result.mediaLibraryItemCount, 1);
-    assert.equal(result.anonymousImageChecks.length, 2);
+    assert.equal(result.anonymousImageChecks.length, 3);
     assert.ok(result.anonymousImageChecks.every((check) => check.ok && check.status === 200));
     assert.equal(receivedMediaCookie, "emdash_session=valid-test-cookie");
-    assert.equal(imageRequestHeaders.length, 2);
+    assert.equal(imageRequestHeaders.length, 3);
     for (const recorded of imageRequestHeaders) {
       assert.equal(recorded.headers.cookie, undefined);
       assert.equal(recorded.headers.authorization, undefined);
@@ -298,12 +322,301 @@ test("live mode passes when all Commerce products have valid Media Library image
       assert.equal(recorded.headers["cf-access-client-secret"], undefined);
     }
 
-    // Verify CLI invocation exits 0 in live mode
     const cli = await runCli(["--base", baseUrl, "--require-media-library", "--format=json"], {
       EMDASH_AUTH_COOKIE: "emdash_session=valid-test-cookie",
     });
     assert.equal(cli.status, 0, cli.stderr);
     assert.equal(JSON.parse(cli.stdout).ok, true);
+  });
+});
+
+test("live mode refuses cross-origin redirects without forwarding Access or auth credentials to origin B", async () => {
+  const originBRequests = [];
+  await withMockServer((req, res) => {
+    originBRequests.push({ url: req.url, headers: { ...req.headers } });
+    sendJson(res, 200, { stolen: true });
+  }, async (originB) => {
+    // Case 1: catalog/public redirects cross-origin to origin B
+    await withMockServer((_req, res) => {
+      res.writeHead(302, { location: `${originB}/steal-catalog?token=leak` });
+      res.end();
+    }, async (originA) => {
+      const secretAccessId = "cf-access-id-do-not-forward";
+      const secretAccessKey = "cf-access-secret-do-not-forward";
+      const secretBearer = "bearer-token-do-not-forward";
+      const result = await verifyLiveMediaMapping({
+        baseUrl: originA,
+        pluginId: "r_gshdrqaldna3r7sn",
+        requireMediaLibrary: true,
+        headers: buildAuthHeaders({
+          CF_ACCESS_CLIENT_ID: secretAccessId,
+          CF_ACCESS_CLIENT_SECRET: secretAccessKey,
+          EMDASH_AUTH_TOKEN: secretBearer,
+        }),
+      });
+      assert.equal(result.ok, false);
+      assert.equal(originBRequests.length, 0);
+      assert.ok(result.failures.some((msg) => msg.includes("HTTP 302") && msg.includes("redirects refused")));
+      assert.equal(JSON.stringify(result).includes(secretAccessId), false);
+      assert.equal(JSON.stringify(result).includes(secretAccessKey), false);
+      assert.equal(JSON.stringify(result).includes(secretBearer), false);
+
+      const cli = await runCli(
+        ["--base", originA, "--plugin-id", "r_gshdrqaldna3r7sn", "--require-media-library"],
+        {
+          CF_ACCESS_CLIENT_ID: secretAccessId,
+          CF_ACCESS_CLIENT_SECRET: secretAccessKey,
+          EMDASH_AUTH_TOKEN: secretBearer,
+        },
+      );
+      assert.equal(cli.status, 1);
+      assert.equal(originBRequests.length, 0);
+      assert.match(cli.stderr, /HTTP 302 redirect/u);
+      assert.equal(cli.stderr.includes(secretAccessKey), false);
+      assert.equal(cli.stderr.includes("token=leak"), false);
+    });
+
+    // Case 2: /_emdash/api/media?limit=1 and /_emdash/api/media/<id> redirect cross-origin to origin B
+    await withMockServer((req, res) => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname === "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public") {
+        return sendJson(res, 200, {
+          success: true,
+          data: {
+            products: [
+              {
+                id: "prod_1",
+                name: "Tee",
+                sku: "TEE-1",
+                image: { id: "med_1", alt: "Tee", width: 800, height: 600, placeholder: false },
+              },
+            ],
+          },
+        });
+      }
+      if (url.pathname === "/_emdash/api/media" || url.pathname === "/_emdash/api/media/med_1") {
+        res.writeHead(302, { location: `${originB}/steal-media` });
+        res.end();
+        return;
+      }
+      return sendJson(res, 404, { success: false });
+    }, async (originA) => {
+      const result = await verifyLiveMediaMapping({
+        baseUrl: originA,
+        requireMediaLibrary: true,
+        headers: buildAuthHeaders({
+          CF_ACCESS_CLIENT_ID: "id-1",
+          CF_ACCESS_CLIENT_SECRET: "secret-1",
+          EMDASH_AUTH_COOKIE: "session=abc",
+        }),
+      });
+      assert.equal(result.ok, false);
+      assert.equal(originBRequests.length, 0);
+      assert.ok(result.failures.some((msg) => msg.includes("/_emdash/api/media?limit=1") && msg.includes("HTTP 302")));
+      assert.ok(result.failures.some((msg) => msg.includes("/_emdash/api/media/med_1") && msg.includes("HTTP 302")));
+    });
+  });
+});
+
+test("live mode validates primary image and every gallery element against the readCommerceImage contract", async () => {
+  assert.equal(validateProjectedCommerceImage(null, "Tee", "p").ok, false);
+  assert.equal(validateProjectedCommerceImage({}, "Tee", "p").ok, false);
+  assert.equal(validateProjectedCommerceImage({ id: "../bad", alt: "x", width: 100, height: 100, placeholder: false }, "Tee", "p").ok, false);
+  assert.equal(validateProjectedCommerceImage({ id: "med_1", width: 100, height: 100, placeholder: false }, "Tee", "p").ok, false);
+  assert.equal(validateProjectedCommerceImage({ id: "med_1", alt: "x", width: 0, height: 100, placeholder: false }, "Tee", "p").ok, false);
+  assert.equal(validateProjectedCommerceImage({ id: "med_1", alt: "x", width: 100, placeholder: false }, "Tee", "p").ok, false);
+  assert.equal(validateProjectedCommerceImage({ id: "med_1", alt: "x", width: 100, height: 100 }, "Tee", "p").ok, false);
+  assert.equal(validateProjectedCommerceImage({ id: "med_1", alt: "x", width: null, height: null, placeholder: false }, "Tee", "p").ok, true);
+
+  await withMockServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public") {
+      return sendJson(res, 200, {
+        success: true,
+        data: {
+          products: [
+            {
+              id: "prod_bad_dims",
+              name: "Missing Dims",
+              sku: "DIM-1",
+              image: { id: "med_d", alt: "Dims", placeholder: false },
+            },
+            {
+              id: "prod_bad_gallery",
+              name: "Bad Gallery",
+              sku: "GAL-1",
+              image: { id: "med_ok", src: "/_emdash/api/media/file/ok.webp", alt: "Ok", width: 800, height: 600, placeholder: false },
+              gallery: [null, {}, { id: "med_no_alt", width: 640, height: 480, placeholder: false }],
+            },
+          ],
+        },
+      });
+    }
+    if (url.pathname === "/_emdash/api/media/file/ok.webp") {
+      res.writeHead(200, { "content-type": "image/webp" });
+      res.end("RIFF....WEBP");
+      return;
+    }
+    return sendJson(res, 404, { success: false });
+  }, async (baseUrl) => {
+    const result = await verifyLiveMediaMapping({ baseUrl });
+    assert.equal(result.ok, false);
+    assert.ok(result.failures.some((msg) => msg.includes("prod_bad_dims") && msg.includes("image.width")));
+    assert.ok(result.failures.some((msg) => msg.includes("prod_bad_gallery") && msg.includes("gallery[0]") && msg.includes("image === null")));
+    assert.ok(result.failures.some((msg) => msg.includes("prod_bad_gallery") && msg.includes("gallery[1]") && msg.includes("media id")));
+    assert.ok(result.failures.some((msg) => msg.includes("prod_bad_gallery") && msg.includes("gallery[2]") && msg.includes("alt")));
+  });
+});
+
+test("live mode resolves projected media IDs when catalog/public omits image.src and never passes with zero probes", async () => {
+  // Case A: resolves via /_emdash/api/media/<id> and catches 302 on anonymous file fetch
+  await withMockServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public") {
+      return sendJson(res, 200, {
+        success: true,
+        data: {
+          products: [
+            {
+              id: "prod_1",
+              name: "Tee",
+              sku: "TEE-1",
+              image: { id: "med_1", alt: "Tee", width: 800, height: 600, placeholder: false },
+            },
+          ],
+        },
+      });
+    }
+    if (url.pathname === "/_emdash/api/media/med_1") {
+      return sendJson(res, 200, {
+        success: true,
+        data: { item: { id: "med_1", storageKey: "tee-1.webp", mimeType: "image/webp", status: "ready" } },
+      });
+    }
+    if (url.pathname === "/_emdash/api/media/file/tee-1.webp") {
+      res.writeHead(302, { location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" });
+      res.end();
+      return;
+    }
+    return sendJson(res, 404, { success: false });
+  }, async (baseUrl) => {
+    const result = await verifyLiveMediaMapping({ baseUrl });
+    assert.equal(result.ok, false);
+    assert.equal(result.anonymousImageChecks.length, 1);
+    assert.ok(result.failures.some((msg) => msg.includes("/_emdash/api/media/file/tee-1.webp") && msg.includes("HTTP 302")));
+  });
+
+  // Case B: unresolved media ID (404 on /_emdash/api/media/<id>, no homepage img) fails closed instead of passing with 0 probes
+  await withMockServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public") {
+      return sendJson(res, 200, {
+        success: true,
+        data: {
+          products: [
+            {
+              id: "prod_ghost",
+              name: "Ghost Tee",
+              sku: "GHOST-1",
+              image: { id: "med_missing", alt: "Ghost Tee", width: 800, height: 600, placeholder: false },
+            },
+          ],
+        },
+      });
+    }
+    return sendJson(res, 404, { success: false });
+  }, async (baseUrl) => {
+    const result = await verifyLiveMediaMapping({ baseUrl });
+    assert.equal(result.ok, false);
+    assert.equal(result.anonymousImageChecks.length, 0);
+    assert.ok(result.failures.some((msg) => msg.includes("med_missing") && msg.includes("could not resolve servable URL")));
+    assert.ok(result.failures.some((msg) => msg.includes("no public image URLs could be resolved")));
+  });
+
+  // Case C: resolves via rendered homepage <img data-commerce-image="..."> when /_emdash/api/media/<id> is 401
+  await withMockServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end('<html><body><img src="/_emdash/api/media/file/rendered.webp" data-commerce-image="prod_rendered" data-placeholder="false" /></body></html>');
+      return;
+    }
+    if (url.pathname === "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public") {
+      return sendJson(res, 200, {
+        success: true,
+        data: {
+          products: [
+            {
+              id: "prod_rendered",
+              name: "Rendered Tee",
+              sku: "REND-1",
+              image: { id: "med_rend", alt: "Rendered Tee", width: 800, height: 600, placeholder: false },
+            },
+          ],
+        },
+      });
+    }
+    if (url.pathname === "/_emdash/api/media/file/rendered.webp") {
+      res.writeHead(200, { "content-type": "image/webp" });
+      res.end("RIFF....WEBP");
+      return;
+    }
+    return sendJson(res, 401, { success: false });
+  }, async (baseUrl) => {
+    const result = await verifyLiveMediaMapping({ baseUrl });
+    assert.equal(result.ok, true, `unexpected failures: ${result.failures.join("; ")}`);
+    assert.equal(result.anonymousImageChecks.length, 1);
+    assert.equal(result.anonymousImageChecks[0].ok, true);
+  });
+});
+
+test("live mode probes EVERY discovered unique image URL without a 3-URL truncation cap", async () => {
+  const probedPaths = [];
+  await withMockServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end('<html><body><img src="/_emdash/api/media/file/hero.webp" alt="Hero" /></body></html>');
+      return;
+    }
+    if (url.pathname === "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public") {
+      return sendJson(res, 200, {
+        success: true,
+        data: {
+          products: [1, 2, 3, 4, 5].map((n) => ({
+            id: `prod_${n}`,
+            name: `Product ${n}`,
+            sku: `SKU-${n}`,
+            image: {
+              id: `med_${n}`,
+              src: `/_emdash/api/media/file/item-${n}.webp`,
+              alt: `Product ${n}`,
+              width: 800,
+              height: 600,
+              placeholder: false,
+            },
+          })),
+        },
+      });
+    }
+    if (url.pathname.startsWith("/_emdash/api/media/file/")) {
+      probedPaths.push(url.pathname);
+      if (url.pathname === "/_emdash/api/media/file/item-4.webp") {
+        res.writeHead(404, { "content-type": "text/plain" });
+        res.end("Not found");
+        return;
+      }
+      res.writeHead(200, { "content-type": "image/webp" });
+      res.end("RIFF....WEBP");
+      return;
+    }
+    return sendJson(res, 404, { success: false });
+  }, async (baseUrl) => {
+    const result = await verifyLiveMediaMapping({ baseUrl });
+    assert.equal(result.ok, false);
+    assert.equal(result.anonymousImageChecks.length, 6);
+    assert.equal(probedPaths.length, 6);
+    assert.ok(result.failures.some((msg) => msg.includes("item-4.webp") && msg.includes("HTTP 404")));
   });
 });
 
@@ -351,7 +664,6 @@ test("live mode fails non-zero when anonymous image fetch hits a 302 Access redi
       });
     }
     if (url.pathname === "/_emdash/api/media/file/tee-gated.webp" || url.pathname === "/_emdash/api/media/file/hero-gated.webp") {
-      // Simulate Cloudflare Access protecting /_emdash/* without a Bypass for /_emdash/api/media/file/*
       res.writeHead(302, {
         location: "https://example.cloudflareaccess.com/cdn-cgi/access/login/store.example.test?kid=abc",
       });
@@ -393,47 +705,6 @@ test("live mode fails non-zero when anonymous image fetch hits a 302 Access redi
   });
 });
 
-test("live mode probes Media Library file URL anonymously when catalog/public omits image.src", async () => {
-  await withMockServer((req, res) => {
-    const url = new URL(req.url, "http://127.0.0.1");
-    if (url.pathname === "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public") {
-      return sendJson(res, 200, {
-        success: true,
-        data: {
-          products: [
-            {
-              id: "prod_1",
-              name: "Tee",
-              sku: "TEE-1",
-              image: { id: "med_1", alt: "Tee", width: 800, height: 600, placeholder: false },
-            },
-          ],
-        },
-      });
-    }
-    if (url.pathname === "/_emdash/api/media") {
-      return sendJson(res, 200, {
-        success: true,
-        data: { items: [{ id: "med_1", storageKey: "tee-1.webp", mimeType: "image/webp" }] },
-      });
-    }
-    if (url.pathname === "/_emdash/api/media/file/tee-1.webp") {
-      res.writeHead(302, { location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" });
-      res.end();
-      return;
-    }
-    return sendJson(res, 404, { success: false });
-  }, async (baseUrl) => {
-    const result = await verifyLiveMediaMapping({
-      baseUrl,
-      requireMediaLibrary: true,
-    });
-    assert.equal(result.ok, false);
-    assert.equal(result.anonymousImageChecks.length, 1);
-    assert.ok(result.failures.some((msg) => msg.includes("/_emdash/api/media/file/tee-1.webp") && msg.includes("HTTP 302")));
-  });
-});
-
 test("live mode fails non-zero on image === null, image.placeholder === true, and paginated missing images", async () => {
   await withMockServer((req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
@@ -454,7 +725,7 @@ test("live mode fails non-zero on image === null, image.placeholder === true, an
                 id: "prod_gallery_placeholder",
                 name: "Mug",
                 sku: "MUG-1",
-                image: { id: "med_ok", alt: "Mug", width: 640, height: 480, placeholder: false },
+                image: { id: "med_ok", src: "/_emdash/api/media/file/mug.webp", alt: "Mug", width: 640, height: 480, placeholder: false },
                 gallery: [{ id: "med_gp", alt: "Mug side", width: 640, height: 480, placeholder: true }],
               },
             ],
@@ -478,6 +749,11 @@ test("live mode fails non-zero on image === null, image.placeholder === true, an
         });
       }
     }
+    if (url.pathname === "/_emdash/api/media/file/mug.webp") {
+      res.writeHead(200, { "content-type": "image/webp" });
+      res.end("RIFF....WEBP");
+      return;
+    }
     return sendJson(res, 404, { success: false });
   }, async (baseUrl) => {
     const result = await verifyLiveMediaMapping({
@@ -488,7 +764,7 @@ test("live mode fails non-zero on image === null, image.placeholder === true, an
     assert.equal(result.productCount, 3);
     assert.equal(result.validImageCount, 1);
     assert.ok(result.failures.some((msg) => msg.includes("prod_placeholder") && msg.includes("image.placeholder === true")));
-    assert.ok(result.failures.some((msg) => msg.includes("prod_gallery_placeholder") && msg.includes("gallery[0] has placeholder === true")));
+    assert.ok(result.failures.some((msg) => msg.includes("prod_gallery_placeholder") && msg.includes("gallery[0]") && msg.includes("image.placeholder === true")));
     assert.ok(result.failures.some((msg) => msg.includes("prod_null_image") && msg.includes("image === null")));
 
     const cli = await runCli(["--base", baseUrl, "--plugin-id", "custom-commerce"]);
@@ -509,7 +785,7 @@ test("live mode fails non-zero when --require-media-library sees an empty Media 
               id: "prod_1",
               name: "Shirt",
               sku: "SHIRT-1",
-              image: { id: "med_1", alt: "Shirt", width: 800, height: 600, placeholder: false },
+              image: { id: "med_1", src: "/_emdash/api/media/file/shirt.webp", alt: "Shirt", width: 800, height: 600, placeholder: false },
             },
           ],
         },
@@ -517,6 +793,11 @@ test("live mode fails non-zero when --require-media-library sees an empty Media 
     }
     if (url.pathname === "/_emdash/api/media") {
       return sendJson(res, 200, { success: true, data: { items: [] } });
+    }
+    if (url.pathname === "/_emdash/api/media/file/shirt.webp") {
+      res.writeHead(200, { "content-type": "image/webp" });
+      res.end("RIFF....WEBP");
+      return;
     }
     return sendJson(res, 404, { success: false });
   }, async (baseUrl) => {
@@ -546,13 +827,18 @@ test("live mode auto-discovers custom plugin id from /agents.md and fails closed
             id: "prod_custom",
             name: "Bottle",
             sku: "BOTTLE-1",
-            image: { id: "med_b", alt: "Bottle", width: 800, height: 600, placeholder: false },
+            image: { id: "med_b", src: "/_emdash/api/media/file/bottle.webp", alt: "Bottle", width: 800, height: 600, placeholder: false },
           },
         ],
       });
     }
     if (url.pathname === "/_emdash/api/media") {
       return sendJson(res, 401, { success: false, error: { code: "UNAUTHORIZED" } });
+    }
+    if (url.pathname === "/_emdash/api/media/file/bottle.webp") {
+      res.writeHead(200, { "content-type": "image/webp" });
+      res.end("RIFF....WEBP");
+      return;
     }
     return sendJson(res, 404, { success: false });
   }, async (baseUrl) => {
