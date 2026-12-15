@@ -16,9 +16,11 @@
  *      redirects) and validates every published product's primary `image` and `gallery` items
  *      against the storefront's `readCommerceImage` contract (`id`, `alt`, valid positive/null
  *      `width` & `height`, `placeholder === false`).
- *   2. Resolves projected media IDs when `src`/`url` is absent (via `/_emdash/api/media/<id>`
- *      or rendered `<img data-commerce-image>` on `<base>/`), failing closed if any published
- *      product's media cannot be resolved or zero image probes would run.
+ *   2. Resolves projected media IDs when `src`/`url` is absent (via `/_emdash/api/media/<id>`,
+ *      rendered `<img data-commerce-image>` on `<base>/`, or rendered `<img data-gallery-picture>`
+ *      on same-origin product detail pages when metadata requires authorization), failing closed
+ *      with distinct metadata-auth vs image-serving diagnostics if any projected media cannot be
+ *      resolved or zero image probes would run.
  *   3. Probes EVERY unique discovered image URL anonymously (zero auth headers,
  *      `redirect: "manual"`, bounded concurrency) and fails non-zero unless `HTTP 200` with
  *      an `image/*` Content-Type is returned.
@@ -846,9 +848,18 @@ async function discoverPluginIdsFromAgentsDoc(fetchImpl, baseUrl, timeoutMs) {
   }
 }
 
+function decodeHtmlEntities(value) {
+  return value
+    .replaceAll("&amp;", "&")
+    .replaceAll("&#38;", "&")
+    .replaceAll("&#x26;", "&")
+    .replaceAll("&#X26;", "&")
+    .replaceAll("&quot;", '"');
+}
+
 function resolveCandidateImageUrl(rawUrl, baseUrl) {
   if (typeof rawUrl !== "string") return null;
-  const trimmed = rawUrl.trim();
+  const trimmed = decodeHtmlEntities(rawUrl).trim();
   if (!trimmed || trimmed.startsWith("data:") || trimmed.startsWith("blob:")) return null;
   try {
     const resolved = new URL(trimmed, `${baseUrl}/`);
@@ -857,6 +868,35 @@ function resolveCandidateImageUrl(rawUrl, baseUrl) {
   } catch {
     return null;
   }
+}
+
+function resolveSameOriginUrl(rawUrl, baseUrl) {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = decodeHtmlEntities(rawUrl).trim();
+  if (!trimmed) return null;
+  try {
+    const baseOrigin = new URL(baseUrl).origin;
+    const resolved = new URL(trimmed, `${baseUrl}/`);
+    if ((resolved.protocol !== "http:" && resolved.protocol !== "https:") || resolved.origin !== baseOrigin) {
+      return null;
+    }
+    return resolved.href;
+  } catch {
+    return null;
+  }
+}
+
+function parseSrcsetUrls(rawSrcset, baseUrl) {
+  if (typeof rawSrcset !== "string" || !rawSrcset.trim()) return [];
+  const decoded = decodeHtmlEntities(rawSrcset);
+  const urls = [];
+  for (const part of decoded.split(",")) {
+    const candidate = part.trim().split(/\s+/u, 1)[0];
+    if (!candidate) continue;
+    const resolved = resolveCandidateImageUrl(candidate, baseUrl);
+    if (resolved && !urls.includes(resolved)) urls.push(resolved);
+  }
+  return urls;
 }
 
 function validProjectedDimension(value) {
@@ -901,12 +941,14 @@ export function validateProjectedCommerceImage(value, productName, label) {
 }
 
 /**
- * Extract `/_emdash/api/media/file/...` URLs (including inside `/_image?href=...`)
- * and rendered `<img data-commerce-image ... src="...">` URLs from homepage HTML.
+ * Extract `/_emdash/api/media/file/...` URLs (including inside `/_image?href=...`),
+ * rendered `<img data-commerce-image ... src="...">` URLs, and same-origin product detail
+ * page links (`<a data-commerce-product="..." href="...">`) from homepage HTML.
  */
 function extractHomepageMediaInfo(html, baseUrl) {
   const urls = [];
   const productImages = new Map();
+  const productLinks = new Map();
   const placeholderProductIds = new Set();
 
   const add = (raw) => {
@@ -920,10 +962,20 @@ function extractHomepageMediaInfo(html, baseUrl) {
   }
   for (const match of html.matchAll(/\/_image\?[^"'\s)<>]*\bhref=([^&"'\s)<>]+)/gu)) {
     try {
-      const decoded = decodeURIComponent(match[1]);
+      const decoded = decodeURIComponent(decodeHtmlEntities(match[1]));
       if (decoded.includes("/_emdash/api/media/file/")) add(decoded);
     } catch {
       // Ignore malformed percent-encoding
+    }
+  }
+  for (const tag of findOpeningTags(html, ["a"])) {
+    const commerceProductAttr = readTagAttribute(tag.attrs, "data-commerce-product");
+    if (!commerceProductAttr || commerceProductAttr.kind !== "literal" || !commerceProductAttr.value.trim()) continue;
+    const hrefAttr = readTagAttribute(tag.attrs, "href");
+    if (!hrefAttr || hrefAttr.kind !== "literal") continue;
+    const resolvedHref = resolveSameOriginUrl(hrefAttr.value, baseUrl);
+    if (resolvedHref && !productLinks.has(commerceProductAttr.value.trim())) {
+      productLinks.set(commerceProductAttr.value.trim(), resolvedHref);
     }
   }
   for (const tag of findOpeningTags(html, ["img"])) {
@@ -937,15 +989,16 @@ function extractHomepageMediaInfo(html, baseUrl) {
       continue;
     }
     const src = readTagAttribute(tag.attrs, "src");
-    if (src?.kind === "literal") {
-      const resolved = add(src.value);
-      if (resolved && !productImages.has(productId)) {
-        productImages.set(productId, resolved);
-      }
+    const srcset = readTagAttribute(tag.attrs, "srcset");
+    const resolved = src?.kind === "literal" ? add(src.value) : null;
+    const srcsetUrls = srcset?.kind === "literal" ? parseSrcsetUrls(srcset.value, baseUrl) : [];
+    for (const candidate of srcsetUrls) add(candidate);
+    if (resolved && !productImages.has(productId)) {
+      productImages.set(productId, { src: resolved, srcsetUrls });
     }
   }
 
-  return { urls, productImages, placeholderProductIds };
+  return { urls, productImages, productLinks, placeholderProductIds };
 }
 
 async function fetchHomepageMediaInfoAnonymously(fetchImpl, baseUrl, timeoutMs) {
@@ -961,12 +1014,100 @@ async function fetchHomepageMediaInfoAnonymously(fetchImpl, baseUrl, timeoutMs) 
     const contentType = response.headers.get("content-type") ?? "";
     if (response.status !== 200 || !/\btext\/html\b/iu.test(contentType)) {
       await response.body?.cancel?.().catch(() => {});
-      return { urls: [], productImages: new Map(), placeholderProductIds: new Set() };
+      return { urls: [], productImages: new Map(), productLinks: new Map(), placeholderProductIds: new Set() };
     }
     const html = await response.text();
     return extractHomepageMediaInfo(html, baseUrl);
   } catch {
-    return { urls: [], productImages: new Map(), placeholderProductIds: new Set() };
+    return { urls: [], productImages: new Map(), productLinks: new Map(), placeholderProductIds: new Set() };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Extract rendered primary and gallery images from a public product detail page (PDP).
+ * Matches `ProductMedia.astro` (`data-commerce-image`) and `ProductGallery.astro`
+ * (`data-gallery-picture`), collecting both `src` and valid `srcset` URLs.
+ */
+function extractPdpMediaInfo(html, baseUrl, productId) {
+  let primary = null;
+  let placeholderRendered = false;
+  const galleryPictures = [];
+  const imagesByMediaId = new Map();
+  const urls = [];
+
+  const addUrl = (raw) => {
+    const resolved = resolveCandidateImageUrl(raw, baseUrl);
+    if (resolved && !urls.includes(resolved)) urls.push(resolved);
+    return resolved;
+  };
+
+  for (const tag of findOpeningTags(html, ["img"])) {
+    const commerceAttr = readTagAttribute(tag.attrs, "data-commerce-image");
+    const isGalleryPicture = /\bdata-gallery-picture\b/u.test(tag.attrs);
+    const placeholderAttr = readTagAttribute(tag.attrs, "data-placeholder");
+    const isPlaceholder = /\bdata-demo-placeholder\b/u.test(tag.attrs) || placeholderAttr?.value === "true";
+    const srcAttr = readTagAttribute(tag.attrs, "src");
+    const srcsetAttr = readTagAttribute(tag.attrs, "srcset");
+    const altAttr = readTagAttribute(tag.attrs, "alt");
+
+    const resolvedSrc = srcAttr?.kind === "literal" ? addUrl(srcAttr.value) : null;
+    const srcsetUrls = srcsetAttr?.kind === "literal" ? parseSrcsetUrls(srcsetAttr.value, baseUrl) : [];
+    const alt = altAttr?.kind === "literal" ? decodeHtmlEntities(altAttr.value).trim() : "";
+
+    if (commerceAttr?.kind === "literal" && commerceAttr.value.trim()) {
+      const attrId = commerceAttr.value.trim();
+      if (attrId === productId) {
+        if (isPlaceholder) {
+          placeholderRendered = true;
+        } else if (resolvedSrc && !primary) {
+          primary = { src: resolvedSrc, srcsetUrls, alt };
+        }
+      } else if (!isPlaceholder && resolvedSrc && !imagesByMediaId.has(attrId)) {
+        imagesByMediaId.set(attrId, { src: resolvedSrc, srcsetUrls, alt });
+      }
+    }
+
+    if (isGalleryPicture && !isPlaceholder && resolvedSrc) {
+      galleryPictures.push({ src: resolvedSrc, srcsetUrls, alt });
+    }
+  }
+
+  return { primary, placeholderRendered, galleryPictures, imagesByMediaId, urls };
+}
+
+/**
+ * Fetch a same-origin product detail page anonymously (`redirect: "manual"`, zero auth headers).
+ */
+async function fetchPdpMediaInfoAnonymously(fetchImpl, pdpUrl, baseUrl, productId, timeoutMs) {
+  const safeUrl = resolveSameOriginUrl(pdpUrl, baseUrl);
+  if (!safeUrl) {
+    return { ok: false, url: pdpUrl, status: 0, error: "refused non-same-origin product page URL" };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(safeUrl, {
+      method: "GET",
+      redirect: "manual",
+      headers: { accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8" },
+      signal: controller.signal,
+    });
+    const contentType = response.headers.get("content-type") ?? "";
+    if (response.status !== 200 || !/\btext\/html\b/iu.test(contentType)) {
+      await response.body?.cancel?.().catch(() => {});
+      return { ok: false, url: safeUrl, status: response.status, error: `HTTP ${response.status}` };
+    }
+    const html = await response.text();
+    return {
+      ok: true,
+      url: safeUrl,
+      status: response.status,
+      ...extractPdpMediaInfo(html, baseUrl, productId),
+    };
+  } catch (error) {
+    return { ok: false, url: safeUrl, status: 0, error: error.message };
   } finally {
     clearTimeout(timer);
   }
@@ -1052,7 +1193,7 @@ async function probeImageAnonymously(fetchImpl, url, baseUrl, timeoutMs) {
         status,
         contentType,
         ok: false,
-        error: `anonymous image fetch failed for "${url}": returned HTTP ${status} (redirect to ${location}) instead of HTTP 200 image/* (ensure public access for /_emdash/api/media/file/*)`,
+        error: `media image not served / failed anonymous fetch for "${url}": returned HTTP ${status} (redirect to ${location}) instead of HTTP 200 image/* (ensure public access for /_emdash/api/media/file/*)`,
       };
     }
     if (status !== 200 || !isImageContentType) {
@@ -1061,7 +1202,7 @@ async function probeImageAnonymously(fetchImpl, url, baseUrl, timeoutMs) {
         status,
         contentType,
         ok: false,
-        error: `anonymous image fetch failed for "${url}": returned HTTP ${status} with Content-Type "${contentType || "(missing)"}" (expected HTTP 200 image/*)`,
+        error: `media image not served / failed anonymous fetch for "${url}": returned HTTP ${status} with Content-Type "${contentType || "(missing)"}" (expected HTTP 200 image/*)`,
       };
     }
     return { url, status, contentType, ok: true, error: null };
@@ -1071,7 +1212,7 @@ async function probeImageAnonymously(fetchImpl, url, baseUrl, timeoutMs) {
       status: 0,
       contentType: "",
       ok: false,
-      error: `anonymous image fetch failed for "${url}": ${error.message}`,
+      error: `media image not served / failed anonymous fetch for "${url}": ${error.message}`,
     };
   } finally {
     clearTimeout(timer);
@@ -1224,12 +1365,21 @@ export async function verifyLiveMediaMapping(options) {
   // Validate every published product's primary image and gallery against readCommerceImage contract
   let validImageCount = 0;
   const catalogImageUrls = [];
-  const unresolvedMediaRefs = []; // { productId, label, mediaId, isPrimary }
+  const unresolvedMediaRefs = [];
+  const productPageCandidates = new Map();
 
   const addUniqueUrl = (list, rawUrl) => {
     const resolved = resolveCandidateImageUrl(rawUrl, baseUrl);
     if (resolved && !list.includes(resolved)) list.push(resolved);
     return resolved;
+  };
+
+  const recordPageCandidate = (productId, rawCandidate) => {
+    const safeUrl = resolveSameOriginUrl(rawCandidate, baseUrl);
+    if (!safeUrl) return;
+    const list = productPageCandidates.get(productId) ?? [];
+    if (!list.includes(safeUrl)) list.push(safeUrl);
+    productPageCandidates.set(productId, list);
   };
 
   for (const product of products) {
@@ -1245,14 +1395,30 @@ export async function verifyLiveMediaMapping(options) {
       continue;
     }
 
+    if (typeof product.pagePath === "string") recordPageCandidate(id, product.pagePath);
+    if (typeof product.url === "string") recordPageCandidate(id, product.url);
+    if (typeof product.page === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(product.page)) {
+      recordPageCandidate(id, `/products/${product.page}`);
+    }
+
     const primary = validateProjectedCommerceImage(product.image, productName, label);
+    let primaryId = null;
     if (!primary.ok) {
       failures.push(primary.error);
     } else {
       validImageCount += 1;
+      primaryId = primary.id;
       const directUrl = primary.src ? addUniqueUrl(catalogImageUrls, primary.src) : null;
       if (!directUrl) {
-        unresolvedMediaRefs.push({ productId: id, label, mediaId: primary.id, isPrimary: true });
+        unresolvedMediaRefs.push({
+          productId: id,
+          label,
+          mediaId: primary.id,
+          isPrimary: true,
+          duplicateOfPrimary: false,
+          extraGalleryIndex: -1,
+          resolved: false,
+        });
       }
     }
 
@@ -1260,15 +1426,38 @@ export async function verifyLiveMediaMapping(options) {
       if (!Array.isArray(product.gallery)) {
         failures.push(`${label} has malformed non-array gallery payload`);
       } else {
+        // Mirror ProductGallery.astro deduplication: distinct gallery items beyond the primary
+        // render in order as `<img data-gallery-picture>`.
+        const seenExtraIds = new Map();
+        let nextExtraIndex = 0;
         for (let i = 0; i < product.gallery.length; i += 1) {
           const galleryLabel = `${label} gallery[${i}]`;
           const galleryItem = validateProjectedCommerceImage(product.gallery[i], productName, galleryLabel);
           if (!galleryItem.ok) {
             failures.push(galleryItem.error);
           } else {
+            const duplicateOfPrimary = primaryId !== null && galleryItem.id === primaryId;
+            let extraGalleryIndex = -1;
+            if (!duplicateOfPrimary) {
+              if (seenExtraIds.has(galleryItem.id)) {
+                extraGalleryIndex = seenExtraIds.get(galleryItem.id);
+              } else {
+                extraGalleryIndex = nextExtraIndex;
+                seenExtraIds.set(galleryItem.id, extraGalleryIndex);
+                nextExtraIndex += 1;
+              }
+            }
             const directUrl = galleryItem.src ? addUniqueUrl(catalogImageUrls, galleryItem.src) : null;
             if (!directUrl) {
-              unresolvedMediaRefs.push({ productId: id, label: galleryLabel, mediaId: galleryItem.id, isPrimary: false });
+              unresolvedMediaRefs.push({
+                productId: id,
+                label: galleryLabel,
+                mediaId: galleryItem.id,
+                isPrimary: false,
+                duplicateOfPrimary,
+                extraGalleryIndex,
+                resolved: false,
+              });
             }
           }
         }
@@ -1321,23 +1510,32 @@ export async function verifyLiveMediaMapping(options) {
     }
   }
 
-  // Fetch homepage HTML anonymously to discover hero/rendered product `/_emdash/api/media/file/...` URLs.
+  // Fetch homepage HTML anonymously to discover hero/rendered product URLs and PDP links.
   const homepageInfo = await fetchHomepageMediaInfoAnonymously(fetchImpl, baseUrl, timeoutMs);
+  for (const [productId, href] of homepageInfo.productLinks) {
+    // Homepage canonical link takes precedence over guessed slug paths.
+    const existing = productPageCandidates.get(productId) ?? [];
+    productPageCandidates.set(productId, [href, ...existing.filter((u) => u !== href)]);
+  }
   for (const placeholderProductId of homepageInfo.placeholderProductIds) {
     failures.push(
       `rendered homepage <img data-commerce-image="${placeholderProductId}"> is a placeholder fallback instead of Commerce/Media Library imagery`,
     );
   }
 
-  // Resolve any projected media IDs whose `src`/`url` was absent in catalog/public.
+  // Resolve projected media IDs first from media list or homepage primary images.
   const uniqueMissingIds = [];
   for (const ref of unresolvedMediaRefs) {
     if (mediaListItemsById.has(ref.mediaId)) {
       addUniqueUrl(catalogImageUrls, mediaListItemsById.get(ref.mediaId));
+      ref.resolved = true;
       continue;
     }
-    if (ref.isPrimary && homepageInfo.productImages.has(ref.productId)) {
-      addUniqueUrl(catalogImageUrls, homepageInfo.productImages.get(ref.productId));
+    if ((ref.isPrimary || ref.duplicateOfPrimary) && homepageInfo.productImages.has(ref.productId)) {
+      const rendered = homepageInfo.productImages.get(ref.productId);
+      addUniqueUrl(catalogImageUrls, rendered.src);
+      for (const srcsetUrl of rendered.srcsetUrls) addUniqueUrl(catalogImageUrls, srcsetUrl);
+      ref.resolved = true;
       continue;
     }
     if (!uniqueMissingIds.includes(ref.mediaId)) {
@@ -1345,6 +1543,7 @@ export async function verifyLiveMediaMapping(options) {
     }
   }
 
+  // Attempt EmDash media metadata lookup (`/_emdash/api/media/<id>`) for remaining IDs.
   const resolvedMediaById = new Map();
   if (uniqueMissingIds.length > 0) {
     const lookups = await mapWithConcurrency(uniqueMissingIds, PROBE_CONCURRENCY, async (mediaId) => {
@@ -1360,18 +1559,99 @@ export async function verifyLiveMediaMapping(options) {
   }
 
   for (const ref of unresolvedMediaRefs) {
-    if (mediaListItemsById.has(ref.mediaId)) continue;
-    if (ref.isPrimary && homepageInfo.productImages.has(ref.productId)) continue;
+    if (ref.resolved) continue;
     const lookup = resolvedMediaById.get(ref.mediaId);
-    if (!lookup || !lookup.ok) {
-      if (lookup?.redirected) {
-        failures.push(lookup.error);
-      } else {
+    if (lookup?.ok && lookup.url) {
+      ref.resolved = true;
+    }
+  }
+
+  // Anonymous PDP rendered-gallery fallback: when `/_emdash/api/media/<id>` requires auth
+  // (HTTP 401/403), fetch each affected product's same-origin detail page anonymously and
+  // resolve rendered primary + gallery images (`data-commerce-image` & `data-gallery-picture`).
+  const productsNeedingPdp = [];
+  for (const ref of unresolvedMediaRefs) {
+    if (ref.resolved) continue;
+    const lookup = resolvedMediaById.get(ref.mediaId);
+    if (lookup?.redirected) continue;
+    if (lookup && (lookup.status === 401 || lookup.status === 403)) {
+      if (!productsNeedingPdp.includes(ref.productId)) {
+        productsNeedingPdp.push(ref.productId);
+      }
+    }
+  }
+
+  const pdpByProductId = new Map();
+  if (productsNeedingPdp.length > 0) {
+    const pdpResults = await mapWithConcurrency(productsNeedingPdp, PROBE_CONCURRENCY, async (productId) => {
+      const candidatesForProduct = productPageCandidates.get(productId) ?? [];
+      if (candidatesForProduct.length === 0) {
+        return [productId, { ok: false, noCandidate: true, url: null, status: 0, error: "no product page URL" }];
+      }
+      let lastFailure = null;
+      for (const candidateUrl of candidatesForProduct) {
+        const pdp = await fetchPdpMediaInfoAnonymously(fetchImpl, candidateUrl, baseUrl, productId, timeoutMs);
+        if (pdp.ok) return [productId, pdp];
+        lastFailure = pdp;
+      }
+      return [productId, lastFailure];
+    });
+    for (const [productId, pdp] of pdpResults) {
+      pdpByProductId.set(productId, pdp);
+      if (pdp?.ok && pdp.placeholderRendered) {
         failures.push(
-          `could not resolve servable URL for ${ref.label} media id "${ref.mediaId}" (/_emdash/api/media/${ref.mediaId}: ${lookup?.error ?? "unavailable"})`,
+          `rendered product page "${pdp.url}" <img data-commerce-image="${productId}"> is a placeholder fallback instead of Commerce/Media Library imagery`,
         );
       }
     }
+  }
+
+  for (const ref of unresolvedMediaRefs) {
+    if (ref.resolved) continue;
+    const lookup = resolvedMediaById.get(ref.mediaId);
+    if (lookup?.redirected) {
+      failures.push(lookup.error);
+      continue;
+    }
+
+    const isMetadataAuthRequired = lookup && (lookup.status === 401 || lookup.status === 403);
+    if (isMetadataAuthRequired) {
+      const pdp = pdpByProductId.get(ref.productId);
+      if (pdp?.ok) {
+        let matched = null;
+        if (ref.isPrimary || ref.duplicateOfPrimary) {
+          matched = pdp.primary;
+        } else {
+          matched = pdp.imagesByMediaId.get(ref.mediaId) ?? pdp.galleryPictures[ref.extraGalleryIndex] ?? null;
+        }
+        if (matched?.src) {
+          addUniqueUrl(catalogImageUrls, matched.src);
+          for (const srcsetUrl of matched.srcsetUrls ?? []) addUniqueUrl(catalogImageUrls, srcsetUrl);
+          ref.resolved = true;
+          continue;
+        }
+      }
+
+      const subject = ref.isPrimary ? "media metadata" : "gallery metadata";
+      let pdpNote;
+      if (!pdp || pdp.noCandidate) {
+        pdpNote = "no same-origin product detail page URL was available for rendered fallback";
+      } else if (!pdp.ok) {
+        pdpNote = `anonymous fetch of product detail page "${pdp.url}" returned ${pdp.error}`;
+      } else if (ref.isPrimary || ref.duplicateOfPrimary) {
+        pdpNote = `product detail page "${pdp.url}" did not render a non-placeholder primary image`;
+      } else {
+        pdpNote = `product detail page "${pdp.url}" rendered ${pdp.galleryPictures.length} gallery image(s) (missing slot ${ref.extraGalleryIndex} for media id "${ref.mediaId}")`;
+      }
+      failures.push(
+        `${subject} requires authorization (GET /_emdash/api/media/${ref.mediaId} returned HTTP ${lookup.status}) and ${pdpNote} for ${ref.label}`,
+      );
+      continue;
+    }
+
+    failures.push(
+      `could not resolve servable URL for ${ref.label} media id "${ref.mediaId}" (/_emdash/api/media/${ref.mediaId}: ${lookup?.error ?? "unavailable"})`,
+    );
   }
 
   // Probe EVERY unique discovered image URL anonymously (no truncation cap, bounded concurrency).

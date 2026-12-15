@@ -606,6 +606,225 @@ test("live mode resolves projected media IDs when catalog/public omits image.src
   });
 });
 
+test("live mode resolves public PDP gallery images anonymously when /_emdash/api/media/<id> returns 401", async () => {
+  const probedUrls = [];
+  const pdpRequestHeaders = [];
+  await withMockServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(
+        '<html><body><a class="shop-card" href="/products/canvas-tote" data-commerce-product="prod_tote" data-product-link>' +
+          '<img src="/_emdash/api/media/file/tote-main.png" data-commerce-image="prod_tote" data-placeholder="false" alt="Canvas Tote" />' +
+          "</a></body></html>",
+      );
+      return;
+    }
+    if (url.pathname === "/products/canvas-tote") {
+      pdpRequestHeaders.push({ ...req.headers });
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(
+        '<html><body><div data-product-gallery="prod_tote">' +
+          '<img src="/_emdash/api/media/file/tote-main.png" data-commerce-image="prod_tote" data-placeholder="false" alt="Canvas Tote" />' +
+          '<img src="/_emdash/api/media/file/tote-back.png" srcset="/_image?href=%2F_emdash%2Fapi%2Fmedia%2Ffile%2Ftote-back.png&amp;w=300&amp;f=webp 300w" alt="Back view" data-gallery-picture />' +
+          '<img src="/_emdash/api/media/file/tote-detail.png" alt="Pocket detail" data-gallery-picture />' +
+          "</div></body></html>",
+      );
+      return;
+    }
+    if (url.pathname === "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public") {
+      return sendJson(res, 200, {
+        success: true,
+        data: {
+          products: [
+            {
+              id: "prod_tote",
+              name: "Canvas Tote",
+              sku: "TOTE-1",
+              image: { id: "med_main", alt: "Canvas Tote", width: 1200, height: 900, placeholder: false },
+              gallery: [
+                { id: "med_back", alt: "Back view", width: 1200, height: 900, placeholder: false },
+                { id: "med_detail", alt: "Pocket detail", width: 1200, height: 900, placeholder: false },
+              ],
+            },
+          ],
+        },
+      });
+    }
+    if (url.pathname.startsWith("/_emdash/api/media/file/") || url.pathname === "/_image") {
+      probedUrls.push(`${url.pathname}${url.search}`);
+      res.writeHead(200, { "content-type": url.pathname === "/_image" ? "image/webp" : "image/png" });
+      res.end("IMG-BYTES");
+      return;
+    }
+    if (url.pathname.startsWith("/_emdash/api/media/")) {
+      return sendJson(res, 401, { success: false, error: { code: "UNAUTHORIZED" } });
+    }
+    return sendJson(res, 404, { success: false });
+  }, async (baseUrl) => {
+    const result = await verifyLiveMediaMapping({ baseUrl });
+    assert.equal(result.ok, true, `unexpected failures: ${result.failures.join("; ")}`);
+    assert.equal(result.productCount, 1);
+    assert.equal(result.validImageCount, 1);
+    assert.equal(pdpRequestHeaders.length, 1);
+    assert.equal(pdpRequestHeaders[0].cookie, undefined);
+    assert.equal(pdpRequestHeaders[0].authorization, undefined);
+    assert.ok(probedUrls.includes("/_emdash/api/media/file/tote-main.png"));
+    assert.ok(probedUrls.includes("/_emdash/api/media/file/tote-back.png"));
+    assert.ok(probedUrls.includes("/_emdash/api/media/file/tote-detail.png"));
+    assert.ok(probedUrls.some((u) => u.startsWith("/_image?href=") && u.includes("&w=300&f=webp")));
+    assert.equal(result.anonymousImageChecks.length, 4);
+    assert.ok(result.anonymousImageChecks.every((c) => c.ok && c.status === 200));
+  });
+});
+
+test("live mode distinguishes broken PDP gallery image (not served) from missing gallery metadata authorization", async () => {
+  // Case A: /_emdash/api/media/<id> is 401, PDP renders gallery image, but gallery image returns 302 -> "media image not served / failed anonymous fetch"
+  await withMockServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(
+        '<html><body><a href="/products/mug" data-commerce-product="prod_mug">' +
+          '<img src="/_emdash/api/media/file/mug-main.png" data-commerce-image="prod_mug" data-placeholder="false" />' +
+          "</a></body></html>",
+      );
+      return;
+    }
+    if (url.pathname === "/products/mug") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(
+        '<html><body><img src="/_emdash/api/media/file/mug-main.png" data-commerce-image="prod_mug" data-placeholder="false" />' +
+          '<img src="/_emdash/api/media/file/mug-side.png" alt="Side view" data-gallery-picture /></body></html>',
+      );
+      return;
+    }
+    if (url.pathname === "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public") {
+      return sendJson(res, 200, {
+        success: true,
+        data: {
+          products: [
+            {
+              id: "prod_mug",
+              name: "Ceramic Mug",
+              sku: "MUG-1",
+              image: { id: "med_m1", alt: "Mug", width: 800, height: 600, placeholder: false },
+              gallery: [{ id: "med_m2", alt: "Side view", width: 800, height: 600, placeholder: false }],
+            },
+          ],
+        },
+      });
+    }
+    if (url.pathname === "/_emdash/api/media/file/mug-main.png") {
+      res.writeHead(200, { "content-type": "image/png" });
+      res.end("PNG");
+      return;
+    }
+    if (url.pathname === "/_emdash/api/media/file/mug-side.png") {
+      res.writeHead(302, { location: "https://example.cloudflareaccess.com/cdn-cgi/access/login" });
+      res.end();
+      return;
+    }
+    if (url.pathname.startsWith("/_emdash/api/media/")) {
+      return sendJson(res, 401, { success: false });
+    }
+    return sendJson(res, 404, { success: false });
+  }, async (baseUrl) => {
+    const result = await verifyLiveMediaMapping({ baseUrl });
+    assert.equal(result.ok, false);
+    assert.ok(
+      result.failures.some(
+        (msg) =>
+          msg.includes("media image not served / failed anonymous fetch") &&
+          msg.includes("mug-side.png") &&
+          msg.includes("HTTP 302"),
+      ),
+    );
+    assert.equal(
+      result.failures.some((msg) => msg.includes("requires authorization")),
+      false,
+    );
+  });
+
+  // Case B: /_emdash/api/media/<id> is 401 AND gallery image is missing from PDP (or no PDP URL) -> distinct "gallery metadata requires authorization"
+  await withMockServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(
+        '<html><body><a href="/products/cap" data-commerce-product="prod_cap">' +
+          '<img src="/_emdash/api/media/file/cap-main.png" data-commerce-image="prod_cap" data-placeholder="false" />' +
+          '</a><img src="/_emdash/api/media/file/hat-main.png" data-commerce-image="prod_unlinked" data-placeholder="false" /></body></html>',
+      );
+      return;
+    }
+    if (url.pathname === "/products/cap") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(
+        '<html><body><img src="/_emdash/api/media/file/cap-main.png" data-commerce-image="prod_cap" data-placeholder="false" /></body></html>',
+      );
+      return;
+    }
+    if (url.pathname === "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public") {
+      return sendJson(res, 200, {
+        success: true,
+        data: {
+          products: [
+            {
+              id: "prod_cap",
+              name: "Cap",
+              sku: "CAP-1",
+              image: { id: "med_c1", alt: "Cap", width: 800, height: 600, placeholder: false },
+              gallery: [{ id: "med_c2", alt: "Cap back", width: 800, height: 600, placeholder: false }],
+            },
+            {
+              id: "prod_unlinked",
+              name: "Unlinked Hat",
+              sku: "HAT-1",
+              image: { id: "med_h1", alt: "Hat", width: 800, height: 600, placeholder: false },
+              gallery: [{ id: "med_h2", alt: "Hat back", width: 800, height: 600, placeholder: false }],
+            },
+          ],
+        },
+      });
+    }
+    if (url.pathname.startsWith("/_emdash/api/media/file/")) {
+      res.writeHead(200, { "content-type": "image/png" });
+      res.end("PNG");
+      return;
+    }
+    if (url.pathname.startsWith("/_emdash/api/media/")) {
+      return sendJson(res, 401, { success: false });
+    }
+    return sendJson(res, 404, { success: false });
+  }, async (baseUrl) => {
+    const result = await verifyLiveMediaMapping({ baseUrl });
+    assert.equal(result.ok, false);
+    assert.ok(
+      result.failures.some(
+        (msg) =>
+          msg.includes("gallery metadata requires authorization") &&
+          msg.includes("HTTP 401") &&
+          msg.includes("med_c2") &&
+          msg.includes("rendered 0 gallery image(s)"),
+      ),
+    );
+    assert.ok(
+      result.failures.some(
+        (msg) =>
+          msg.includes("gallery metadata requires authorization") &&
+          msg.includes("HTTP 401") &&
+          msg.includes("med_h2") &&
+          msg.includes("no same-origin product detail page URL"),
+      ),
+    );
+    assert.equal(
+      result.failures.some((msg) => msg.includes("media image not served")),
+      false,
+    );
+  });
+});
+
 test("live mode probes EVERY discovered unique image URL without a 3-URL truncation cap", async () => {
   const probedPaths = [];
   await withMockServer((req, res) => {
