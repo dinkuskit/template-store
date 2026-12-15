@@ -53,6 +53,7 @@ pnpm exec vitest run
 node --test tests/workflows/*.test.mjs
 node scripts/check-features.mjs
 node scripts/check-worktree-text.mjs
+node scripts/verify-media-mapping.mjs
 git diff --check
 
 if [[ "$MODE" == "full" || "$MODE" == "checks" ]]; then
