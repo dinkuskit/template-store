@@ -140,8 +140,44 @@ test("static mode fails when a seed.json product is missing a media mapping or a
     const result = await verifyStaticMediaMapping({ rootDir: fixture.rootDir });
     assert.equal(result.ok, false);
     assert.ok(result.failures.some((msg) => msg.includes('"missing-all"') && msg.includes("missing an explicit media asset")));
-    assert.ok(result.failures.some((msg) => msg.includes('"missing-visual"') && msg.includes("public/merch/jacket")));
+    assert.ok(result.failures.some((msg) => msg.includes('"missing-visual"') && msg.includes("public/merch/jacket.svg")));
     assert.ok(result.failures.some((msg) => msg.includes('"unknown-media-id"') && msg.includes("med-does-not-exist")));
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("static mode rejects unmatched seed media IDs when seed.media is absent and rejects non-.svg extension substitutes", async () => {
+  const fixture = makeTempFixture({
+    "public/merch/tee.png": "png-bytes-not-svg",
+    "public/images/products/shirt.png": "png-bytes-not-svg",
+    "seed/seed.json": {
+      version: "1",
+      content: {
+        products: [
+          { id: "orphan-ref", slug: "orphan-ref", data: { title: "Orphan Ref", image: "med-does-not-exist" } },
+          { id: "png-only-merch", slug: "png-only-merch", data: { title: "PNG Only", visual_label: "TEE" } },
+        ],
+      },
+    },
+    "scripts/demo-seed-policy.ts": `export const DEMO_PRODUCTS = [{ sku: "DEMO-HOSTED-SHIRT", name: "Shirt" }];\n`,
+    "src/pages/index.astro": `---\n---\n<main>OK</main>\n`,
+  });
+
+  try {
+    const result = await verifyStaticMediaMapping({ rootDir: fixture.rootDir });
+    assert.equal(result.ok, false);
+    assert.ok(
+      result.failures.some(
+        (msg) => msg.includes('"orphan-ref"') && msg.includes("med-does-not-exist") && msg.includes("seed.media"),
+      ),
+    );
+    assert.ok(
+      result.failures.some((msg) => msg.includes('"png-only-merch"') && msg.includes("public/merch/tee.svg")),
+    );
+    assert.ok(
+      result.failures.some((msg) => msg.includes("DEMO-HOSTED-SHIRT") && msg.includes("public/images/products/shirt.svg")),
+    );
   } finally {
     fixture.cleanup();
   }

@@ -33,7 +33,6 @@ import { pathToFileURL } from "node:url";
 import { commerceProfile } from "../src/features/commerce-profile/profiles.mjs";
 
 const DEFAULT_ROOT = resolve(import.meta.dirname, "..");
-const ASSET_EXTENSIONS = [".svg", ".png", ".jpg", ".jpeg", ".webp", ".avif"];
 const SOURCE_EXTENSIONS = new Set([".astro", ".ts", ".tsx", ".js", ".jsx", ".mjs"]);
 const SEED_MEDIA_FIELDS = ["image", "featured_image", "featuredImage", "media", "mediaId", "mediaAsset", "gallery"];
 const SAFE_SEGMENT = /^[a-z0-9-]+$/u;
@@ -70,12 +69,9 @@ function resolveWithin(baseDir, relPath) {
   return null;
 }
 
-function findAssetWithExtension(baseDir, relStem) {
-  for (const ext of ASSET_EXTENSIONS) {
-    const candidate = resolveWithin(baseDir, `${relStem}${ext}`);
-    if (candidate && existsSync(candidate)) return candidate;
-  }
-  return null;
+function hasPublicAsset(publicDir, relPath) {
+  const candidate = resolveWithin(publicDir, relPath);
+  return Boolean(candidate && existsSync(candidate));
 }
 
 /** Run `worker` over `items` with bounded concurrency, preserving output order. */
@@ -350,7 +346,7 @@ function validateSeedMediaReference(ref, context) {
     if (hasSeedMediaManifest) {
       return `seed product "${productLabel}" references unknown seed media id "${trimmed}"`;
     }
-    return null;
+    return `seed product "${productLabel}" references media id "${trimmed}" without a matching seed.media manifest entry`;
   }
   if (Array.isArray(ref)) {
     if (ref.length === 0) return `seed product "${productLabel}" has an empty gallery media array`;
@@ -422,9 +418,9 @@ function validateSeedFile({ rootDir, seedPath, publicDir }) {
 
     if (typeof data.visual_label === "string" && data.visual_label.trim()) {
       const stem = data.visual_label.trim().toLowerCase();
-      if (!SAFE_SEGMENT.test(stem) || !findAssetWithExtension(publicDir, `merch/${stem}`)) {
+      if (!SAFE_SEGMENT.test(stem) || !hasPublicAsset(publicDir, `merch/${stem}.svg`)) {
         failures.push(
-          `seed product "${productLabel}" visual_label "${data.visual_label}" has no matching asset under public/merch/${stem}.*`,
+          `seed product "${productLabel}" visual_label "${data.visual_label}" is missing required asset "public/merch/${stem}.svg"`,
         );
       }
       continue;
@@ -478,7 +474,7 @@ async function validateDemoSeedPolicy({ rootDir, demoSeedPath, publicDir, requir
     }
 
     const stem = demoProductAssetStem(product);
-    if (!SAFE_SEGMENT.test(stem) || !findAssetWithExtension(publicDir, `images/products/${stem}`)) {
+    if (!SAFE_SEGMENT.test(stem) || !hasPublicAsset(publicDir, `images/products/${stem}.svg`)) {
       failures.push(`demo seed product "${sku}" is missing media asset "public/images/products/${stem}.svg"`);
     }
   }
