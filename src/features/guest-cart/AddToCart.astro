@@ -57,11 +57,12 @@ const qtyInputId = `guest-cart-add-qty-${product.id}`;
   .guest-cart-add button{padding:.7rem 1rem;border:0;border-radius:.4rem;background:var(--dinkus-action-background);color:var(--dinkus-action-color);font:inherit;font-weight:800;cursor:pointer}
   .guest-cart-add button.guest-cart-add__step{padding:.45rem .65rem;border-radius:0;background:transparent;color:inherit;font-weight:800;line-height:1}
   .guest-cart-add button:disabled,.guest-cart-add input:disabled{opacity:.5;cursor:not-allowed}
+  .guest-cart-add button[aria-disabled="true"]:not(:disabled){cursor:progress}
   .guest-cart-add [data-add-to-cart-status],.guest-cart-add [data-add-to-cart-alert]{margin:.85rem 0 0;color:var(--store-muted)}
   .guest-cart-add [data-add-to-cart-status]:empty,.guest-cart-add [data-add-to-cart-alert]:empty{margin:0;padding:0;background:transparent}
   .guest-cart-add [data-add-to-cart-alert]:not(:empty){color:var(--store-alert-ink);background:var(--store-alert);padding:.6rem .85rem;border-radius:.4rem}
   @media(max-width:48rem){
-    .guest-cart-add__stepper input{min-height:44px}
+    .guest-cart-add__stepper input,.guest-cart-add button[type=submit]{min-height:44px}
     .guest-cart-add button.guest-cart-add__step{min-width:44px;min-height:44px}
   }
 </style>

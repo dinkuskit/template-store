@@ -8,6 +8,7 @@ import { installStorefrontWebMcp } from "./webmcp.js";
  * like Shopify's Section Rendering, and reads the item count from the readable cookie with no request.
  */
 const BOUND = Symbol.for("dinkuskit.server-cart.bound");
+const pendingAdds = new WeakSet<HTMLFormElement>();
 
 export function readCartCount(cookie: string = typeof document === "undefined" ? "" : document.cookie): number {
   const match = new RegExp(`(?:^|;\\s*)${CART_COUNT_COOKIE_NAME}=(\\d{1,4})(?:;|$)`, "u").exec(cookie);
@@ -45,15 +46,27 @@ function setStatus(form: Element, message: string, isError: boolean): void {
   setAddToCartStatus(form.closest("[data-add-to-cart-root]"), message, isError);
 }
 
+export function sameAddOptions(submitted: FormData, current: FormData): boolean {
+  const choices = (data: FormData) => Array.from(data).filter(([name]) => name.startsWith("options["));
+  const previous = choices(submitted);
+  const selected = choices(current);
+  return previous.length === selected.length
+    && previous.every(([name, value], i) => name === selected[i][0] && value === selected[i][1]);
+}
+
 async function submitAdd(form: HTMLFormElement, submitter: HTMLElement | null): Promise<void> {
   const button = submitter instanceof HTMLButtonElement ? submitter : form.querySelector<HTMLButtonElement>("button[type=submit]");
-  if (button) button.disabled = true;
+  if (pendingAdds.has(form) || button?.disabled) return;
+  // A native disabled button drops focus. Keep it focusable while guarding repeat submissions here.
+  pendingAdds.add(form);
+  button?.setAttribute("aria-disabled", "true");
   // Clear prior message before the network round-trip so consecutive adds still announce in the mounted live region.
   setStatus(form, "", false);
   try {
+    const submitted = new FormData(form);
     const response = await fetch("/cart/add.js", {
       method: "POST",
-      body: new FormData(form),
+      body: submitted,
       headers: { accept: "application/json" },
       credentials: "same-origin",
     });
@@ -62,7 +75,8 @@ async function submitAdd(form: HTMLFormElement, submitter: HTMLElement | null): 
       | null;
     if (body?.ok) {
       renderCartCount(typeof body.cart?.itemCount === "number" ? body.cart.itemCount : readCartCount());
-      setStatus(form, "Added to your cart.", false);
+      // The cart contains the submitted item, not necessarily the option now shown on the product page.
+      if (sameAddOptions(submitted, new FormData(form))) setStatus(form, "Added to your cart.", false);
     } else {
       setStatus(form, body?.error?.message ?? "That cart change could not be made.", true);
     }
@@ -70,7 +84,8 @@ async function submitAdd(form: HTMLFormElement, submitter: HTMLElement | null): 
     // The answer was lost, so the add may have been saved. Sending it again could add it twice: point to the cart instead.
     setStatus(form, "We could not tell whether that was added. Check your cart before adding it again.", true);
   } finally {
-    if (button) button.disabled = false;
+    button?.removeAttribute("aria-disabled");
+    pendingAdds.delete(form);
   }
 }
 

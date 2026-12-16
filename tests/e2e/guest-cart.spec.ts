@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
 
 import type { DinkusStorefrontActions } from "../../src/features/guest-cart/webmcp";
-import { COMMERCE_SKU_INDEX, listCatalog, openProductsList, sellProduct } from "./helpers/product-page";
+import { COMMERCE_SKU_INDEX, listCatalog, openProductsList, sellProduct, setStockStatus } from "./helpers/product-page";
 
 // The cart lives in Commerce; the browser holds only its key in an HttpOnly cookie
 // (template-cart-real-form-20261113, template-cart-count-cookie-20261113).
@@ -55,6 +55,41 @@ async function openFocusCart(shopper: Page, testInfo: TestInfo, ids: string[]) {
   await shopper.goto("/cart");
   await shopper.waitForFunction(() => (window as unknown as Record<symbol, boolean>)[Symbol.for("dinkuskit.server-cart.bound")]);
 }
+
+test("keyboard Add to cart keeps focus when an item sells out and after retry", async ({ browser }, testInfo) => {
+  test.setTimeout(180_000);
+  const { itemId, productPath } = await storeWithProduct(browser, testInfo, "focus-add", false);
+  const admin = await browser.newContext();
+  const context = await browser.newContext({ viewport: testInfo.project.use.viewport });
+  try {
+    expect((await admin.request.get("/_emdash/api/auth/dev-bypass?redirect=/_emdash/admin/content/products")).ok()).toBe(true);
+    const shopper = await context.newPage();
+    await shopper.goto(productPath);
+    await shopper.waitForFunction(() => (window as unknown as Record<symbol, boolean>)[Symbol.for("dinkuskit.server-cart.bound")]);
+    const add = shopper.getByRole("button", { name: "Add to cart", exact: true });
+    const prices = { regular: "24", sale: "" };
+    await setStockStatus(admin.request, itemId, "out-of-stock", prices);
+    await add.focus();
+    await shopper.keyboard.press("Enter");
+    await expect(shopper.getByRole("alert").filter({ hasText: "That item is sold out or no longer for sale." })).toBeVisible();
+    await expect(add).toBeFocused();
+    await expect(add).toBeEnabled();
+
+    await setStockStatus(admin.request, itemId, "in-stock", prices);
+    await shopper.keyboard.press("Space");
+    await expect(shopper.locator("[data-add-to-cart-status]")).toHaveText("Added to your cart.");
+    await expect(add).toBeFocused();
+    await expect(add).toBeEnabled();
+    await expect(shopper.locator("[data-add-to-cart-alert]")).toHaveText("");
+    await shopper.keyboard.press("Shift+Tab");
+    await expect(shopper.getByRole("button", { name: "Increase quantity" })).toBeFocused();
+    await shopper.goto("/cart");
+    await expect(shopper.locator(`[data-guest-cart-line="${itemId}"] [data-guest-cart-qty]`)).toHaveValue("1");
+  } finally {
+    await context.close();
+    await admin.close();
+  }
+});
 
 test("keyboard Update keeps focus on its line without reclaiming focus from navigation", async ({ browser }, testInfo) => {
   test.setTimeout(180_000);

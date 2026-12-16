@@ -4,6 +4,7 @@ import { storefrontPriceSemantics } from "../../src/features/store-shell/index.j
 import {
   hydrateServerCartForms,
   replaceCartSection,
+  sameAddOptions,
   setAddToCartStatus,
   stepQuantity,
 } from "../../src/features/guest-cart/cart-script.js";
@@ -150,6 +151,20 @@ describe("storefront sale price screen-reader semantics", () => {
 });
 
 describe("cart live regions, stepper announcements, and stale-refresh ordering", () => {
+  it("keeps completed Add feedback tied to the submitted product options", () => {
+    const input = (entries: ReadonlyArray<readonly [string, string]>) => {
+      const data = new FormData();
+      for (const [name, value] of entries) data.append(name, value);
+      return data;
+    };
+    const chosen = input([["productId", "hoodie"], ["options[Color]", "Black"], ["options[Size]", "Small"], ["quantity", "1"]]);
+    expect(sameAddOptions(chosen, input([["options[Color]", "Black"], ["options[Size]", "Large"]]))).toBe(false);
+    expect(sameAddOptions(chosen, input([["options[Color]", "Gray"], ["options[Size]", "Small"]]))).toBe(false);
+    expect(sameAddOptions(chosen, input([["options[Color]", "Black"]]))).toBe(false);
+    expect(sameAddOptions(chosen, input([["options[Color]", "Black"], ["options[Size]", "Small"], ["quantity", "2"]]))).toBe(true);
+    expect(sameAddOptions(input([["id", "hat"], ["quantity", "1"]]), input([["id", "hat"], ["quantity", "2"]]))).toBe(true);
+  });
+
   it("updates AddToCart polite status and assertive alert regions without toggling hidden or mutating role", () => {
     const root = makeFakeElement();
     const status = makeFakeElement({ attributes: { role: "status", "aria-live": "polite" } });
