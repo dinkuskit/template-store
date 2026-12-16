@@ -124,8 +124,9 @@ Storefront design tokens live inside `@layer base` in `src/styles/tokens.css`
 using CSS `light-dark()` with three built-in palette presets (`aizome`,
 `forest`, and `cobalt`). Override tokens for your brand in the unlayered
 `src/styles/theme.css` stylesheet, which is imported after `tokens.css` so
-merchant overrides win without `!important`. The storefront header and footer
-read your store name from EmDash Site Settings.
+merchant overrides win without `!important`. The Home browser tab, storefront
+header, and footer use your store name from EmDash Site Settings. If no name
+is set, they use “DinkusKit Store Starter”.
 
 ## Development
 
