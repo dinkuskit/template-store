@@ -75,3 +75,24 @@ export {
   type HighlightedSnippetPart,
   type SearchProductVisibilityOptions,
 } from "./search-visibility.js";
+export {
+  allowsProductJsonLd,
+  buildBreadcrumbListJsonLd,
+  buildCategoryBreadcrumbJsonLd,
+  buildProductBreadcrumbJsonLd,
+  canonicalUrl,
+  formatStructuredPriceDecimal,
+  jsonLdScript,
+  normalizeCanonicalUrl,
+  parseStructuredPriceMinor,
+  storeReturnPolicyJsonLd,
+  type BreadcrumbInputItem,
+  type BreadcrumbListItemJsonLd,
+  type BreadcrumbListJsonLd,
+  type BreadcrumbListOptions,
+  type CanonicalUrlOptions,
+} from "./structured-data.js";
+export {
+  linkedProductJsonLd,
+  type LinkedProductPageFacts,
+} from "./linked-product-jsonld.js";

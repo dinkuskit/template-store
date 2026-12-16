@@ -8,6 +8,12 @@ import { playgroundCheckoutAdmission, playgroundCheckoutConfigured, playgroundEn
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { readCommerceCatalog } from "../../features/commerce-catalog/index.js";
 import { STORE_TITLE, categoryPath, loadStorefrontRouteContext } from "../../features/store-shell/index.js";
+import {
+  allowsProductJsonLd,
+  buildCategoryBreadcrumbJsonLd,
+  canonicalUrl,
+  jsonLdScript,
+} from "../../features/store-shell/structured-data.js";
 import { leftCommerceCatalog, withoutRemovedProducts } from "../../features/store-shell/merch-catalog.js";
 import { orderCategoryProducts } from "../../features/store-shell/category-product-order.js";
 import { commercePageLinks, hydrateProductCollectionMembership, readProductEntries } from "../../features/store-shell/product-routes.js";
@@ -61,6 +67,17 @@ const commerceProducts = new Map(productLinks.products.flatMap((product) => {
 const hasPreviews = category?.items.some((item) => item.availabilitySource === "preview" && !commerceProducts.has(item.id)) ?? false;
 const managed = demonstrations?.managed;
 const unmanaged = demonstrations?.unmanaged;
+const categoryCanonical = category
+  ? canonicalUrl(categoryPath(category.slug), Astro.site, Astro.url)
+  : "";
+const breadcrumbJsonLd = category && allowsProductJsonLd(Astro.response.status ?? 200)
+  ? buildCategoryBreadcrumbJsonLd({
+    categoryName: category.name,
+    categoryPath: categoryPath(category.slug),
+    site: Astro.site,
+    requestUrl: Astro.url,
+  })
+  : null;
 ---
 <!doctype html>
 <html lang="en">
@@ -68,8 +85,9 @@ const unmanaged = demonstrations?.unmanaged;
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width" />
     <meta name="description" content={category ? `Explore ${category.name} in the DinkusKit product catalog.` : "Category not found."} />
-    {category && <link rel="canonical" href={new URL(categoryPath(category.slug), Astro.site ?? Astro.url).href} />}
+    {category && <link rel="canonical" href={categoryCanonical} />}
     <title>{category ? `${category.name} | ${STORE_TITLE}` : `Category not found | ${STORE_TITLE}`}</title>
+    {breadcrumbJsonLd && <script type="application/ld+json" data-breadcrumb-jsonld set:html={jsonLdScript(breadcrumbJsonLd)} />}
   </head>
   <body data-storefront-profile={profile}>
     {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>}
