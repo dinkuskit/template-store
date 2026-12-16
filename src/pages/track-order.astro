@@ -2,8 +2,14 @@
 import StoreFooter from "../features/store-shell/StoreFooter.astro";
 import StoreHeader from "../features/store-shell/StoreHeader.astro";
 import { OrderLookup } from "../features/order-lookup/ui.ts";
-import { lookUpOrder, type OrderLookupOutcome } from "../features/order-lookup/index.js";
+import { lookUpOrder, orderLookupReorderLines, type OrderLookupOutcome } from "../features/order-lookup/index.js";
+import { ReorderCard } from "../features/bulk-wedge/ui.ts";
+import type { ReorderView } from "../features/bulk-wedge/index.js";
+import { addReorderToCart, loadReorderView } from "../features/bulk-wedge/reorder-server.js";
 import { acquireGuestCheckoutAdmission } from "../features/guest-cart/checkout-admission.js";
+import { readBoundedForm } from "../features/guest-cart/server-cart.js";
+import { isDemoCatalogProfile } from "../features/playground/demo-products.js";
+import { productPageOffersCart } from "../features/store-shell/product-routes.js";
 import { STORE_TITLE, readStorefrontProfile } from "../features/store-shell/index.js";
 import { playgroundCheckoutAdmission } from "../features/playground-checkout/index.js";
 import { playgroundCheckoutConfigured, playgroundEnvOf } from "../features/playground-checkout/payments-port.js";
@@ -23,9 +29,41 @@ const effectiveAdmission = playgroundAdmission ?? checkoutAdmission;
 // Order number plus checkout email shows that one order (commerce-order-lookup-20261122), like WooCommerce's
 // Track your order page.
 let outcome: OrderLookupOutcome | null = null;
+// Order it again (src/features/bulk-wedge): a found order shows today's price and stock for its lines, and one
+// button adds them to the cart. The button posts the same order number and email here with ?reorder=1, so the
+// lines always come from the order Commerce returns, never from the browser.
+let reorder: { view: ReorderView; orderNumber: string; email: string; error: string | null } | null = null;
 if (Astro.request.method === "POST") {
+  // The lookup reads the posted form once; this copy is what the Order it again form sends back.
+  const posted = Astro.request.clone();
   outcome = await lookUpOrder({ locals: Astro.locals, request: Astro.request, url: Astro.url });
   if (!outcome.ok) Astro.response.status = outcome.code === "LOOKUP_LIMITED" ? 429 : outcome.code === "UNAVAILABLE" ? 503 : 422;
+  // A store whose product pages offer no cart (a playground with checkout off) offers no reorder either.
+  const offersCart = productPageOffersCart({
+    profile,
+    isPlayground,
+    isDemo: isDemoCatalogProfile(),
+    checkoutEnabled: playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)),
+  });
+  const lines = outcome.ok && offersCart ? orderLookupReorderLines(outcome.order) : [];
+  const form = await readBoundedForm(posted, 2 * 1024);
+  const orderNumber = form?.get("orderNumber");
+  const email = form?.get("email");
+  if (lines.length && typeof orderNumber === "string" && typeof email === "string") {
+    const cart = { locals: Astro.locals, request: Astro.request, url: Astro.url, cookies: Astro.cookies };
+    let error: string | null = null;
+    if (Astro.url.searchParams.get("reorder") === "1") {
+      const added = await addReorderToCart(cart, lines);
+      if (added.ok) return Astro.redirect(`/cart?added=${Math.min(99, added.units)}`, 303);
+      error = added.message;
+    }
+    reorder = {
+      view: await loadReorderView(cart, lines),
+      orderNumber: orderNumber.trim().slice(0, 254),
+      email: email.trim().slice(0, 254),
+      error,
+    };
+  }
 }
 ---
 <!doctype html>
@@ -41,6 +79,7 @@ if (Astro.request.method === "POST") {
     <StoreHeader profile={profile} />
     <main id="main-content" tabindex="-1">
       <OrderLookup outcome={outcome} />
+      {reorder && <ReorderCard view={reorder.view} orderNumber={reorder.orderNumber} email={reorder.email} error={reorder.error} />}
     </main>
     <StoreFooter profile={profile} />
   </body>

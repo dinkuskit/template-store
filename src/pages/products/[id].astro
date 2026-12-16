@@ -26,6 +26,8 @@ import { playgroundCheckoutAdmission, playgroundCheckoutConfigured, playgroundEn
 import { isDemoCatalogProfile } from "../../features/playground/demo-products.js";
 import { readProductReviews, reviewsJsonLd } from "../../features/product-reviews/index.js";
 import { ProductRating, ProductReviews } from "../../features/product-reviews/ui.ts";
+import { CoaBadge, VolumePricingLadder } from "../../features/bulk-wedge/ui.ts";
+import { coaBadgeView, readBulkWedgeConfig, readCoaRecords, volumeLadderView, wholesaleQuoteView } from "../../features/bulk-wedge/index.js";
 import "../../features/store-shell/global.css";
 
 const productCollection = await getEmDashCollection<"products", Record<string, unknown>>("products", { status: "published" });
@@ -138,6 +140,19 @@ const cartProduct = linkedProduct && selectedVariant
   ? { ...linkedProduct, id: selectedVariant.id, availability: { ...selectedVariant.availability, listable: true } }
   : linkedProduct;
 const linkedStatus = selectedVariant?.availability.status ?? linkedProduct?.availability.status;
+// Bulk pieces (src/features/bulk-wedge). The ladder shows when the variants are one list of pack sizes (5g, 25g,
+// 1kg): each size's Commerce price and what one unit costs in it. The certificate of analysis shows when the
+// page's details hold a "Certificate of analysis" table. A product with neither looks as it did.
+const volumeLadder = volumeLadderView(variants, selectedVariant?.id ?? null);
+const wholesaleQuote = wholesaleQuoteView(volumeLadder, readBulkWedgeConfig().wholesaleQuoteHref);
+const coaBadge = linkedProduct
+  ? coaBadgeView({
+      records: readCoaRecords(entryData.details),
+      productSku: linkedProduct.sku,
+      variants,
+      selectedVariantId: selectedVariant?.id ?? null,
+    })
+  : null;
 // A configured playground admits its sandbox checkout, as the cart page does.
 const checkoutAvailable = Boolean(playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)))) ||
   Boolean(await acquireGuestCheckoutAdmission({
@@ -262,11 +277,13 @@ const variantJsonLd = productJsonLd && linkedProduct && item && productName && v
               </form>
             </noscript>}
             {variantMembers.length > 0 && <script type="application/json" data-variant-members set:html={jsonLdScript(variantMembers)} />}
+            {volumeLadder && <VolumePricingLadder view={volumeLadder} pathname={Astro.url.pathname} wholesale={wholesaleQuote} />}
             {managed && <p class="product-detail__price" data-product-price><PriceDisplay regularText={managed.price.regularText} saleText={managed.price.saleText} /></p>}
             {unmanaged && <p class="product-detail__price" data-product-price><PriceDisplay regularText={unmanaged.price.regularText} saleText={unmanaged.price.saleText} /></p>}
             <p class="product-detail__status" data-product-status data-availability-status={linkedStatus ?? unmanaged?.storefront.status}
               role={variantOptions.length ? "status" : undefined} aria-atomic={variantOptions.length ? "true" : undefined}>{status}</p>
             {cartProduct && offersCart && <AddToCart product={cartProduct} variants={variants} productId={linkedProduct?.id} formId={addFormId} />}
+            {coaBadge && <CoaBadge view={coaBadge} />}
             {lookupUnavailable ? <p class="product-detail__notice" role="status">Product availability is temporarily unavailable. Please try again.</p> : sandboxCheckout ? <p class="product-detail__notice" data-sandbox-checkout-available>Test-mode checkout. No real charges.</p> : linkedProduct && profile !== "shipping" ? <p class="product-detail__notice" data-checkout-unavailable>{offersCart ? "Demo product. Checkout is unavailable." : "Demo product. Cart and checkout are unavailable."}</p> : linkedProduct ? (purchaseNotice && <p class="product-detail__notice" data-not-purchasable>{purchaseNotice}</p>) : item.availabilitySource === "preview" || !demonstrations ? <p class="product-detail__notice">This is an editorial preview. It is not purchasable.</p> : <p class="product-detail__notice">Availability is shown for this local integration proof. Purchasing is not available here.</p>}
             {category && <a class="product-detail__back" href={categoryPath(category.slug)}>← Back to {category.name}</a>}
           </div>
@@ -396,9 +413,10 @@ const variantJsonLd = productJsonLd && linkedProduct && item && productName && v
   .product-details :global(.product-section__body){padding-bottom:1rem;line-height:1.6}
   .product-details :global(.product-specs h2){font-size:1.15rem;margin:0 0 .5rem}
   .product-details :global(.product-specs dl){display:grid;margin:0;border-top:1px solid var(--store-line)}
-  .product-details :global(.product-specs dl > div){display:grid;grid-template-columns:minmax(8rem,1fr) 2fr;gap:1rem;padding:.6rem 0;border-bottom:1px solid var(--store-line)}
+  .product-details :global(.product-specs dl > div){display:grid;grid-template-columns:minmax(8rem,1fr) minmax(0,2fr);gap:1rem;padding:.6rem 0;border-bottom:1px solid var(--store-line)}
   .product-details :global(.product-specs dt){font-weight:800}
-  .product-details :global(.product-specs dd){margin:0}
+  /* A long value with nowhere to break, such as a report address, wraps instead of widening the page. */
+  .product-details :global(.product-specs dd){margin:0;overflow-wrap:anywhere}
   .product-detail__price{display:flex;gap:.7rem;align-items:baseline;font-size:1.5rem}.product-detail__price[hidden]{display:none}.product-detail__price s{color:var(--store-muted)}
   .product-detail__status{font-size:1.25rem;font-weight:800;margin:2rem 0 .5rem}
   .product-detail__notice{line-height:1.5;color:var(--store-muted)}

@@ -41,6 +41,9 @@ test("builds a shipping child environment from disposable paths and loopback ori
   assert.equal(env.DINKUS_TEMPLATE_UPLOADS_DIR, "./.artifacts/e2e-shipping/uploads");
   assert.equal(env.EMDASH_SITE_URL, "http://127.0.0.1:4638");
   assert.equal(env.PATH, "/bin");
+  // The bulk pieces' store settings are the proof store's alone.
+  assert.equal("DINKUS_FREE_SHIPPING_OVER_MINOR" in env, false);
+  assert.equal("DINKUS_WHOLESALE_QUOTE_URL" in env, false);
   for (const key of ["DINKUS_CATALOG_PROFILE", "DINKUS_HOSTING_PROFILE", "DINKUS_WRANGLER_CONFIG", "NODE_OPTIONS"]) {
     assert.equal(key in env, false);
   }
@@ -73,6 +76,11 @@ test("pins proof to its own disposable database and upload root, on the paired C
 
   assert.equal("DINKUS_CATALOG_PROFILE" in env, false);
   assert.equal(env.DINKUS_PAIRED_COMMERCE_DIR, "/workspace/commerce-build");
+  // The proof store sets the bulk pieces' free-shipping amount ($75.00) and quote address itself; an inherited
+  // value never replaces them.
+  assert.equal(env.DINKUS_FREE_SHIPPING_OVER_MINOR, "7500");
+  assert.equal(env.DINKUS_WHOLESALE_QUOTE_URL, "mailto:wholesale@example.test");
+  assert.equal(buildOfflineE2EEnvironment({ DINKUS_FREE_SHIPPING_OVER_MINOR: "1" }, { root, profile: "proof", port: 4637 }, pairedCommerce, pairedReviews).DINKUS_FREE_SHIPPING_OVER_MINOR, "7500");
   // A developer's own Commerce checkout is honored; a missing build stops the proof store before it starts.
   assert.equal(buildOfflineE2EEnvironment({ DINKUS_PAIRED_COMMERCE_DIR: "/workspace/my-commerce" }, { root, profile: "proof", port: 4637 }, pairedCommerce, pairedReviews).DINKUS_PAIRED_COMMERCE_DIR, "/workspace/my-commerce");
   assert.throws(() => buildOfflineE2EEnvironment({}, { root, profile: "proof", port: 4637 }, () => null, pairedReviews), /pnpm prepare:commerce/);

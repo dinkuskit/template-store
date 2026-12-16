@@ -1,0 +1,72 @@
+---
+import type { VolumeLadderView, WholesaleQuoteView } from "./volume-ladder.js";
+
+interface Props {
+  view: VolumeLadderView;
+  /** The product page's own path; each size links to it with `?variant=<id>`, so the ladder works without script. */
+  pathname: string;
+  wholesale?: WholesaleQuoteView | null | undefined;
+}
+
+// Drawn on the server from Commerce's variant prices; the script only moves the highlight.
+const { view, pathname, wholesale = null } = Astro.props;
+---
+<section class="volume-ladder" data-volume-ladder data-volume-ladder-option={view.optionLabel} aria-labelledby="volume-ladder-title">
+  <h2 id="volume-ladder-title">Volume pricing</h2>
+  <ol class="volume-ladder__tiers">
+    {view.tiers.map((tier) => (
+      <li>
+        <a
+          class="volume-ladder__tier"
+          href={`${pathname}?variant=${encodeURIComponent(tier.id)}`}
+          data-volume-tier={tier.id}
+          data-volume-tier-value={tier.value}
+          data-volume-tier-sellable={String(tier.sellable)}
+          aria-current={tier.active ? "true" : undefined}
+        >
+          <span class="volume-ladder__size">{tier.label}</span>
+          <span class="volume-ladder__price">{tier.priceText}</span>
+          <span class="volume-ladder__unit" data-volume-tier-unit>{tier.perUnitText}</span>
+          <span class="volume-ladder__flags">
+            {tier.savingsText && <span class="volume-ladder__badge" data-volume-tier-savings={String(tier.savingsPercent)}>{tier.savingsText}</span>}
+            {tier.bestValue && <span class="volume-ladder__best" data-volume-tier-best>Best value</span>}
+            {!tier.sellable && <span class="volume-ladder__sold-out" data-volume-tier-sold-out>Sold out</span>}
+          </span>
+        </a>
+      </li>
+    ))}
+  </ol>
+  {wholesale && (
+    <p class="volume-ladder__wholesale" data-volume-ladder-wholesale>
+      {wholesale.note} <a href={wholesale.href}>{wholesale.label}</a>
+    </p>
+  )}
+</section>
+<style>
+  .volume-ladder{margin:1.25rem 0;min-width:0}
+  h2{margin:0 0 .6rem;font-size:1rem;font-weight:800}
+  .volume-ladder__tiers{display:grid;gap:.4rem;margin:0;padding:0;list-style:none}
+  .volume-ladder__tier{display:grid;grid-template-columns:minmax(3.5rem,auto) minmax(4.5rem,auto) minmax(0,1fr);gap:.15rem .9rem;align-items:baseline;min-height:44px;box-sizing:border-box;padding:.55rem .8rem;border:var(--store-border-width) solid var(--store-line);border-radius:var(--store-radius-pill);background:var(--store-surface);color:var(--store-ink);text-decoration:none;font-variant-numeric:tabular-nums}
+  .volume-ladder__tier:hover{border-color:var(--store-ink-border);background:var(--store-surface-subtle)}
+  .volume-ladder__tier[aria-current="true"]{border-color:var(--store-accent);background:var(--store-surface-subtle);box-shadow:2px 2px 0 var(--store-shadow)}
+  .volume-ladder__tier[data-volume-tier-sellable="false"]{color:var(--store-muted)}
+  .volume-ladder__tier:focus-visible,.volume-ladder__wholesale a:focus-visible{outline:3px solid var(--store-focus-ring);outline-offset:2px}
+  .volume-ladder__size{font-weight:800}
+  .volume-ladder__price{font-family:var(--font-mono);font-weight:700}
+  .volume-ladder__unit{color:var(--store-muted);font-family:var(--font-mono);font-size:.9rem}
+  .volume-ladder__flags{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.4rem}
+  .volume-ladder__badge,.volume-ladder__best,.volume-ladder__sold-out{padding:.1rem .45rem;border-radius:var(--store-radius-pill);font-size:.8rem;font-weight:800}
+  .volume-ladder__badge{background:var(--store-stock);color:var(--store-stock-ink)}
+  .volume-ladder__best{background:var(--store-backorder);color:var(--store-backorder-ink)}
+  .volume-ladder__sold-out{background:var(--store-alert);color:var(--store-alert-ink)}
+  .volume-ladder__wholesale{margin:.75rem 0 0;color:var(--store-muted);line-height:1.5}
+  .volume-ladder__wholesale a{color:var(--store-ink);font-weight:800;text-underline-offset:.2em}
+  @media(min-width:30rem){
+    .volume-ladder__tier{grid-template-columns:minmax(4rem,auto) minmax(5rem,auto) minmax(5.5rem,auto) minmax(0,1fr)}
+    .volume-ladder__flags{grid-column:auto;justify-content:flex-end}
+  }
+</style>
+<script>
+  import { hydrateVolumeLadder } from "./ladder-client.ts";
+  hydrateVolumeLadder();
+</script>
