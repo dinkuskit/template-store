@@ -64,18 +64,42 @@ const PLUGIN_HOME = { commerce: "settings", payments: "status", ship: "shipping"
 /** The playground's page about Connect: in a real store these links open DinkusKit.com or Ship. */
 export const PLAYGROUND_CONNECT_PAGE = "/connect-to-dinkuskit";
 
-/**
- * For an admin API call to Payments or Ship, a rewrite of the answer that
- * points its DinkusKit.com and Ship links at the playground's Connect page,
- * since the playground is not connected to either. Null for every other path.
- */
-export function retargetPlaygroundPluginLinks(pathname, origin) {
+const SHIP_PRACTICE_CANCEL_TEXT = "The practice label is thrown away. The order stays as it is in Commerce.";
+const PLAYGROUND_PRACTICE_CANCEL_TEXT = "This discards the practice label. If the order still uses this label's tracking number, it moves back to Processing without tracking.";
+
+/** Hosted Ship leaves the order unchanged. The playground stand-in reopens an order still using the label. */
+function explainPlaygroundPracticeCancellation(body) {
+  if (!body.includes(SHIP_PRACTICE_CANCEL_TEXT)) return body;
+  let reply;
+  try { reply = JSON.parse(body); }
+  catch { return body; }
+  if (reply?.success !== true || !Array.isArray(reply.data?.blocks)) return body;
+  let changed = false;
+  for (const block of reply.data.blocks) {
+    if (block?.type !== "actions" || !Array.isArray(block.elements)) continue;
+    for (const button of block.elements) {
+      if (button?.type !== "button" || typeof button.action_id !== "string" || !button.action_id.startsWith("cancel:")) continue;
+      if (button.confirm?.text !== SHIP_PRACTICE_CANCEL_TEXT) continue;
+      button.confirm.text = PLAYGROUND_PRACTICE_CANCEL_TEXT;
+      changed = true;
+    }
+  }
+  return changed ? JSON.stringify(reply) : body;
+}
+
+/** Retarget plugin links inside the playground, and explain its practice-label cancellation on Ship's Admin route. */
+export function playgroundPluginReplyRewriter(pathname, origin) {
   const name = PLAYGROUND_REGISTRY_PLUGINS.find((candidate) =>
     pathname.startsWith(`/_emdash/api/plugins/${PLAYGROUND_INSTALLED_PLUGIN_IDS[candidate]}/`));
   if (!name) return null;
-  const back = encodeURIComponent(`/_emdash/admin/plugins/${PLAYGROUND_INSTALLED_PLUGIN_IDS[name]}/${PLUGIN_HOME[name]}`);
+  const id = PLAYGROUND_INSTALLED_PLUGIN_IDS[name];
+  const shipAdmin = name === "ship" && pathname === `/_emdash/api/plugins/${id}/admin`;
+  const back = encodeURIComponent(`/_emdash/admin/plugins/${id}/${PLUGIN_HOME[name]}`);
   const page = `${origin}${PLAYGROUND_CONNECT_PAGE}`;
-  return (body) => body
-    .replaceAll("https://dinkuskit.com/account/connect?connection_id=", `${page}?back=${back}&connection_id=`)
-    .replace(/https:\/\/ship\.dinkuskit\.com\/stores\/[^"\\]*/g, `${page}?back=${back}&from=ship`);
+  return (body) => {
+    const linked = body
+      .replaceAll("https://dinkuskit.com/account/connect?connection_id=", `${page}?back=${back}&connection_id=`)
+      .replace(/https:\/\/ship\.dinkuskit\.com\/stores\/[^"\\]*/g, `${page}?back=${back}&from=ship`);
+    return shipAdmin ? explainPlaygroundPracticeCancellation(linked) : linked;
+  };
 }

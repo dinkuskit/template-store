@@ -20,7 +20,7 @@ import {
 } from "./features/playground/contract.js";
 import { withPlaygroundRequest } from "./features/playground-plugins/mail-delivery.js";
 import { playgroundDinkusKitFetch, playgroundPluginSettingsKey } from "./features/playground-plugins/dinkuskit-stand-in.js";
-import { retargetPlaygroundPluginLinks } from "./features/playground-plugins/registry-plugins.mjs";
+import { playgroundPluginReplyRewriter } from "./features/playground-plugins/registry-plugins.mjs";
 
 // EmDash's runtime still looks for PluginBridge, though no plugin runs in the sandbox here.
 export { EmDashPreviewDB, PluginBridge };
@@ -81,10 +81,10 @@ export default {
       headers.append("Set-Cookie", CLEAR_PLAYGROUND_COOKIE);
     }
 
-    const pluginLinks = retargetPlaygroundPluginLinks(new URL(request.url).pathname, requestOrigin);
-    if (pluginLinks && headers.get("content-type")?.includes("application/json")) {
+    const rewritePluginReply = playgroundPluginReplyRewriter(new URL(request.url).pathname, requestOrigin);
+    if (rewritePluginReply && headers.get("content-type")?.includes("application/json")) {
       dropRewrittenBodyHeaders(headers);
-      return new Response(pluginLinks(await response.text()), { status: response.status, headers });
+      return new Response(rewritePluginReply(await response.text()), { status: response.status, headers });
     }
     if (!headers.get("content-type")?.includes("text/html")) {
       return new Response(response.body, { status: response.status, headers });
