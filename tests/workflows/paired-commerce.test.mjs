@@ -8,10 +8,12 @@ import {
   PAIRED_COMMERCE_DIR_ENV,
   hasRegistryBuild,
   pairedCommerceDefaultDir,
+  pairedCommerceHead,
   pairedCommercePin,
   pairedCommerceProfile,
   resolvePairedCommerceDir,
 } from "../../scripts/lib/paired-commerce.mjs";
+import { SOURCE_PIN_METADATA_FILE } from "../../scripts/lib/source-snapshot.mjs";
 
 const PIN = { repository: "https://github.com/dinkuskit/commerce.git", tag: "v0.7.0-beta.4", commit: "b3494cbcb932680c16dda0bebc6a6ffd68456a4d" };
 
@@ -63,6 +65,19 @@ test("the mounted Commerce is the developer's checkout, else the pin's build, el
     build(own);
     assert.equal(resolvePairedCommerceDir({ [PAIRED_COMMERCE_DIR_ENV]: own }, root), own);
     assert.equal(resolvePairedCommerceDir({ [PAIRED_COMMERCE_DIR_ENV]: "my-commerce" }, root), own);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("pairedCommerceHead reads snapshot pin metadata without .git and refuses parent repo leakage", () => {
+  const root = project();
+  try {
+    const built = pairedCommerceDefaultDir(PIN, root);
+    build(built);
+    assert.equal(pairedCommerceHead(built), null);
+    writeFileSync(join(built, SOURCE_PIN_METADATA_FILE), JSON.stringify({ repository: PIN.repository, tag: PIN.tag, commit: PIN.commit }));
+    assert.equal(pairedCommerceHead(built), PIN.commit);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

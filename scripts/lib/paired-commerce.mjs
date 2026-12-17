@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { commerceProfile } from "../../src/features/commerce-profile/profiles.mjs";
+import { exportPinnedSourceSnapshot, readPinnedSourceCommit } from "./source-snapshot.mjs";
 
 // The Commerce this store runs: the Registry (sandboxed) build, the one build Commerce keeps
 // (template-one-build-registry-20261031), mounted through EmDash's `sandboxed: [...]` the way a Registry
@@ -73,8 +74,7 @@ export function resolvePairedCommerceDir(env = process.env, root = projectRoot) 
 }
 
 export function pairedCommerceHead(dir) {
-  const result = spawnSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  return result.status === 0 ? result.stdout.trim() : null;
+  return readPinnedSourceCommit(dir);
 }
 
 function run(command, args, cwd) {
@@ -83,7 +83,7 @@ function run(command, args, cwd) {
 }
 
 /**
- * The pin's Registry build, fetched and built when missing (git fetch of the exact commit, npm ci without
+ * The pin's Registry build, fetched and built when missing (clean pinned snapshot export, npm ci without
  * scripts, npm run build). A developer's own DINKUS_PAIRED_COMMERCE_DIR is used as built, never rebuilt here.
  * Returns the directory, or null when DINKUS_PAIRED_COMMERCE_DIR is set empty.
  */
@@ -95,18 +95,21 @@ export function ensurePairedCommerceBuild({ env = process.env, root = projectRoo
   }
   const pin = pairedCommercePin(root);
   const dir = pairedCommerceDefaultDir(pin, root);
-  if (hasRegistryBuild(dir) && pairedCommerceHead(dir) === pin.commit) {
+  if (hasRegistryBuild(dir) && !existsSync(resolve(dir, ".git")) && pairedCommerceHead(dir) === pin.commit) {
     log(`paired commerce: ${pin.tag} ${pin.commit.slice(0, 12)} built`);
     return dir;
   }
   if (!dir.startsWith(`${resolve(root, ".artifacts")}/`)) throw new Error("Refusing to build Commerce outside .artifacts.");
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-  run("git", ["init", "--quiet", dir], root);
-  run("git", ["remote", "add", "origin", pin.repository], dir);
-  run("git", ["fetch", "--quiet", "--depth", "1", "origin", pin.commit], dir);
-  run("git", ["checkout", "--quiet", "--detach", "FETCH_HEAD"], dir);
-  if (pairedCommerceHead(dir) !== pin.commit) throw new Error(`Fetched Commerce did not resolve to ${pin.commit}`);
+  exportPinnedSourceSnapshot({
+    repository: pin.repository,
+    commit: pin.commit,
+    tag: pin.tag,
+    destDir: dir,
+    quiet: true,
+  });
+  if (existsSync(resolve(dir, ".git")) || pairedCommerceHead(dir) !== pin.commit) {
+    throw new Error(`Fetched Commerce did not resolve to ${pin.commit}`);
+  }
   run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], dir);
   // A beta tag sits on a main commit whose files still carry the last release's version: Commerce's Cut beta
   // stamps the beta version into its checkout before building and never commits it. Do the same, so the
