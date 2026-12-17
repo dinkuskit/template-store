@@ -109,6 +109,8 @@ released artifact, registry, checkout, or Cloudflare readiness.
 
 ## Gates
 
+- **Narrow WHAT / Unconstrained HOW:** Default NO to added UI, API, CLI, or config surface; run unconstrained `HOW` behind frozen contracts and read-only oracles ([org admission gate and PDI packet](https://github.com/dinkuskit/.github/blob/main/CONTRIBUTING.md#narrow-what--unconstrained-how)).
+
 An assigned source task, including implementation of locked or approved
 GrillTrack decisions, authorizes required checks/proof, commits, non-force
 pushes to its assigned branch, pull-request creation/updates, review requests,

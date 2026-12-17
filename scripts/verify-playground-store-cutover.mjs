@@ -46,12 +46,20 @@ try {
   buildPlaygroundWorker({ skip: false, cwd: worktree });
   if (!existsSync(join(worktree, "dist/server/wrangler.json"))) throw new Error("the earlier playground did not build");
 
+  const beforeUsesRegistryCommerce = existsSync(join(worktree, ".artifacts/playground-plugins/commerce/package/manifest.json"));
+  const beforeCommerceId = beforeUsesRegistryCommerce
+    ? pairedCommerceRuntimeId({}, worktree)
+    : "dinkus-commerce";
   let server = await startPlaygroundWorker({ name: "cutover-before", port, persistTo, vars: {}, buildDir: join(worktree, "dist/server") });
   const before = await startPlaygroundVisitor(server.base, "203.0.113.70", server.output);
-  // The earlier playground's native Commerce answers under its own plugin id.
-  const nativeCatalog = await fetch(`${server.base}/_emdash/api/plugins/dinkus-commerce/catalog/public`, { headers: { cookie: before.cookie } });
-  const nativeProducts = (await nativeCatalog.json().catch(() => null))?.data?.products ?? [];
-  results.before = { catalogGuidance: before.home.match(/data-catalog-guidance-state="([a-z]+)"/)?.[1] ?? null, nativeProducts: nativeProducts.length };
+  // The earlier playground's Commerce answers under its own plugin id (native dinkus-commerce or beta Registry id).
+  const beforeCatalog = await fetch(`${server.base}/_emdash/api/plugins/${beforeCommerceId}/catalog/public`, { headers: { cookie: before.cookie } });
+  const beforeProducts = (await beforeCatalog.json().catch(() => null))?.data?.products ?? [];
+  results.before = {
+    commerceId: beforeCommerceId,
+    catalogGuidance: before.home.match(/data-catalog-guidance-state="([a-z]+)"/)?.[1] ?? null,
+    nativeProducts: beforeProducts.length,
+  };
   await server.stop();
 
   // This checkout's playground, on the same visitor databases.

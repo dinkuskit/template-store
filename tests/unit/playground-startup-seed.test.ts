@@ -343,7 +343,11 @@ describe("playground startup seeding (D1a)", () => {
 
     // Durable seed marker was persisted in _emdash_options.
     const marker = await new OptionsRepository(db as never).get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION);
-    expect(marker).toEqual({ version: PLAYGROUND_SEED_VERSION, connected: true });
+    expect(marker).toEqual({
+      version: PLAYGROUND_SEED_VERSION,
+      connected: true,
+      commerceId: PLAYGROUND_COMMERCE_ID,
+    });
   });
 
   it("skips re-seeding on a cold isolate via the durable marker and re-seeds cleanly when the seed version bumps", async () => {
@@ -387,6 +391,7 @@ describe("playground startup seeding (D1a)", () => {
     expect(await new OptionsRepository(db as never).get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION)).toEqual({
       version: bumpedVersion,
       connected: true,
+      commerceId: PLAYGROUND_COMMERCE_ID,
     });
     expect((await loadMerchantStoreSettings(settings)).settings).toMatchObject({
       shippingCountries: [],
@@ -405,6 +410,7 @@ describe("playground startup seeding (D1a)", () => {
     expect(await new OptionsRepository(db as never).get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION)).toEqual({
       version: PLAYGROUND_SEED_VERSION,
       connected: false,
+      commerceId: PLAYGROUND_COMMERCE_ID,
     });
 
     // A second http:// cold isolate skips cleanly.
@@ -428,6 +434,7 @@ describe("playground startup seeding (D1a)", () => {
     expect(await new OptionsRepository(db as never).get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION)).toEqual({
       version: PLAYGROUND_SEED_VERSION,
       connected: false,
+      commerceId: PLAYGROUND_COMMERCE_ID,
     });
 
     // Once Connect succeeds over https://, only admin runs (zero catalog calls), marker upgrades to connected: true,
@@ -442,6 +449,7 @@ describe("playground startup seeding (D1a)", () => {
     expect(await new OptionsRepository(db as never).get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION)).toEqual({
       version: PLAYGROUND_SEED_VERSION,
       connected: true,
+      commerceId: PLAYGROUND_COMMERCE_ID,
     });
     healthyHttps.routeCalls.length = 0;
     expect(
@@ -523,6 +531,7 @@ describe("playground startup seeding (D1a)", () => {
     expect(await new OptionsRepository(db as never).get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION)).toEqual({
       version: PLAYGROUND_SEED_VERSION,
       connected: true,
+      commerceId: PLAYGROUND_COMMERCE_ID,
     });
   });
 
@@ -589,6 +598,7 @@ describe("playground startup seeding (D1a)", () => {
     expect(await optionsRepo.get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION)).toEqual({
       version: PLAYGROUND_SEED_VERSION,
       connected: true,
+      commerceId: PLAYGROUND_COMMERCE_ID,
     });
 
     // Subsequent cold start skips completely with zero Commerce route calls.
@@ -600,5 +610,46 @@ describe("playground startup seeding (D1a)", () => {
       }),
     ).toEqual({ created: [], connected: true });
     expect(fake.routeCalls).toEqual([]);
+  });
+
+  it("does not skip seeding when the persisted marker lacks or mismatches the active Commerce identity", async () => {
+    const optionsRepo = new OptionsRepository(db as never);
+    // Reproduce a pre-identity version-1 connected marker (for example from a beta Commerce store).
+    await optionsRepo.set(PLAYGROUND_SEED_MARKER_OPTION, {
+      version: PLAYGROUND_SEED_VERSION,
+      connected: true,
+    });
+
+    const fake = createFakeCommerceRuntime(db);
+    const initialized = await ensurePlaygroundDemoCatalog(db as never, {
+      runtime: fake.runtime,
+      origin: "https://playground.dinkuskit.com",
+    });
+    expect(initialized.connected).toBe(true);
+    expect(initialized.created).toEqual(DEMO_PRODUCTS.map((product) => product.sku));
+    expect(await optionsRepo.get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION)).toEqual({
+      version: PLAYGROUND_SEED_VERSION,
+      connected: true,
+      commerceId: PLAYGROUND_COMMERCE_ID,
+    });
+
+    // A marker stamped with a different Commerce identity also re-runs idempotent setup and updates the marker.
+    await optionsRepo.set(PLAYGROUND_SEED_MARKER_OPTION, {
+      version: PLAYGROUND_SEED_VERSION,
+      connected: true,
+      commerceId: "r_fjzjvld3ssb4j63o",
+    });
+    fake.routeCalls.length = 0;
+    const switched = await ensurePlaygroundDemoCatalog(db as never, {
+      runtime: fake.runtime,
+      origin: "https://playground.dinkuskit.com",
+    });
+    expect(switched).toEqual({ created: [], connected: true });
+    expect(fake.routeCalls.length).toBeGreaterThan(0);
+    expect(await optionsRepo.get<PlaygroundSeedMarker>(PLAYGROUND_SEED_MARKER_OPTION)).toEqual({
+      version: PLAYGROUND_SEED_VERSION,
+      connected: true,
+      commerceId: PLAYGROUND_COMMERCE_ID,
+    });
   });
 });
