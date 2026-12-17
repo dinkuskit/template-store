@@ -1,12 +1,12 @@
 ---
-import { getEmDashEntry, getSection, type PortableTextBlock } from "emdash";
+import { getEmDashEntry, getSection, getSiteSettingsWithCacheHint, type PortableTextBlock } from "emdash";
 import { PortableText } from "emdash/ui";
 import StoreHeader from "../features/store-shell/StoreHeader.astro";
 import StoreFooter from "../features/store-shell/StoreFooter.astro";
 import {
   POLICY_SUPPORT_SECTION_SLUG,
-  STORE_TITLE,
   readStorefrontProfile,
+  resolveStoreBrandTitle,
 } from "../features/store-shell/index.js";
 import { legacyPortableTextComponents } from "../features/store-shell/portable-text/index.js";
 import { hasPolicyBody } from "../features/store-shell/policy-content.js";
@@ -16,7 +16,12 @@ import "../features/store-shell/global.css";
 // The returns policy is this EmDash page, written by the merchant; it always shows its own text
 // (GrillTrack policy-pages-content-20261031).
 const { entry, isPreview } = await getEmDashEntry("pages", "returns");
-const supportSection = await getSection(POLICY_SUPPORT_SECTION_SLUG).catch(() => null);
+const [supportSection, settingsResult] = await Promise.all([
+  getSection(POLICY_SUPPORT_SECTION_SLUG).catch(() => null),
+  getSiteSettingsWithCacheHint().catch(() => null),
+]);
+if (settingsResult?.cacheHint && Astro.cache?.enabled) Astro.cache.set(settingsResult.cacheHint);
+const storeName = resolveStoreBrandTitle(settingsResult?.data);
 const profile = readStorefrontProfile();
 const content = Array.isArray(entry?.data?.content) ? (entry.data.content as PortableTextBlock[]) : [];
 const hasBody = hasPolicyBody(content);
@@ -24,12 +29,12 @@ const intro = (entry?.data as { intro?: string } | undefined)?.intro;
 const canonical = canonicalUrl("/returns", Astro.site, Astro.url);
 // A published returns page names itself as the store's return policy, by link only.
 const returnPolicyJsonLd = hasBody && !isPreview
-  ? storeReturnPolicyJsonLd({ storeName: STORE_TITLE, storeUrl: canonicalUrl("/", Astro.site, Astro.url), returnsUrl: canonical })
+  ? storeReturnPolicyJsonLd({ storeName, storeUrl: canonicalUrl("/", Astro.site, Astro.url), returnsUrl: canonical })
   : null;
 ---
 <!doctype html>
 <html lang="en">
-  <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width" /><link rel="canonical" href={canonical} /><title>{entry?.data?.title ?? "Returns"} | {STORE_TITLE}</title>{returnPolicyJsonLd && <script type="application/ld+json" set:html={jsonLdScript(returnPolicyJsonLd)} />}</head>
+  <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width" /><link rel="canonical" href={canonical} /><title>{entry?.data?.title ?? "Returns"} | {storeName}</title>{returnPolicyJsonLd && <script type="application/ld+json" set:html={jsonLdScript(returnPolicyJsonLd)} />}</head>
   <body data-storefront-profile={profile}>
     <StoreHeader profile={profile} />
     <main id="main-content" tabindex="-1" class="policy-page">

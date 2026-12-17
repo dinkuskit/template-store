@@ -45,8 +45,9 @@ a policy body names itself as the store-wide return policy by link only: one
 with `merchantReturnLink` set to the page's canonical URL
 (`storeReturnPolicyJsonLd`); Google reads a store-wide return policy from that
 link alone, and a merchant's Search Console or Merchant Center settings take
-precedence over markup. Seeds stay neutral: no rates, country codes or day
-counts.
+precedence over markup. Both browser tab titles and the returns `OnlineStore`
+use the same site name as the header and footer. An unset name keeps the starter
+default. Seeds stay neutral: no rates, country codes or day counts.
 
 JSON-LD embedded with `set:html` escapes `<` so a merchant description cannot
 close the script tag.
