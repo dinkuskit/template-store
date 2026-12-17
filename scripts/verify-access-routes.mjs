@@ -16,9 +16,9 @@
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { spawnSync } from "node:child_process";
 import { extractCommerceRoutes } from "./access-route-extractor.mjs";
 import { assessSuppliedCommerceManifest, deriveBypasses, normalizeManifestRoutes, readInstalledCommerce } from "./lib/access-policy.mjs";
+import { readPinnedSourceCommit } from "./lib/source-snapshot.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const commerceRoot = process.env.ACCESS_ROUTES_COMMERCE_ROOT
@@ -109,8 +109,7 @@ const { invalid, publicRoutes, undeclared } = on;
 const wildcard = wildcardBypassExists();
 function commerceSourceCommit() {
   if (commerceManifestArg) return null;
-  const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: commerceRoot, encoding: "utf8" });
-  return head.status === 0 ? head.stdout.trim() : null;
+  return readPinnedSourceCommit(commerceRoot);
 }
 
 // A supplied file is deployment authority only when it matches the installed

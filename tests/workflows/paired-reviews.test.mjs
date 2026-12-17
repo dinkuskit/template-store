@@ -10,9 +10,11 @@ import {
   hasReviewsBuild,
   pairedReviewsDefaultDir,
   pairedReviewsDescriptor,
+  pairedReviewsHead,
   pairedReviewsPin,
   resolvePairedReviewsDir,
 } from "../../scripts/lib/paired-reviews.mjs";
+import { SOURCE_PIN_METADATA_FILE } from "../../scripts/lib/source-snapshot.mjs";
 
 const PIN = { repository: "https://github.com/dinkuskit/reviews.git", commit: "d6d2133bd4824e474e3002787c34f150ea662f24" };
 
@@ -72,4 +74,17 @@ test("the mounted Reviews is the developer's checkout, else the pin's build, els
 test("the page and the proof store name the same Reviews id", () => {
   const page = readFileSync(resolve(import.meta.dirname, "../../src/features/review-form/index.ts"), "utf8");
   assert.ok(page.includes(`"${REVIEWS_REGISTRY_RUNTIME_ID}"`));
+});
+
+test("pairedReviewsHead reads snapshot pin metadata without .git", () => {
+  const root = project();
+  try {
+    const built = pairedReviewsDefaultDir(PIN, root);
+    build(built);
+    assert.equal(pairedReviewsHead(built), null);
+    writeFileSync(join(built, SOURCE_PIN_METADATA_FILE), JSON.stringify({ repository: PIN.repository, commit: PIN.commit }));
+    assert.equal(pairedReviewsHead(built), PIN.commit);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

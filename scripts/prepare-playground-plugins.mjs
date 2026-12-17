@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { resolve } from "node:path";
 import { bundlePlugin } from "@emdash-cms/plugin-cli";
 import { ensurePairedCommerceBuild, pairedCommerceHead, pairedCommercePin, PAIRED_COMMERCE_DIR_ENV } from "./lib/paired-commerce.mjs";
+import { exportPinnedSourceSnapshot, readPinnedSourceCommit } from "./lib/source-snapshot.mjs";
 
 // The playground installs Payments and Ship as Registry plugins, as a real
 // store does. Each comes from its exact release tag and is packed with the
@@ -15,12 +16,6 @@ const outRoot = resolve(root, ".artifacts/playground-plugins");
 const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
 const pins = manifest.dinkuskit?.playgroundPlugins ?? {};
 
-function git(args, cwd) {
-  const result = spawnSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" });
-  if (result.status !== 0) throw new Error(`git ${args[0]} failed with status ${result.status ?? "unknown"}`);
-  return result.stdout.trim();
-}
-
 for (const [name, pin] of Object.entries(pins)) {
   if (
     pin.repository !== `https://github.com/dinkuskit/${name}.git` ||
@@ -29,20 +24,26 @@ for (const [name, pin] of Object.entries(pins)) {
   ) {
     throw new Error(`package.json playground plugin pin for ${name} must be the public repository, a release tag and a full commit.`);
   }
+  const source = resolve(sourceRoot, name);
   const out = resolve(outRoot, name);
   const stampPath = resolve(out, "source.json");
-  if (existsSync(stampPath) && JSON.parse(readFileSync(stampPath, "utf8")).commit === pin.commit) {
+  if (
+    !existsSync(resolve(source, ".git")) &&
+    existsSync(stampPath) &&
+    JSON.parse(readFileSync(stampPath, "utf8")).commit === pin.commit
+  ) {
     console.log(`playground plugins: ${name} ${pin.tag} ready`);
     continue;
   }
 
-  const source = resolve(sourceRoot, name);
-  rmSync(source, { recursive: true, force: true });
-  mkdirSync(source, { recursive: true });
-  git(["init", "-q"], source);
-  git(["fetch", "-q", "--depth", "1", pin.repository, pin.commit], source);
-  git(["checkout", "-q", "--detach", "FETCH_HEAD"], source);
-  if (git(["rev-parse", "HEAD"], source) !== pin.commit) {
+  exportPinnedSourceSnapshot({
+    repository: pin.repository,
+    commit: pin.commit,
+    tag: pin.tag,
+    destDir: source,
+    quiet: true,
+  });
+  if (existsSync(resolve(source, ".git")) || readPinnedSourceCommit(source) !== pin.commit) {
     throw new Error(`Prepared ${name} source did not resolve to the exact pinned commit.`);
   }
 

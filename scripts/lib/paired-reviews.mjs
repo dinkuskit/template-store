@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { exportPinnedSourceSnapshot, readPinnedSourceCommit } from "./source-snapshot.mjs";
 
 // The DinkusKit Reviews the browser tests' proof store runs (template-product-rating-20261122): the Registry
 // (sandboxed) build of the commit package.json pins, mounted through EmDash's `sandboxed: [...]` under
@@ -53,9 +54,8 @@ export function resolvePairedReviewsDir(env = process.env, root = projectRoot) {
   return hasReviewsBuild(dir) ? dir : null;
 }
 
-function head(dir) {
-  const result = spawnSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  return result.status === 0 ? result.stdout.trim() : null;
+export function pairedReviewsHead(dir) {
+  return readPinnedSourceCommit(dir);
 }
 
 function run(command, args, cwd) {
@@ -64,7 +64,7 @@ function run(command, args, cwd) {
 }
 
 /**
- * The pin's build, fetched and built when missing (git fetch of the exact commit, npm ci without scripts,
+ * The pin's build, fetched and built when missing (clean pinned snapshot export, npm ci without scripts,
  * npm run build). A developer's own DINKUS_PAIRED_REVIEWS_DIR is used as built, never rebuilt here.
  */
 export function ensurePairedReviewsBuild({ env = process.env, root = projectRoot, log = console.log } = {}) {
@@ -75,18 +75,20 @@ export function ensurePairedReviewsBuild({ env = process.env, root = projectRoot
   }
   const pin = pairedReviewsPin(root);
   const dir = pairedReviewsDefaultDir(pin, root);
-  if (hasReviewsBuild(dir) && head(dir) === pin.commit) {
+  if (hasReviewsBuild(dir) && !existsSync(resolve(dir, ".git")) && pairedReviewsHead(dir) === pin.commit) {
     log(`paired reviews: ${pin.commit.slice(0, 12)} built`);
     return dir;
   }
   if (!dir.startsWith(`${resolve(root, ".artifacts")}/`)) throw new Error("Refusing to build Reviews outside .artifacts.");
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-  run("git", ["init", "--quiet", dir], root);
-  run("git", ["remote", "add", "origin", pin.repository], dir);
-  run("git", ["fetch", "--quiet", "--depth", "1", "origin", pin.commit], dir);
-  run("git", ["checkout", "--quiet", "--detach", "FETCH_HEAD"], dir);
-  if (head(dir) !== pin.commit) throw new Error(`Fetched Reviews did not resolve to ${pin.commit}`);
+  exportPinnedSourceSnapshot({
+    repository: pin.repository,
+    commit: pin.commit,
+    destDir: dir,
+    quiet: true,
+  });
+  if (existsSync(resolve(dir, ".git")) || pairedReviewsHead(dir) !== pin.commit) {
+    throw new Error(`Fetched Reviews did not resolve to ${pin.commit}`);
+  }
   run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], dir);
   run("npm", ["run", "build"], dir);
   if (!hasReviewsBuild(dir)) throw new Error(`Reviews ${pin.commit} built no bundle under ${dir}`);

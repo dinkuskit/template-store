@@ -8,7 +8,8 @@ const controls = [
   ".github/scripts/playground-build-artifact.mjs", ".github/workflows/ci.yml", ".nvmrc",
   "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "astro.playground.config.mjs",
   "wrangler.playground.jsonc", "scripts/prepare-source-deps.mjs", "scripts/prepare-playground-plugins.mjs",
-  "scripts/lib/paired-commerce.mjs", "src/features/commerce-profile/profiles.mjs",
+  "scripts/lib/paired-commerce.mjs", "scripts/lib/source-snapshot.mjs",
+  "src/features/commerce-profile/profiles.mjs",
   "src/features/playground-plugins/registry-plugins.mjs",
 ];
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");

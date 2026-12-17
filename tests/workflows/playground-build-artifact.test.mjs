@@ -11,7 +11,7 @@ const source = new URL("../../", import.meta.url);
 const controlFiles = [
   ".github/scripts/playground-build-artifact.mjs", ".github/workflows/ci.yml", ".nvmrc", "package.json",
   "pnpm-lock.yaml", "pnpm-workspace.yaml", "astro.playground.config.mjs", "wrangler.playground.jsonc",
-  "scripts/prepare-source-deps.mjs", "scripts/prepare-playground-plugins.mjs", "scripts/lib/paired-commerce.mjs",
+  "scripts/prepare-source-deps.mjs", "scripts/prepare-playground-plugins.mjs", "scripts/lib/paired-commerce.mjs", "scripts/lib/source-snapshot.mjs",
   "src/features/commerce-profile/profiles.mjs", "src/features/playground-plugins/registry-plugins.mjs",
 ];
 function fixture(t) {

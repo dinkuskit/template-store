@@ -19,3 +19,4 @@ minimumReleaseAgeExclude:
   - wrangler@4.145.0
 packages: []
 engineStrict: true
+storeDir: ${PNPM_STORE_DIR:-~/.local/share/pnpm/store}
