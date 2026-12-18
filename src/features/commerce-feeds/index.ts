@@ -3,6 +3,7 @@ import { getDb } from "emdash/runtime";
 import {
   buildGoogleMerchantFeed,
   buildMetaCatalogFeed,
+  type GoogleMerchantFeedOptions,
 } from "@dinkuskit/commerce/features/feeds";
 import {
   readInstalledCommerceCatalog,
@@ -120,7 +121,12 @@ export async function buildInstalledCommerceFeedFacts(
   return facts;
 }
 
-export { buildGoogleMerchantFeed, buildMetaCatalogFeed };
+export { buildGoogleMerchantFeed, buildMetaCatalogFeed, type GoogleMerchantFeedOptions };
+export {
+  readInstalledGoogleMerchantChannel,
+  resolveGoogleMerchantChannelMetadata,
+  type GoogleMerchantChannelMetadata,
+} from "./google-merchant-channel.js";
 export {
   buildAgentCatalogFeed,
   buildInstalledAgentCatalogFeed,
