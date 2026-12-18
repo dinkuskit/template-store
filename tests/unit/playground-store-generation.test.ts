@@ -3,6 +3,7 @@
  * (playground-commerce-in-store-20261031; Ronald, 1 Nov 2026: a fresh store, as if its hour had run out), instead of
  * showing a fresh demo shop over Commerce data the Registry build cannot see. Stores made since are seeded as usual.
  */
+import { OptionsRepository } from "emdash";
 import { runMigrations } from "emdash/db";
 import { createDialect } from "emdash/db/sqlite";
 import { Kysely } from "kysely";
@@ -27,6 +28,12 @@ const now = new Date().toISOString();
 async function store(pluginId: string, collection: string) {
   await (db as unknown as Kysely<Record<string, Record<string, unknown>>>).insertInto("_plugin_storage")
     .values({ plugin_id: pluginId, collection, id: "item-1", data: JSON.stringify({ sku: "OLD" }), created_at: now, updated_at: now })
+    .execute();
+}
+
+async function storeIndex(pluginId: string, collection: string, indexName: string) {
+  await (db as unknown as Kysely<Record<string, Record<string, unknown>>>).insertInto("_plugin_indexes")
+    .values({ plugin_id: pluginId, collection, index_name: indexName, fields: JSON.stringify(["skuKey"]) })
     .execute();
 }
 
@@ -65,6 +72,41 @@ describe("playground stores from before the Registry build", () => {
     expect(api.response.headers.get("set-cookie")).toMatch(/^emdash_playground=; Max-Age=0/);
     expect(ensurePlaygroundDemoCatalog).not.toHaveBeenCalled();
     expect(restartPlaygroundStore(new Request("https://playground.example/", { method: "HEAD" })).status).toBe(302);
+  });
+
+  it("starts a beta-Commerce store over when the playground moves to stable Commerce, even with a version-1 seed marker", async () => {
+    await store("r_fjzjvld3ssb4j63o", "catalog_items");
+    await new OptionsRepository(db as never).set("dinkus:playground-demo-seed", { version: 1, connected: true });
+    expect(await madeBeforeRegistryCommerce(db as never)).toBe(true);
+    expect(await madeBeforeRegistryCommerce(db as never, "r_fjzjvld3ssb4j63o")).toBe(false);
+
+    const page = await request("GET");
+    expect(page.response.status).toBe(302);
+    expect(page.response.headers.get("location")).toBe("/playground");
+    expect(page.response.headers.get("set-cookie")).toMatch(/^emdash_playground=; Max-Age=0/);
+    expect(page.next).not.toHaveBeenCalled();
+
+    const api = await request("POST", "/_emdash/api/plugins/r_gshdrqaldna3r7sn/admin");
+    expect(api.response.status).toBe(409);
+    expect(await api.response.json()).toMatchObject({ error: { code: "PLAYGROUND_RESTARTED" } });
+    expect(api.response.headers.get("set-cookie")).toMatch(/^emdash_playground=; Max-Age=0/);
+    expect(ensurePlaygroundDemoCatalog).not.toHaveBeenCalled();
+  });
+
+  it("detects inactive Registry Commerce settings, indexes, and symmetric stable-to-beta switches", async () => {
+    await new OptionsRepository(db as never).set("plugin:r_fjzjvld3ssb4j63o:settings:merchantStoreSettings", { storeCountry: "US" });
+    expect(await madeBeforeRegistryCommerce(db as never, "r_gshdrqaldna3r7sn")).toBe(true);
+    expect(await madeBeforeRegistryCommerce(db as never, "r_fjzjvld3ssb4j63o")).toBe(false);
+
+    await new OptionsRepository(db as never).delete("plugin:r_fjzjvld3ssb4j63o:settings:merchantStoreSettings");
+    expect(await madeBeforeRegistryCommerce(db as never, "r_gshdrqaldna3r7sn")).toBe(false);
+
+    await storeIndex("r_fjzjvld3ssb4j63o", "catalog_items", "uidx_plugin_r_fjzjvld3ssb4j63o_catalog_items_skuKey");
+    expect(await madeBeforeRegistryCommerce(db as never, "r_gshdrqaldna3r7sn")).toBe(true);
+    expect(await madeBeforeRegistryCommerce(db as never, "r_fjzjvld3ssb4j63o")).toBe(false);
+
+    await store("r_gshdrqaldna3r7sn", "catalog_items");
+    expect(await madeBeforeRegistryCommerce(db as never, "r_fjzjvld3ssb4j63o")).toBe(true);
   });
 
   it("seeds a store made since as usual", async () => {

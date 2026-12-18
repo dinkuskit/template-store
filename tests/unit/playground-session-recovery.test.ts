@@ -3,6 +3,8 @@ import {
   CLEAR_PLAYGROUND_COOKIE,
   isPlaygroundInitFailure,
   isUsablePlaygroundSession,
+  PLAYGROUND_TTL_SECONDS,
+  playgroundSessionExpiresAt,
   readPlaygroundSession,
   recoverFromPlaygroundInitFailure,
   withoutPlaygroundSession,
@@ -28,10 +30,15 @@ describe("playground session recovery", () => {
   const now = Date.parse("2026-10-12T14:00:00Z");
 
   it("accepts a fresh ULID session and rejects made-up or expired ones", () => {
-    expect(isUsablePlaygroundSession(ulidAt(now - 60_000), now)).toBe(true);
+    const freshCreatedAt = now - 60_000;
+    expect(isUsablePlaygroundSession(ulidAt(freshCreatedAt), now)).toBe(true);
+    expect(playgroundSessionExpiresAt(ulidAt(freshCreatedAt), now)).toBe(freshCreatedAt + PLAYGROUND_TTL_SECONDS * 1000);
     expect(isUsablePlaygroundSession("madeup-zzz-123", now)).toBe(false);
+    expect(playgroundSessionExpiresAt("madeup-zzz-123", now)).toBeUndefined();
     expect(isUsablePlaygroundSession(ulidAt(now - 3_600_000), now)).toBe(false);
+    expect(playgroundSessionExpiresAt(ulidAt(now - 3_600_000), now)).toBeUndefined();
     expect(isUsablePlaygroundSession(ulidAt(now + 3_600_000), now)).toBe(false);
+    expect(playgroundSessionExpiresAt(ulidAt(now + 3_600_000), now)).toBeUndefined();
   });
 
   it("strips only the playground cookie from the request", () => {

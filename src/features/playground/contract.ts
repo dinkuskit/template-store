@@ -116,17 +116,23 @@ export function playgroundSessionCreatedAt(token: string): number | undefined {
 }
 
 /**
+ * Expiry timestamp (ms) for a usable ULID session token, or undefined when the
+ * token is not a ULID, lies beyond tolerated future skew, or has already expired.
+ */
+export function playgroundSessionExpiresAt(token: string, now = Date.now()): number | undefined {
+  const createdAt = playgroundSessionCreatedAt(token);
+  if (createdAt === undefined) return undefined;
+  const expiresAt = createdAt + PLAYGROUND_TTL_SECONDS * 1000;
+  return createdAt <= now + SESSION_CLOCK_SKEW_MS && now < expiresAt ? expiresAt : undefined;
+}
+
+/**
  * EmDash mints the session as a ULID and its Durable Object drops every table
  * when the TTL alarm fires. A token that is not a ULID, or whose store has
  * outlived the TTL, cannot point at a usable store, so it must start over.
  */
 export function isUsablePlaygroundSession(token: string, now = Date.now()): boolean {
-  const createdAt = playgroundSessionCreatedAt(token);
-  if (createdAt === undefined) return false;
-  return (
-    createdAt <= now + SESSION_CLOCK_SKEW_MS &&
-    now - createdAt < PLAYGROUND_TTL_SECONDS * 1000
-  );
+  return playgroundSessionExpiresAt(token, now) !== undefined;
 }
 
 export function readPlaygroundSession(request: Request): string | undefined {

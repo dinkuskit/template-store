@@ -10,7 +10,7 @@ import StoreHeader from "../features/store-shell/StoreHeader.astro";
 import StoreFooter from "../features/store-shell/StoreFooter.astro";
 import { STORE_TITLE, readStorefrontProfile } from "../features/store-shell/index.js";
 import { TOUR_PAGE_SLUG } from "../features/playground-tour/copy.js";
-import { recordShopVisit } from "../features/playground-tour/state.js";
+import { recordShopVisit, tourGoalSteps } from "../features/playground-tour/state.js";
 import { loadTourView } from "../features/playground-tour/view.js";
 import "../features/store-shell/global.css";
 
@@ -22,7 +22,7 @@ Astro.response.headers.set("Cache-Control", "no-store");
 await recordShopVisit(db);
 const profile = readStorefrontProfile();
 const { steps, next, copy } = await loadTourView(db);
-const goals = steps.filter((step) => step.id !== "real-store");
+const goals = tourGoalSteps(steps);
 const done = goals.filter((step) => step.done).length;
 ---
 <!doctype html>
@@ -37,7 +37,12 @@ const done = goals.filter((step) => step.done).length;
         <p class="tour-card__intro"><strong>{copy.intro.title}.</strong> {copy.intro.text}</p>
         <p class="tour-card__progress" data-playground-tour-progress>
           <span>{done} of {goals.length} steps done</span>
-          <progress max={goals.length} value={done}>{done} of {goals.length}</progress>
+          <progress
+            max={goals.length}
+            value={done}
+            aria-label="Playground tour progress"
+            aria-valuetext={`${done} of ${goals.length} steps done`}
+          >{done} of {goals.length}</progress>
         </p>
         <ol class="tour-steps">
           {steps.map((step) => {

@@ -13,6 +13,7 @@ import type {
   PlaygroundCheckoutBindingStore,
 } from "../../src/features/playground-checkout/binding-auth.js";
 import { playgroundDinkusKitFetch } from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
+import { PLAYGROUND_TTL_SECONDS } from "../../src/features/playground/contract.js";
 import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../../src/features/playground/flat-rate-shipping.js";
 
 const env = {
@@ -541,5 +542,93 @@ describe("playground Payments session response bounding", () => {
     expect(response.headers.get("content-type")).toBe("application/json");
     expect(await response.json()).toEqual(JSON.parse(payload));
     expect(await bindings.get("att_ok")).toMatchObject({ sessionId: "visitor-a", expiresAt: expiresAt * 1000 });
+  });
+});
+
+describe("playground ULID session lifetime alignment", () => {
+  const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+  const ulidAt = (ms: number, suffix = "0000000000000000"): string => {
+    let value = ms;
+    let time = "";
+    for (let i = 0; i < 10; i += 1) {
+      time = ULID_ALPHABET[value % 32] + time;
+      value = Math.floor(value / 32);
+    }
+    return `${time}${suffix}`;
+  };
+
+  it("keeps a finalized binding valid through the 60-minute Playground TTL while enforcing visitor isolation and fail-closed expiry", async () => {
+    const sessionStart = 1_800_000_000_000;
+    const visitorA = ulidAt(sessionStart, "AAAAAAAAAAAAAAAA");
+    const visitorB = ulidAt(sessionStart, "BBBBBBBBBBBBBBBB");
+    let now = sessionStart + 2 * 60_000; // minute 2
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const stripeExpiresSec = Math.floor((now + 31 * 60_000) / 1000); // minute 33
+    const upstream = vi.fn(async (_url: string, init: RequestInit) => Response.json({
+      outcome: "open",
+      attemptId: (JSON.parse(init.body as string) as { attemptId?: string }).attemptId,
+      session: { sessionId: "cs_ulid_1", expiresAt: stripeExpiresSec },
+    }));
+    const scoped = playgroundPaymentsFetch(env, { fetchImpl: upstream as never });
+    const call = (path: string, sessionId: string, attemptId = "att_ulid_1") =>
+      withCheckoutVisitor("203.0.113.7", sessionId, () =>
+        scoped(`https://payments.dinkuskit.com${path}`, {
+          method: "POST",
+          body: JSON.stringify({ attemptId }),
+        }), bindings);
+
+    expect((await call("/v1/checkout/session", visitorA)).status).toBe(200);
+    const expectedSessionDeadline = sessionStart + PLAYGROUND_TTL_SECONDS * 1000;
+    expect(await bindings.get("att_ulid_1")).toEqual({
+      recordKind: "playground-checkout-binding",
+      attemptId: "att_ulid_1",
+      sessionId: visitorA,
+      expiresAt: expectedSessionDeadline,
+    });
+
+    // Minute 35: past Stripe's 31-minute expiry, still inside the 60-minute Playground session.
+    now = sessionStart + 35 * 60_000;
+    expect(await playgroundAttemptBelongsToVisitor("att_ulid_1", visitorA, bindings)).toBe(true);
+    expect(await playgroundAttemptBelongsToVisitor("att_ulid_1", visitorB, bindings)).toBe(false);
+    expect((await call("/v1/checkout/lookup", visitorA)).status).toBe(200);
+    const callsBeforeForeign = upstream.mock.calls.length;
+    await expect(call("/v1/checkout/lookup", visitorB)).rejects.toThrow(/visitor mismatch/);
+    expect(upstream).toHaveBeenCalledTimes(callsBeforeForeign);
+
+    // Minute 61: past PLAYGROUND_TTL_SECONDS; binding expires fail-closed.
+    now = sessionStart + 61 * 60_000;
+    expect(await playgroundAttemptBelongsToVisitor("att_ulid_1", visitorA, bindings)).toBe(false);
+    expect(await playgroundAttemptBelongsToVisitor("att_ulid_1", visitorB, bindings)).toBe(false);
+    await expect(call("/v1/checkout/lookup", visitorA)).rejects.toThrow(/expired/);
+  });
+
+  it("preserves Stripe's expiry when a checkout starts late in the 60-minute session and ignores future-forged ULIDs", async () => {
+    const sessionStart = 1_800_000_000_000;
+    const lateVisitor = ulidAt(sessionStart, "CCCCCCCCCCCCCCCC");
+    const now = sessionStart + 45 * 60_000; // minute 45
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const stripeExpiresSec = Math.floor((now + 31 * 60_000) / 1000); // minute 76
+    const upstream = vi.fn(async (_url: string, init: RequestInit) => Response.json({
+      outcome: "open",
+      attemptId: (JSON.parse(init.body as string) as { attemptId?: string }).attemptId,
+      session: { sessionId: "cs_late_ulid", expiresAt: stripeExpiresSec },
+    }));
+    const scoped = playgroundPaymentsFetch(env, { fetchImpl: upstream as never });
+
+    await withCheckoutVisitor("203.0.113.7", lateVisitor, () =>
+      scoped("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        body: JSON.stringify({ attemptId: "att_late_ulid" }),
+      }), bindings);
+    expect((await bindings.get("att_late_ulid"))?.expiresAt).toBe(stripeExpiresSec * 1000);
+
+    // A forged far-future ULID cannot extend binding lifetime beyond Stripe's expiry.
+    const forgedFuture = ulidAt(now + 10 * 60_000, "DDDDDDDDDDDDDDDD");
+    await withCheckoutVisitor("203.0.113.7", forgedFuture, () =>
+      scoped("https://payments.dinkuskit.com/v1/checkout/session", {
+        method: "POST",
+        body: JSON.stringify({ attemptId: "att_forged_ulid" }),
+      }), bindings);
+    expect((await bindings.get("att_forged_ulid"))?.expiresAt).toBe(stripeExpiresSec * 1000);
   });
 });

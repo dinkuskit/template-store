@@ -1690,4 +1690,164 @@ describe("playground visitor database state", () => {
     expect(await readTourState(unfinished as never, true)).toMatchObject({ productEdited: false, paymentsConnected: false });
     await unfinished.destroy();
   });
+
+  it("scans stand-in options with exact SQLite prefix ranges (no LIKE/GLOB) and preserves boundary neighbors", async () => {
+    const baseDialect = createDialect({ url: ":memory:" });
+    let enforceNoLike = false;
+    const observedSql: string[] = [];
+    const guardedDb = new Kysely<never>({
+      dialect: {
+        createAdapter: () => baseDialect.createAdapter(),
+        createIntrospector: (instance) => baseDialect.createIntrospector(instance),
+        createQueryCompiler: () => baseDialect.createQueryCompiler(),
+        createDriver() {
+          const driver = baseDialect.createDriver();
+          return {
+            init: () => driver.init(),
+            beginTransaction: (conn, settings) => driver.beginTransaction(conn, settings),
+            commitTransaction: (conn) => driver.commitTransaction(conn),
+            rollbackTransaction: (conn) => driver.rollbackTransaction(conn),
+            releaseConnection: (conn) => driver.releaseConnection(conn),
+            destroy: () => driver.destroy(),
+            async acquireConnection() {
+              const conn = await driver.acquireConnection();
+              return {
+                streamQuery: (compiledQuery, chunkSize) => conn.streamQuery(compiledQuery, chunkSize),
+                executeQuery(compiledQuery) {
+                  if (enforceNoLike) {
+                    observedSql.push(compiledQuery.sql);
+                    if (/\b(?:LIKE|GLOB)\b/iu.test(compiledQuery.sql)) {
+                      throw new Error(`LIKE or GLOB pattern too complex: SQLITE_ERROR (${compiledQuery.sql})`);
+                    }
+                  }
+                  return conn.executeQuery(compiledQuery);
+                },
+              };
+            },
+          };
+        },
+      },
+    });
+    const nonTxGuardedDb: object = new Proxy(guardedDb as object, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return () => ({ execute: async () => { throw new Error("transactions are not supported"); } });
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    try {
+      await runMigrations(guardedDb as never);
+      const optionsRepo = new OptionsRepository(guardedDb as never);
+      const network = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response("network", { status: 599 }));
+      const standIn = playgroundDinkusKitFetch(network as unknown as typeof fetch, {
+        env: () => ({}),
+        origin: () => "https://playground.dinkuskit.com",
+      });
+      const connectCommerce = async (targetDb: object, tag: string): Promise<string> => {
+        const verifier = `prefix-range-pkce-verifier-${tag}-0123456789abcdef`;
+        const challenge = createHash("sha256").update(verifier).digest("base64url");
+        const startRes = await runWithContext({ editMode: false, db: targetDb } as never, () =>
+          standIn("https://dinkuskit.com/api/store-connections", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              protocol_version: 2,
+              client_id: "dinkus-commerce-emdash",
+              service: "commerce",
+              code_challenge: challenge,
+            }),
+          }));
+        expect(startRes.status).toBe(200);
+        const started = await startRes.json() as { connection_id: string };
+        const tokRes = await runWithContext({ editMode: false, db: targetDb } as never, () =>
+          standIn("https://dinkuskit.com/api/store-connections/token", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              client_id: "dinkus-commerce-emdash",
+              connection_id: started.connection_id,
+              code_verifier: verifier,
+            }),
+          }));
+        expect(tokRes.status).toBe(200);
+        return (await tokRes.json() as { store_key: string }).store_key;
+      };
+      const passStatus = async (storeKey: string): Promise<number> => {
+        const res = await runWithContext({ editMode: false, db: guardedDb } as never, () =>
+          standIn("https://dinkuskit.com/api/store-passes", {
+            method: "POST",
+            headers: { "content-type": "application/json", authorization: `Bearer ${storeKey}` },
+            body: JSON.stringify({ site_id: "playground", scope: "commerce:settings", audience: "dinkuskit" }),
+          }));
+        return res.status;
+      };
+
+      enforceNoLike = true;
+
+      // Mint two real self-tagged keys so we can relocate them to wildcard and boundary-neighbor option names.
+      const wildKey = await connectCommerce(guardedDb, "wild");
+      const neighborKey = await connectCommerce(guardedDb, "neighbor");
+      const storeKeyPrefix = "plugin:dinkuskit-playground:store-key:dinkus-commerce-emdash:";
+      const pendingPrefix = "plugin:dinkuskit-playground:connect-pending:";
+      enforceNoLike = false;
+      await optionsRepo.deleteByPrefix(storeKeyPrefix);
+      await optionsRepo.deleteByPrefix(pendingPrefix);
+
+      const wildStoreKeyOption = `${storeKeyPrefix}0000000000000001:wild_%\\key`;
+      const wildExpiredPendingOption = `${pendingPrefix}0000000000000001:stale_%\\key`;
+      const storeKeyNeighbors = [
+        "plugin:dinkuskit-playground:store-key:dinkus-commerce-emdash90000000000000009:before",
+        "plugin:dinkuskit-playground:store-key:dinkus-commerce-emdash;",
+        "plugin:dinkuskit-playground:store-key:dinkus-commerce-emdash;0000000000000009:after",
+        "PLUGIN:dinkuskit-playground:store-key:dinkus-commerce-emdash:9999999999999999:upper",
+      ];
+      const pendingNeighbors = [
+        "plugin:dinkuskit-playground:connect-pending90000000000000001:before",
+        "plugin:dinkuskit-playground:connect-pending;",
+        "plugin:dinkuskit-playground:connect-pending;0000000000000001:after",
+        "PLUGIN:dinkuskit-playground:connect-pending:0000000000000001:upper",
+      ];
+      await optionsRepo.set(wildStoreKeyOption, wildKey);
+      for (const key of storeKeyNeighbors) await optionsRepo.set(key, neighborKey);
+      const staleRecord = {
+        status: "pending",
+        clientId: "dinkus-commerce-emdash",
+        challenge: createHash("sha256").update("stale-verifier").digest("base64url"),
+        expiresAt: 1,
+      };
+      await optionsRepo.set(wildExpiredPendingOption, staleRecord);
+      for (const key of pendingNeighbors) await optionsRepo.set(key, staleRecord);
+
+      enforceNoLike = true;
+
+      // In-prefix key containing `_`, `%`, `\` is matched; boundary & wrong-case neighbors are excluded.
+      expect(await passStatus(wildKey)).toBe(200);
+      expect(await passStatus(neighborKey)).toBe(401);
+
+      // 4 fresh commits (2 transactional + 2 non-transactional D1 fallback) for the 61-byte Commerce prefix
+      // execute with zero LIKE/GLOB queries, evict `wildKey`, and prune the expired `_%\\` pending row.
+      const freshKeys = [
+        await connectCommerce(guardedDb, "tx-1"),
+        await connectCommerce(guardedDb, "tx-2"),
+        await connectCommerce(nonTxGuardedDb, "d1-1"),
+        await connectCommerce(nonTxGuardedDb, "d1-2"),
+      ];
+      for (const key of freshKeys) expect(await passStatus(key)).toBe(200);
+      expect(await passStatus(wildKey)).toBe(401);
+      expect(await passStatus(neighborKey)).toBe(401);
+      expect(await optionsRepo.get(wildStoreKeyOption)).toBeNull();
+      expect(await optionsRepo.get(wildExpiredPendingOption)).toBeNull();
+
+      // Every key outside [prefix, nextPrefix) remains untouched by store-key and pending pruning.
+      for (const key of storeKeyNeighbors) expect(await optionsRepo.get(key)).toBe(neighborKey);
+      for (const key of pendingNeighbors) expect(await optionsRepo.get(key)).toEqual(staleRecord);
+      expect(observedSql.length).toBeGreaterThan(0);
+      expect(network).not.toHaveBeenCalled();
+    } finally {
+      enforceNoLike = false;
+      await guardedDb.destroy();
+    }
+  });
 });
