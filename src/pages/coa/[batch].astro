@@ -1,0 +1,538 @@
+---
+import StoreFooter from "../../features/store-shell/StoreFooter.astro";
+import StoreHeader from "../../features/store-shell/StoreHeader.astro";
+import { STORE_TITLE, readStorefrontProfile } from "../../features/store-shell/index.js";
+import { canonicalUrl } from "../../features/store-shell/structured-data.js";
+import {
+  buildCoaCanonicalUrl,
+  buildCoaJsonLdGraph,
+  evaluateCoaStatus,
+  findCoaBatchBySlug,
+  serializeCoaJsonLd,
+} from "../../features/coa-pages/index.js";
+import "../../features/store-shell/global.css";
+
+const profile = readStorefrontProfile();
+const record = findCoaBatchBySlug(Astro.params.batch);
+
+if (!record) {
+  Astro.response.status = 404;
+}
+
+const status = record ? evaluateCoaStatus(record) : null;
+const canonical = record
+  ? buildCoaCanonicalUrl(record.batchSlug, Astro.site, Astro.url)
+  : "";
+const storeUrl = canonicalUrl("/", Astro.site, Astro.url);
+const serializedJsonLd = record
+  ? serializeCoaJsonLd(
+      buildCoaJsonLdGraph(record, {
+        canonicalUrl: canonical,
+        storeUrl,
+      }),
+    )
+  : "";
+const qrShortPath = record ? `/coa/${record.batchSlug}` : "";
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width" />
+    {record ? (
+      <>
+        <meta
+          name="description"
+          content={`Certificate of Analysis for ${record.productName} (${record.batchCode}). Synthetic laboratory documentation with cannabinoid potency and contaminant screening tables.`}
+        />
+        <link rel="canonical" href={canonical} />
+        <title>{record.batchCode} — {record.productName} | {STORE_TITLE}</title>
+        <script type="application/ld+json" set:html={serializedJsonLd} />
+      </>
+    ) : (
+      <>
+        <meta name="robots" content="noindex" />
+        <meta name="description" content="Requested Certificate of Analysis batch record was not found." />
+        <title>COA batch not found | {STORE_TITLE}</title>
+      </>
+    )}
+  </head>
+  <body data-storefront-profile={profile}>
+    <StoreHeader profile={profile} />
+    <main id="main-content" tabindex="-1" class="coa-batch-page">
+      <nav class="coa-breadcrumb" aria-label="Breadcrumb">
+        <a href="/">Store</a>
+        <span aria-hidden="true">/</span>
+        <a href="/coa">Certificates of Analysis</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">{record ? record.batchCode : "Not found"}</span>
+      </nav>
+
+      {record && status ? (
+        <article
+          class="coa-report"
+          data-coa-batch={record.batchSlug}
+          data-coa-status={status}
+        >
+          <header class="coa-report__header">
+            <div class="coa-report__identity">
+              <p class="coa-kicker">Certificate of Analysis · {record.batchCode}</p>
+              <h1>{record.productName}</h1>
+              <p class="coa-report__summary">{record.productSummary}</p>
+            </div>
+            <div class="coa-report__status-panel">
+              <span class={`coa-status-badge coa-status-badge--${status}`}>
+                {status === "pass" ? "OVERALL PASS" : "OVERALL FAIL"}
+              </span>
+              <dl class="coa-key-facts">
+                <div>
+                  <dt>SKU</dt>
+                  <dd><code>{record.sku}</code></dd>
+                </div>
+                <div>
+                  <dt>Sample date</dt>
+                  <dd>{record.sampleDate}</dd>
+                </div>
+                <div>
+                  <dt>Report date</dt>
+                  <dd>{record.reportDate}</dd>
+                </div>
+              </dl>
+            </div>
+          </header>
+
+          <section
+            class="coa-qr-block"
+            aria-label="QR verification link"
+            data-coa-qr-url={canonical}
+          >
+            <div>
+              <span class="coa-qr-block__label">QR verification short path</span>
+              <p class="coa-qr-block__path">
+                <code>{qrShortPath}</code>
+              </p>
+            </div>
+            <div>
+              <span class="coa-qr-block__label">Canonical report URL</span>
+              <p class="coa-qr-block__canonical">
+                <a href={canonical}>{canonical}</a>
+              </p>
+            </div>
+          </section>
+
+          <section class="coa-section" aria-labelledby="cannabinoid-potency-heading">
+            <h2 id="cannabinoid-potency-heading">Cannabinoid Potency Profile</h2>
+            <div class="coa-table-wrap">
+              <table class="coa-table" data-coa-cannabinoids>
+                <caption>
+                  Measured cannabinoid analytes for {record.batchCode} ({record.lab.name})
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Analyte</th>
+                    <th scope="col">Abbreviation</th>
+                    <th scope="col">Weight (%)</th>
+                    <th scope="col">Concentration (mg/g)</th>
+                    <th scope="col">LOQ (%)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {record.cannabinoids.map((item) => (
+                    <tr>
+                      <th scope="row">{item.analyte}</th>
+                      <td><code>{item.abbreviation}</code></td>
+                      <td class="coa-num">{item.percentage.toFixed(2)}%</td>
+                      <td class="coa-num">{item.mgPerGram.toFixed(1)} mg/g</td>
+                      <td class="coa-num">{item.loqPercent.toFixed(2)}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="coa-section" aria-labelledby="contaminant-screening-heading">
+            <h2 id="contaminant-screening-heading">Contaminant Screening Panels</h2>
+            <div class="coa-table-wrap">
+              <table class="coa-table" data-coa-contaminants>
+                <caption>
+                  Contaminant panel outcomes across heavy metals, pesticides, residual solvents,
+                  microbials, and mycotoxins for {record.batchCode}
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Panel</th>
+                    <th scope="col">Method</th>
+                    <th scope="col">Action limit</th>
+                    <th scope="col">Measured result</th>
+                    <th scope="col">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {record.contaminants.map((row) => (
+                    <tr data-coa-contaminant-category={row.category}>
+                      <th scope="row">{row.label}</th>
+                      <td>{row.method}</td>
+                      <td class="coa-num">{row.limitLabel}</td>
+                      <td class="coa-num">{row.resultLabel}</td>
+                      <td>
+                        <span class={`coa-status-badge coa-status-badge--${row.status}`}>
+                          {row.status === "pass" ? "PASS" : "FAIL"}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="coa-lab-card" aria-labelledby="lab-metadata-heading">
+            <h2 id="lab-metadata-heading">Testing Laboratory Metadata</h2>
+            <dl class="coa-lab-grid">
+              <div>
+                <dt>Laboratory</dt>
+                <dd>{record.lab.name}</dd>
+              </div>
+              <div>
+                <dt>Accreditation</dt>
+                <dd>{record.lab.accreditation}</dd>
+              </div>
+              <div>
+                <dt>Certificate number</dt>
+                <dd><code>{record.lab.certificateNumber}</code></dd>
+              </div>
+              <div>
+                <dt>Location</dt>
+                <dd>{record.lab.city}, {record.lab.state}</dd>
+              </div>
+              <div>
+                <dt>Measurement techniques</dt>
+                <dd>{record.lab.measurementTechnique}</dd>
+              </div>
+              <div>
+                <dt>Report summary</dt>
+                <dd>{record.notes}</dd>
+              </div>
+            </dl>
+          </section>
+
+          <aside class="coa-disclaimer" aria-label="Laboratory documentation disclaimer">
+            <strong>Informational &amp; Synthetic Demo Disclaimer</strong>
+            <p>
+              This page displays synthetic demonstration laboratory data for batch verification
+              testing. Contents are provided strictly for analytical documentation and make no
+              medical, diagnostic, or therapeutic claims.
+            </p>
+          </aside>
+        </article>
+      ) : (
+        <section class="coa-not-found" data-coa-not-found>
+          <p class="coa-kicker">HTTP 404</p>
+          <h1>Certificate of Analysis Not Found</h1>
+          <p>
+            No synthetic batch record matches the requested identifier. Verify the QR code path
+            or return to the Certificate of Analysis directory.
+          </p>
+          <div class="coa-not-found__actions">
+            <a class="coa-btn coa-btn--primary" href="/coa">Browse all COA batches</a>
+            <a class="coa-btn coa-btn--secondary" href="/">Back to store</a>
+          </div>
+        </section>
+      )}
+    </main>
+    <StoreFooter profile={profile} />
+  </body>
+</html>
+<style>
+  .coa-batch-page {
+    width: min(70rem, calc(100% - 2rem));
+    margin: 2rem auto 4rem;
+    min-height: 60vh;
+  }
+
+  .coa-breadcrumb {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    margin-bottom: 1.25rem;
+    color: var(--store-muted);
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+  }
+
+  .coa-breadcrumb a {
+    color: var(--store-ink);
+    font-weight: 700;
+    text-underline-offset: 0.2em;
+  }
+
+  .coa-kicker {
+    margin: 0 0 0.4rem;
+    color: var(--store-muted);
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  .coa-report {
+    display: grid;
+    gap: 1.5rem;
+  }
+
+  .coa-report__header,
+  .coa-section,
+  .coa-lab-card,
+  .coa-not-found {
+    padding: clamp(1.25rem, 3vw, 2rem);
+    border: var(--store-border-width, 1.5px) solid var(--store-ink-border);
+    border-radius: var(--store-radius-card);
+    background: var(--store-surface);
+    box-shadow: 4px 4px 0 var(--store-shadow);
+  }
+
+  .coa-report__header {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(16rem, 1fr);
+    gap: 1.5rem;
+    align-items: start;
+  }
+
+  .coa-report__header h1,
+  .coa-not-found h1 {
+    margin: 0 0 0.65rem;
+    font-size: clamp(1.9rem, 4.5vw, 2.9rem);
+    line-height: 1.06;
+    letter-spacing: -0.04em;
+  }
+
+  .coa-report__summary,
+  .coa-not-found p {
+    margin: 0;
+    color: var(--store-muted);
+    line-height: 1.6;
+  }
+
+  .coa-report__status-panel {
+    display: grid;
+    gap: 0.85rem;
+    padding: 1rem 1.1rem;
+    border: 1px solid var(--store-line);
+    border-radius: var(--store-radius-card);
+    background: var(--store-surface-subtle);
+  }
+
+  .coa-status-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-self: start;
+    padding: 0.25rem 0.68rem;
+    border-radius: var(--store-radius-pill);
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+  }
+
+  .coa-status-badge--pass {
+    background: var(--store-stock);
+    color: var(--store-stock-ink);
+  }
+
+  .coa-status-badge--fail {
+    background: var(--store-alert);
+    color: var(--store-alert-ink);
+  }
+
+  .coa-key-facts {
+    display: grid;
+    gap: 0.45rem;
+    margin: 0;
+  }
+
+  .coa-key-facts div {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    font-size: 0.88rem;
+  }
+
+  .coa-key-facts dt {
+    color: var(--store-muted);
+  }
+
+  .coa-key-facts dd {
+    margin: 0;
+    font-weight: 700;
+    color: var(--store-ink);
+  }
+
+  .coa-qr-block {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+    gap: 1rem 1.5rem;
+    padding: 1rem 1.25rem;
+    border: var(--store-border-width, 1.5px) solid var(--store-ink-border);
+    border-radius: var(--store-radius-card);
+    background: var(--store-vault-bg);
+    color: var(--store-vault-ink);
+    box-shadow: 4px 4px 0 var(--store-shadow);
+  }
+
+  .coa-qr-block__label {
+    display: block;
+    margin-bottom: 0.25rem;
+    color: var(--store-vault-muted);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .coa-qr-block__path,
+  .coa-qr-block__canonical {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 0.9rem;
+    overflow-wrap: anywhere;
+  }
+
+  .coa-qr-block a {
+    color: var(--store-vault-ink);
+    text-decoration-color: var(--store-accent);
+    text-underline-offset: 0.2em;
+  }
+
+  .coa-section h2,
+  .coa-lab-card h2 {
+    margin: 0 0 1rem;
+    font-size: 1.35rem;
+    letter-spacing: -0.02em;
+  }
+
+  .coa-table-wrap {
+    overflow-x: auto;
+  }
+
+  .coa-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.94rem;
+  }
+
+  .coa-table caption {
+    margin-bottom: 0.75rem;
+    text-align: left;
+    color: var(--store-muted);
+    font-size: 0.88rem;
+  }
+
+  .coa-table th,
+  .coa-table td {
+    padding: 0.75rem 0.85rem;
+    border-bottom: 1px solid var(--store-line);
+    text-align: left;
+    vertical-align: middle;
+  }
+
+  .coa-table thead th {
+    border-bottom: 2px solid var(--store-ink-border);
+    color: var(--store-muted);
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .coa-table tbody th {
+    font-weight: 700;
+    color: var(--store-ink);
+  }
+
+  .coa-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .coa-lab-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+    gap: 1rem 1.25rem;
+    margin: 0;
+  }
+
+  .coa-lab-grid dt {
+    margin-bottom: 0.2rem;
+    color: var(--store-muted);
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 700;
+    text-transform: uppercase;
+  }
+
+  .coa-lab-grid dd {
+    margin: 0;
+    color: var(--store-ink);
+    line-height: 1.5;
+  }
+
+  .coa-disclaimer {
+    padding: 1rem 1.25rem;
+    border: var(--store-border-width, 1.5px) solid var(--store-ink-border);
+    border-left: 5px solid var(--store-accent);
+    border-radius: var(--store-radius-card);
+    background: var(--store-surface-subtle);
+  }
+
+  .coa-disclaimer strong {
+    display: block;
+    margin-bottom: 0.35rem;
+    font-family: var(--font-display);
+  }
+
+  .coa-disclaimer p {
+    margin: 0;
+    color: var(--store-muted);
+    line-height: 1.55;
+  }
+
+  .coa-not-found__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 1.35rem;
+  }
+
+  .coa-btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding: 0.65rem 1.1rem;
+    border-radius: var(--store-radius-pill);
+    font-weight: 800;
+    text-decoration: none;
+  }
+
+  .coa-btn--primary {
+    background: var(--dinkus-action-background);
+    color: var(--dinkus-action-color);
+  }
+
+  .coa-btn--secondary {
+    border: var(--store-border-width, 1.5px) solid var(--store-ink-border);
+    background: var(--store-surface-subtle);
+    color: var(--store-ink);
+  }
+
+  @media (max-width: 52rem) {
+    .coa-report__header {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
