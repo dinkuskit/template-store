@@ -23,4 +23,15 @@ describe("the thank-you page's totals", () => {
   it("shows no Discount row when nothing was taken off", () => {
     expect(confirmedOrderView(paid("0", "1800"))!.totals.map((row) => row.label)).toEqual(["Subtotal", "Shipping", "Total"]);
   });
+
+  it("recognizes an explicitly zero order total, not a zero shipping charge", () => {
+    expect(confirmedOrderView(paid("1800", "0"))?.zeroTotal).toBe(true);
+    expect(confirmedOrderView(paid("0", "1800"))?.zeroTotal).toBe(false);
+  });
+
+  it("does not infer a zero-dollar order from the checkout total alone", () => {
+    const checkout = paid("1800", "0") as { order: { total?: unknown } };
+    delete checkout.order.total;
+    expect(confirmedOrderView(checkout as never)?.zeroTotal).toBe(false);
+  });
 });

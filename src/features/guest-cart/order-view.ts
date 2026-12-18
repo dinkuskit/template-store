@@ -9,6 +9,7 @@ import { isSafeOrderLineImageUrl } from "./checkout-protocol.js";
 export type ConfirmedOrderView = Readonly<{
   orderNumber: string | null;
   test: boolean;
+  zeroTotal: boolean;
   lines: readonly Readonly<{
     id: string;
     sku: string | null;
@@ -104,6 +105,7 @@ export function confirmedOrderView(checkout: GuestCheckoutProjection): Confirmed
   return {
     orderNumber: order.number === undefined ? null : String(order.number),
     test: order.test === true,
+    zeroTotal: order.total?.minor === "0",
     lines: order.lines.map((line) => {
       const unit = line.unitPrice && /^-?\d+$/u.test(line.unitPrice.minor) ? Number(line.unitPrice.minor) : NaN;
       const minor = Number.isSafeInteger(unit) && Number.isSafeInteger(unit * line.quantity) ? unit * line.quantity : null;

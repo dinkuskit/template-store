@@ -54,7 +54,7 @@ const hasDestination = Boolean(order && (order.email || order.recipient || order
           : <h2>Order details</h2>}
         {order.test && <span class="guest-checkout-test-badge" data-guest-checkout-test>TEST</span>}
         <span class="ephemera-rubber-stamp" data-ephemera-stamp aria-hidden="true">
-          <span class="ephemera-rubber-stamp__inner" data-ephemera-stamp-text>{order.test ? "PAID · STRIPE TEST" : "SETTLED · COMMERCE"}</span>
+          <span class="ephemera-rubber-stamp__inner" data-ephemera-stamp-text>{order.test ? (order.zeroTotal ? "NO PAYMENT DUE" : "PAID · STRIPE TEST") : "SETTLED · COMMERCE"}</span>
         </span>
       </div>
       <h3>Items</h3>
