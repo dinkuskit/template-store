@@ -1,0 +1,294 @@
+---
+import StoreFooter from "../../features/store-shell/StoreFooter.astro";
+import StoreHeader from "../../features/store-shell/StoreHeader.astro";
+import { STORE_TITLE, readStorefrontProfile } from "../../features/store-shell/index.js";
+import { canonicalUrl } from "../../features/store-shell/structured-data.js";
+import { evaluateCoaStatus, listCoaBatches } from "../../features/coa-pages/index.js";
+import "../../features/store-shell/global.css";
+
+const profile = readStorefrontProfile();
+const batches = listCoaBatches().map((record) => ({
+  record,
+  status: evaluateCoaStatus(record),
+  href: `/coa/${record.batchSlug}`,
+}));
+const canonical = canonicalUrl("/coa", Astro.site, Astro.url);
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width" />
+    <meta
+      name="description"
+      content="Synthetic demonstration directory of Certificate of Analysis batch reports with QR-friendly laboratory documentation links."
+    />
+    <link rel="canonical" href={canonical} />
+    <title>Certificates of Analysis | {STORE_TITLE}</title>
+  </head>
+  <body data-storefront-profile={profile}>
+    <StoreHeader profile={profile} />
+    <main id="main-content" tabindex="-1" class="coa-directory-page">
+      <nav class="coa-breadcrumb" aria-label="Breadcrumb">
+        <a href="/">Store</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">Certificates of Analysis</span>
+      </nav>
+
+      <header class="coa-hero">
+        <p class="coa-kicker">Laboratory Batch Documentation</p>
+        <h1>Certificates of Analysis</h1>
+        <p class="coa-hero__lead">
+          Synthetic demonstration batch records formatted for QR-friendly verification,
+          cannabinoid potency tables, and contaminant screening summaries.
+        </p>
+      </header>
+
+      <section class="coa-grid" aria-label="Synthetic COA batch directory" data-coa-directory>
+        {batches.map(({ record, status, href }) => (
+          <article class="coa-card" data-coa-card={record.batchSlug} data-coa-status={status}>
+            <div class="coa-card__top">
+              <span class="coa-card__code">{record.batchCode}</span>
+              <span class={`coa-status-badge coa-status-badge--${status}`}>
+                {status === "pass" ? "PASS" : "FAIL"}
+              </span>
+            </div>
+            <h2 class="coa-card__title">
+              <a href={href}>{record.productName}</a>
+            </h2>
+            <p class="coa-card__summary">{record.productSummary}</p>
+            <dl class="coa-card__meta">
+              <div>
+                <dt>SKU</dt>
+                <dd>{record.sku}</dd>
+              </div>
+              <div>
+                <dt>Report date</dt>
+                <dd>{record.reportDate}</dd>
+              </div>
+              <div>
+                <dt>Testing lab</dt>
+                <dd>{record.lab.name}</dd>
+              </div>
+              <div>
+                <dt>QR path</dt>
+                <dd><code>{href}</code></dd>
+              </div>
+            </dl>
+            <a class="coa-card__cta" href={href}>View batch COA</a>
+          </article>
+        ))}
+      </section>
+
+      <aside class="coa-disclaimer" aria-label="Laboratory documentation notice">
+        <strong>Documentation Notice</strong>
+        <p>
+          All batches listed on this directory are synthetic demonstration fixtures provided
+          solely for storefront documentation and structured-data verification. Reports present
+          analytical measurements only and make no medical or therapeutic claims.
+        </p>
+      </aside>
+    </main>
+    <StoreFooter profile={profile} />
+  </body>
+</html>
+<style>
+  .coa-directory-page {
+    width: min(70rem, calc(100% - 2rem));
+    margin: 2rem auto 4rem;
+    min-height: 60vh;
+  }
+
+  .coa-breadcrumb {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    margin-bottom: 1.25rem;
+    color: var(--store-muted);
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+  }
+
+  .coa-breadcrumb a {
+    color: var(--store-ink);
+    font-weight: 700;
+    text-underline-offset: 0.2em;
+  }
+
+  .coa-hero {
+    padding: clamp(1.35rem, 3vw, 2.2rem);
+    border: var(--store-border-width, 1.5px) solid var(--store-ink-border);
+    border-radius: var(--store-radius-card);
+    background: var(--store-surface);
+    box-shadow: 4px 4px 0 var(--store-shadow);
+  }
+
+  .coa-kicker {
+    margin: 0 0 0.4rem;
+    color: var(--store-muted);
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  .coa-hero h1 {
+    margin: 0 0 0.65rem;
+    font-size: clamp(2rem, 5vw, 3.2rem);
+    line-height: 1.04;
+    letter-spacing: -0.04em;
+  }
+
+  .coa-hero__lead {
+    max-width: 50rem;
+    margin: 0;
+    color: var(--store-muted);
+    line-height: 1.6;
+  }
+
+  .coa-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr));
+    gap: 1.35rem;
+    margin-top: 1.75rem;
+  }
+
+  .coa-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    padding: 1.35rem;
+    border: var(--store-border-width, 1.5px) solid var(--store-ink-border);
+    border-radius: var(--store-radius-card);
+    background: var(--store-surface);
+    box-shadow: 4px 4px 0 var(--store-shadow);
+  }
+
+  .coa-card__top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+
+  .coa-card__code {
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    font-weight: 800;
+    color: var(--store-muted);
+  }
+
+  .coa-status-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.2rem 0.6rem;
+    border-radius: var(--store-radius-pill);
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+  }
+
+  .coa-status-badge--pass {
+    background: var(--store-stock);
+    color: var(--store-stock-ink);
+  }
+
+  .coa-status-badge--fail {
+    background: var(--store-alert);
+    color: var(--store-alert-ink);
+  }
+
+  .coa-card__title {
+    margin: 0;
+    font-size: 1.25rem;
+    line-height: 1.2;
+  }
+
+  .coa-card__title a {
+    color: var(--store-ink);
+    text-decoration: none;
+  }
+
+  .coa-card__title a:hover {
+    text-decoration: underline;
+    text-decoration-color: var(--store-accent);
+    text-underline-offset: 0.2em;
+  }
+
+  .coa-card__summary {
+    margin: 0;
+    color: var(--store-muted);
+    font-size: 0.94rem;
+    line-height: 1.5;
+  }
+
+  .coa-card__meta {
+    display: grid;
+    gap: 0.55rem;
+    margin: 0;
+    padding: 0.85rem 0;
+    border-top: 1px solid var(--store-line);
+    border-bottom: 1px solid var(--store-line);
+  }
+
+  .coa-card__meta div {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    font-size: 0.86rem;
+  }
+
+  .coa-card__meta dt {
+    color: var(--store-muted);
+  }
+
+  .coa-card__meta dd {
+    margin: 0;
+    text-align: right;
+    font-weight: 600;
+    color: var(--store-ink);
+  }
+
+  .coa-card__cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    align-self: flex-start;
+    min-height: 2.75rem;
+    padding: 0.6rem 1.05rem;
+    border-radius: var(--store-radius-pill);
+    background: var(--dinkus-action-background);
+    color: var(--dinkus-action-color);
+    font-weight: 800;
+    text-decoration: none;
+  }
+
+  .coa-card__cta:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  .coa-disclaimer {
+    margin-top: 2rem;
+    padding: 1rem 1.25rem;
+    border: var(--store-border-width, 1.5px) solid var(--store-ink-border);
+    border-left: 5px solid var(--store-accent);
+    border-radius: var(--store-radius-card);
+    background: var(--store-surface-subtle);
+  }
+
+  .coa-disclaimer strong {
+    display: block;
+    margin-bottom: 0.35rem;
+    font-family: var(--font-display);
+  }
+
+  .coa-disclaimer p {
+    margin: 0;
+    color: var(--store-muted);
+    line-height: 1.55;
+  }
+</style>
