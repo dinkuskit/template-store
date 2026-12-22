@@ -53,6 +53,18 @@ Tax sends one code when the Orders page should note how the rate was found:
 `by-ZIP,-check-address` (matched only to the ZIP) or `rate-typed-by-owner`.
 The order keeps it, and Commerce's Orders page shows it on the Sales tax row.
 
+### Finding Tax
+
+The store looks for Tax in three places:
+
+- under its own id, `dinkus-tax` (a local store);
+- under its Registry id, `r_mzfpqg3qrtx5yhul`, when the store's config mounts it;
+- as an active Registry install whose slug is `dinkus-tax`.
+
+EmDash records a config mount in `_plugin_state` with `source = 'config'` and no
+slug, so only the id identifies it. A Registry install is still judged by its
+row alone, so one the owner turned off means no tax.
+
 ## When Tax does not answer
 
 If Tax is installed but does not answer, or answers out of shape, checkout
@@ -61,8 +73,11 @@ store cannot tell whether it is installed. The shopper sees "Sales tax can't
 be worked out right now. Try again in a moment." It waits when:
 
 - Tax is loaded without its private `checkout/answer` route;
-- an active Registry install of Tax is not loaded, or there are two, or one
-  sits beside a Tax loaded by its own id (a local store);
+- the store's config mounts Tax but it did not load, failed to install, or was
+  turned off in the admin (EmDash records the last two the same way); to stop
+  charging tax, turn the states off in Tax or take it out of the config;
+- an active Registry install of Tax is not loaded, or the store finds more than
+  one Tax under different ids;
 - the store's plugin list cannot be read;
 - Tax's reply only reads as "no answer" once turned into JSON (such as `NaN`).
   Only Tax's own `null` means untaxed.

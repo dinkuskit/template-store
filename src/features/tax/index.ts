@@ -2,7 +2,7 @@ import { installedPluginIds } from "@dinkuskit/courier";
 import type { GuestCheckoutContact } from "../guest-cart/checkout-protocol.js";
 import type { ServerCartPage } from "../guest-cart/server-view.js";
 import { trustedStoreOrigin, type ServerCartContext } from "../guest-cart/server-cart.js";
-import { withStoreRuntime, type StoreRuntime } from "../coupons/index.js";
+import { COUPONS_RUNTIME_ID, configMountedPluginIds, withStoreRuntime, type StoreRuntime } from "../coupons/index.js";
 
 /**
  * Sales tax at checkout (dinkuskit/tax ledger shared-addons-door). EmDash plugins cannot call each other, so as
@@ -11,6 +11,8 @@ import { withStoreRuntime, type StoreRuntime } from "../coupons/index.js";
  * out the tax, so Tax is never told what a coupon took off (tax-picks-rate-commerce-does-math).
  */
 export const TAX_SLUG = "dinkus-tax";
+/** Tax's Registry id (DinkusKit's publisher and the slug, hashed by EmDash), which a store that mounts Tax in its config gives it. */
+export const TAX_RUNTIME_ID = "r_mzfpqg3qrtx5yhul";
 const ANSWER_ROUTE = "checkout/answer";
 const MAX_ANSWER_BYTES = 64 * 1024;
 
@@ -30,17 +32,20 @@ const isPost = (runtime: StoreRuntime, id: string) => {
 };
 
 /**
- * Where the Tax plugin is. `absent` only when the store is sure Tax is not installed: not loaded by its own id, and no
- * active Registry install with its slug. A Tax that is installed but cannot be asked (no private POST route, its install
- * not loaded, more than one install, or the store's plugin list unreadable) is `unavailable`, so checkout waits rather
- * than starting untaxed.
+ * Where the Tax plugin is. `absent` only when the store is sure Tax is not installed: not loaded by its own id, not
+ * mounted by the store's config under its Registry id, and no active Registry install with its slug. A Tax that is
+ * installed but cannot be asked (no private POST route, its mount or install not loaded, more than one Tax, or the
+ * store's plugin list unreadable) is `unavailable`, so checkout waits rather than starting untaxed.
  */
 export type TaxPlugin = Readonly<{ kind: "absent" }> | Readonly<{ kind: "found"; id: string }> | Readonly<{ kind: "unavailable" }>;
 
 export async function findTax(runtime: StoreRuntime): Promise<TaxPlugin> {
   const ids = installedPluginIds(runtime as never);
+  const mounted = configMountedPluginIds(runtime);
   // Registry installs live in the store's database; without one, an opaque Registry plugin exposing
-  // private POST checkout/answer could be Tax, so wait rather than start untaxed.
+  // private POST checkout/answer could be Tax, so wait rather than start untaxed. The config's own
+  // Tax and Coupons are known by their ids.
+  const known: string[] = mounted.filter((id) => id === TAX_RUNTIME_ID || id === COUPONS_RUNTIME_ID);
   let rows: unknown[] = [];
   if (runtime.db) {
     try {
@@ -49,16 +54,20 @@ export async function findTax(runtime: StoreRuntime): Promise<TaxPlugin> {
     } catch {
       return { kind: "unavailable" };
     }
-  } else if (ids.some((id) => id.startsWith("r_") && isPost(runtime, id))) {
+  } else if (ids.some((id) => id.startsWith("r_") && !known.includes(id) && isPost(runtime, id))) {
     return { kind: "unavailable" };
   }
   const installs = rows.flatMap((row) => {
     const { plugin_id: id, registry_slug: slug } = (row ?? {}) as { plugin_id?: unknown; registry_slug?: unknown };
     return slug === TAX_SLUG ? [id] : [];
   });
-  // A Tax loaded by its own id (a local store) and a Registry install of Tax are two Taxes: checkout cannot tell
-  // which one keeps the owner's states, so it waits rather than ask the wrong one.
-  const candidates = [...new Set([...(ids.includes(TAX_SLUG) ? [TAX_SLUG] : []), ...installs])];
+  // A Tax loaded by its own id (a local store), one the config mounts and a Registry install under another id are
+  // different Taxes: checkout cannot tell which one keeps the owner's states, so it waits rather than ask the wrong one.
+  const candidates = [...new Set([
+    ...(ids.includes(TAX_SLUG) ? [TAX_SLUG] : []),
+    ...(mounted.includes(TAX_RUNTIME_ID) ? [TAX_RUNTIME_ID] : []),
+    ...installs,
+  ])];
   if (!candidates.length) return { kind: "absent" };
   const [id] = candidates;
   return candidates.length === 1 && typeof id === "string" && ids.includes(id) && isPost(runtime, id) ? { kind: "found", id } : { kind: "unavailable" };

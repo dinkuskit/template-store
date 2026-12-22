@@ -7,6 +7,8 @@ import { COMMERCE_REGISTRY_RUNTIME_ID } from "../guest-cart/checkout-protocol.js
  * private add-ons door (commerce-addons-door-20261124). Both are private routes, called here with nobody signed in.
  */
 export const COUPONS_SLUG = "dinkus-coupons";
+/** Coupons' Registry id (DinkusKit's publisher and the slug, hashed by EmDash), which a store that mounts Coupons in its config gives it. */
+export const COUPONS_RUNTIME_ID = "r_7cua2iofljiwi4na";
 export const COUPON_CODES_MAX = 6;
 export const COUPON_CODE_MAX = 64;
 const ANSWER_ROUTE = "checkout/answer";
@@ -37,10 +39,23 @@ const isPost = (runtime: StoreRuntime, id: string, path: string) => {
   return Boolean(meta && meta.public === false && meta.methods?.some((method) => method.toUpperCase() === "POST"));
 };
 
-/** The installed Coupons plugin's id: its own id outside the Registry, or the Registry install whose slug is dinkus-coupons. */
+/**
+ * The ids of the plugins the store's own config mounts, whether or not they loaded. EmDash lists a Registry install only
+ * under `sandboxedPlugins`, left out here: its `_plugin_state` row alone says whether the owner has it on.
+ */
+export function configMountedPluginIds(runtime: StoreRuntime): string[] {
+  const { configuredPlugins, sandboxedPluginEntries } = runtime as { configuredPlugins?: unknown; sandboxedPluginEntries?: unknown };
+  return installedPluginIds({ configuredPlugins, sandboxedPluginEntries } as never);
+}
+
+/**
+ * The installed Coupons plugin's id: its own id or its Registry id when the store's config mounts it, or the Registry
+ * install whose slug is dinkus-coupons.
+ */
 export async function couponsPluginId(runtime: StoreRuntime): Promise<string | null> {
   const ids = installedPluginIds(runtime as never);
   if (ids.includes(COUPONS_SLUG) && isPost(runtime, COUPONS_SLUG, ANSWER_ROUTE)) return COUPONS_SLUG;
+  if (configMountedPluginIds(runtime).includes(COUPONS_RUNTIME_ID) && isPost(runtime, COUPONS_RUNTIME_ID, ANSWER_ROUTE)) return COUPONS_RUNTIME_ID;
   try {
     const rows = await runtime.db?.selectFrom("_plugin_state").select(["plugin_id", "registry_slug"])
       .where("source", "=", "registry").where("status", "=", "active").execute() ?? [];
