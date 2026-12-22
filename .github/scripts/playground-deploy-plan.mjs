@@ -9,6 +9,8 @@ const VERIFY_JOB = "Store verification";
 const DEPLOY_JOB = "Production playground deployment";
 const POLL_MS = 30_000;
 const WAIT_MS = 30 * 60_000;
+const RUNS_PER_PAGE = 100;
+const MAX_DEPLOY_PAGES = 10;
 
 // `api` takes a path under the repository and returns its parsed JSON.
 async function jobsNamed(api, run, name) {
@@ -16,15 +18,52 @@ async function jobsNamed(api, run, name) {
   return jobs.filter((job) => job.name === name);
 }
 
-// Deployment records cannot answer this: PR previews share the environment, and a
-// scheduled run that skipped is also a successful run. Only the deploy job counts.
-export async function alreadyLive(api, sha) {
-  const { workflow_runs: runs } = await api(`actions/workflows/deploy-playground.yml/runs?branch=main&head_sha=${sha}&status=success&per_page=100`);
-  // Oldest first: the run that deployed a commit comes before the ones that skipped it.
-  for (const run of runs.toSorted((a, b) => a.id - b.id)) {
-    if ((await jobsNamed(api, run, DEPLOY_JOB)).some((job) => job.conclusion === "success")) return true;
+function timestamp(value) {
+  const parsed = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+// Deployment records cannot answer this because PR previews share the `playground`
+// environment, and skipped scheduled runs are still successful workflow runs.
+// Walk paginated workflow history sorted by latest activity so rollbacks (reruns
+// of older runs) and >100 skipped runs both resolve to the currently live SHA.
+export async function latestDeployedSha(api) {
+  const runs = [];
+  for (let page = 1; page <= MAX_DEPLOY_PAGES; page++) {
+    const { workflow_runs: batch = [] } = await api(
+      `actions/workflows/deploy-playground.yml/runs?branch=main&status=success&per_page=${RUNS_PER_PAGE}&page=${page}`,
+    );
+    runs.push(...batch);
+    if (batch.length < RUNS_PER_PAGE) break;
   }
-  return false;
+  const ordered = runs.toSorted((a, b) => {
+    const timeDiff = (timestamp(b.updated_at ?? b.created_at) ?? 0) - (timestamp(a.updated_at ?? a.created_at) ?? 0);
+    return timeDiff !== 0 ? timeDiff : b.id - a.id;
+  });
+  let latest = null;
+  for (const run of ordered) {
+    const runUpdated = timestamp(run.updated_at ?? run.created_at);
+    if (latest !== null && latest.completedAt !== null && runUpdated !== null && runUpdated < latest.completedAt) {
+      break;
+    }
+    const succeeded = (await jobsNamed(api, run, DEPLOY_JOB)).filter((job) => job.conclusion === "success");
+    for (const job of succeeded) {
+      const completedAt = timestamp(job.completed_at ?? run.updated_at ?? run.created_at);
+      const isNewer = latest === null
+        || (completedAt !== null && latest.completedAt !== null
+          ? completedAt > latest.completedAt || (completedAt === latest.completedAt && run.id > latest.runId)
+          : run.id > latest.runId);
+      if (isNewer) {
+        latest = { sha: run.head_sha, completedAt, runId: run.id };
+      }
+    }
+    if (latest !== null && latest.completedAt === null) break;
+  }
+  return latest?.sha ?? null;
+}
+
+export async function alreadyLive(api, sha) {
+  return (await latestDeployedSha(api)) === sha;
 }
 
 export async function verification(api, sha) {

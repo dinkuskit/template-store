@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { alreadyLive, plan, verification } from "../../.github/scripts/playground-deploy-plan.mjs";
+import { alreadyLive, latestDeployedSha, plan, verification } from "../../.github/scripts/playground-deploy-plan.mjs";
 
 const workflows = new URL("../../.github/workflows/", import.meta.url);
 const read = (name) => readFileSync(new URL(name, workflows), "utf8");
@@ -23,18 +23,35 @@ function steps(workflow, job, end) {
 }
 
 const SHA = "a".repeat(40);
-const deployRun = (id, conclusion) => ({ id, status: "completed", jobs: [{ name: "Production deploy plan", conclusion: "success" }, { name: "Production playground deployment", conclusion }] });
+const OLD_SHA = "b".repeat(40);
+const deployRun = (id, conclusion, { head_sha = SHA, created_at, updated_at, completed_at } = {}) => ({
+  id,
+  head_sha,
+  status: "completed",
+  ...(created_at ? { created_at } : {}),
+  ...(updated_at ? { updated_at } : {}),
+  jobs: [
+    { name: "Production deploy plan", conclusion: "success" },
+    { name: "Production playground deployment", conclusion, ...(completed_at ? { completed_at } : {}) },
+  ],
+});
 const ciRun = (id, status, conclusion) => ({ id, status, jobs: [{ name: "Playground build", conclusion: "success" }, ...(conclusion === undefined ? [] : [{ name: "Store verification", conclusion }])] });
 
-// Answers like GitHub: runs filtered by workflow and commit, newest first, then each run's jobs.
+// Answers like GitHub: paginated workflow runs on main, newest created first, then each run's jobs.
 function github({ deploys = [], checks = [] } = {}) {
   const calls = [];
   const api = async (path) => {
     calls.push(path);
     const job = path.match(/^actions\/runs\/(\d+)\/jobs\?filter=latest/u);
     if (job) return { jobs: [...deploys, ...checks].find((run) => run.id === Number(job[1])).jobs };
+    if (path.startsWith("actions/workflows/deploy-playground.yml/runs?")) {
+      assert.ok(path.includes("branch=main") && path.includes("status=success") && !path.includes("head_sha="), path);
+      const page = Number(path.match(/[?&]page=(\d+)/u)?.[1] ?? "1");
+      const perPage = Number(path.match(/[?&]per_page=(\d+)/u)?.[1] ?? "100");
+      const start = (page - 1) * perPage;
+      return { workflow_runs: deploys.slice(start, start + perPage) };
+    }
     assert.ok(path.includes(`head_sha=${SHA}`) && path.includes("branch=main"), path);
-    if (path.startsWith("actions/workflows/deploy-playground.yml/runs?")) return { workflow_runs: deploys };
     assert.match(path, /^actions\/workflows\/ci\.yml\/runs\?event=push&/u);
     return { workflow_runs: checks };
   };
@@ -102,10 +119,48 @@ test("the plan reads job names that exist in the workflows", () => {
 test("a schedule deploys a new verified commit and skips one already live", async () => {
   const checks = [ciRun(1, "completed", "success")];
   assert.equal((await run(github({ checks }).api, "schedule")).deploy, true);
-  const live = github({ checks, deploys: [deployRun(12, "skipped"), deployRun(11, "skipped"), deployRun(10, "success")] });
+  const live = github({
+    checks,
+    deploys: [
+      deployRun(12, "skipped", { updated_at: "2026-12-22T08:00:00Z" }),
+      deployRun(11, "skipped", { updated_at: "2026-12-22T04:00:00Z" }),
+      deployRun(10, "success", { updated_at: "2026-12-22T00:00:00Z", completed_at: "2026-12-22T00:00:00Z" }),
+      deployRun(9, "success", { head_sha: OLD_SHA, updated_at: "2026-12-21T20:00:00Z", completed_at: "2026-12-21T20:00:00Z" }),
+    ],
+  });
   assert.equal((await run(live.api, "schedule")).deploy, false);
-  // The deploying run is the oldest, so a quiet main costs two reads, not one per past run.
-  assert.equal(live.calls.length, 2);
+  // Stops once the newest deployment is found; older runs before it are never fetched.
+  assert.equal(live.calls.length, 4);
+});
+
+test("a rollback rerun of an older commit supersedes a newer commit's earlier deploy", async () => {
+  const deploys = [
+    deployRun(20, "success", { head_sha: SHA, created_at: "2026-12-22T02:00:00Z", updated_at: "2026-12-22T02:05:00Z", completed_at: "2026-12-22T02:05:00Z" }),
+    // Older run ID for OLD_SHA was rerun AFTER run 20 to roll production back.
+    deployRun(10, "success", { head_sha: OLD_SHA, created_at: "2026-12-22T00:00:00Z", updated_at: "2026-12-22T03:00:00Z", completed_at: "2026-12-22T03:00:00Z" }),
+  ];
+  const { api } = github({ deploys, checks: [ciRun(1, "completed", "success")] });
+  assert.equal(await latestDeployedSha(api), OLD_SHA);
+  assert.equal(await alreadyLive(api, SHA), false);
+  assert.equal((await run(api, "schedule")).deploy, true);
+});
+
+test("more than 100 skipped scheduled runs still find the original deployment on page 2", async () => {
+  const skipped = Array.from({ length: 105 }, (_, index) => {
+    const id = 300 - index;
+    const ts = new Date(Date.UTC(2026, 11, 22, 0, 0, 0) - index * 60_000).toISOString();
+    return deployRun(id, "skipped", { head_sha: SHA, created_at: ts, updated_at: ts });
+  });
+  const deployed = deployRun(100, "success", {
+    head_sha: SHA,
+    created_at: "2026-12-20T00:00:00Z",
+    updated_at: "2026-12-20T00:05:00Z",
+    completed_at: "2026-12-20T00:05:00Z",
+  });
+  const { api, calls } = github({ deploys: [...skipped, deployed] });
+  assert.equal(await latestDeployedSha(api), SHA);
+  assert.equal(await alreadyLive(api, SHA), true);
+  assert.ok(calls.some((call) => call.includes("page=2")), calls.join("\n"));
 });
 
 test("a run that skipped its deploy job does not count as live", async () => {
