@@ -5,7 +5,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 const controls = [
-  ".github/scripts/playground-build-artifact.mjs", ".github/workflows/ci.yml", ".nvmrc",
+  ".github/scripts/playground-build-artifact.mjs", ".github/workflows/ci.yml",
+  ".github/workflows/deploy-playground.yml", ".nvmrc",
   "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "astro.playground.config.mjs",
   "wrangler.playground.jsonc", "scripts/prepare-source-deps.mjs", "scripts/prepare-playground-plugins.mjs",
   "scripts/lib/paired-commerce.mjs", "src/features/commerce-profile/profiles.mjs",
@@ -58,7 +59,7 @@ export function buildInputs(root, env) {
   if (git(root, "ls-files", "--others", "--exclude-standard")) refuse("Checkout contains untracked source inputs");
   if (env.GITHUB_REPOSITORY !== "dinkuskit/template-store" || env.GITHUB_REPOSITORY_ID !== "1306882668") refuse("Unexpected repository identity");
   for (const key of ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"]) if (!/^[1-9][0-9]*$/u.test(env[key] ?? "")) refuse(`Missing ${key}`);
-  if (!["push", "pull_request"].includes(env.GITHUB_EVENT_NAME)) refuse("Unexpected workflow event");
+  if (!["push", "pull_request", "schedule", "workflow_dispatch"].includes(env.GITHUB_EVENT_NAME)) refuse("Unexpected workflow event");
   if (!/^[a-f0-9]{40}$/u.test(env.GITHUB_WORKFLOW_SHA ?? "") || !env.GITHUB_WORKFLOW_REF) refuse("Missing workflow identity");
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(env.SOURCE_REPOSITORY ?? "")) refuse("Missing source repository identity");
   if (!/^(?:0|[1-9][0-9]*)$/u.test(env.SOURCE_PR_NUMBER ?? "")) refuse("Missing source pull request identity");

@@ -226,9 +226,13 @@ caps for `/_playground/init`). The project-owned hook in
 
 GitHub Actions builds with `astro.playground.config.mjs`. On a PR it publishes
 a Worker Preview named `pr-N`; Cloudflare serves it at the custom-domain URL
-`https://pr-N.playground.dinkuskit.com`. On `main` it deploys the same
-separate Worker to `playground.dinkuskit.com`. Each deployment message records
-the template-store SHA and the pinned Commerce commit. Preview responses send
+`https://pr-N.playground.dinkuskit.com`. The `Deploy playground` workflow
+deploys `main` to the same separate Worker at `playground.dinkuskit.com`. It
+runs every four hours, so several merges ship as one deploy, and skips a commit
+that is already live; press its "Run workflow" on `main` to deploy straight
+away. It only ships a commit whose `Store verification` passed on `main`, and
+production deploys never overlap. Each deployment message records the
+template-store SHA and the pinned Commerce commit. Preview responses send
 `X-Robots-Tag: noindex, nofollow` as well as the HTML robots meta tag.
 
 The only CI secret is `CLOUDFLARE_PLAYGROUND_API_TOKEN`. Ryan should create a
@@ -242,14 +246,14 @@ certificate for the custom domain. This change intentionally performs no
 deploy or resource creation.
 
 CI always builds the playground in the secret-free `Playground build` job.
-The preview publish, preview check and `main` deploy run in a separate `Playground
-deployment` job only when the repository variable `PLAYGROUND_DEPLOY_ENABLED`
-is `true`. That job uses the GitHub environment `playground`, which must be
-the only place `CLOUDFLARE_PLAYGROUND_API_TOKEN` is stored (never a repository
-secret). By the owner's decision the environment has no required reviewer, so
-pushes to `main` deploy and same-repository pull requests publish `pr-N`
+The preview publish and preview check run in CI's separate `Playground
+deployment` job, and the `main` deploy runs in the `Deploy playground` workflow,
+only when the repository variable `PLAYGROUND_DEPLOY_ENABLED` is `true`. Those
+jobs use the GitHub environment `playground`, which must be the only place
+`CLOUDFLARE_PLAYGROUND_API_TOKEN` is stored (never a repository secret). By the owner's decision the environment has no required reviewer, so
+scheduled `main` deploys run and same-repository pull requests publish `pr-N`
 previews without a click; closed same-repository pull requests delete their
-preview; fork pull requests never run the job. Anyone who can
+preview; fork pull requests never run these jobs. Anyone who can
 push a branch to this repository can therefore run code with the token, which
 the owner accepted. Create the environment, move the token into it, and set the
 variable after the one-time Cloudflare setup above

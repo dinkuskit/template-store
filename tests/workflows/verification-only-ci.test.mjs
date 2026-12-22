@@ -48,12 +48,10 @@ test("draft opening cannot publish before the verification-only label is added",
     assert.equal(allowed("deploy-playground", { action, draft: false, labels: ["verification-only"] }), false);
     assert.equal(allowed("deploy-playground", { action, draft: false }), true);
   }
-  assert.equal(allowed("deploy-playground", { event: "push", draft: true }), true);
 });
 
 test("verification-only guard preserves ordinary deployment and fork boundaries", () => {
   assert.equal(allowed("deploy-playground"), true);
-  assert.equal(allowed("deploy-playground", { event: "push" }), true);
   assert.equal(allowed("cleanup-playground-preview", { action: "closed" }), true);
   assert.equal(allowed("deploy-playground", { action: "closed" }), false);
   assert.equal(allowed("cleanup-playground-preview"), false);
@@ -63,6 +61,12 @@ test("verification-only guard preserves ordinary deployment and fork boundaries"
       assert.equal(allowed(job, { action, enabled: false }), false);
     }
   }
+});
+
+test("a push to main never deploys from CI", () => {
+  assert.equal(allowed("deploy-playground", { event: "push" }), false);
+  assert.equal(allowed("cleanup-playground-preview", { event: "push" }), false);
+  assert.doesNotMatch(workflow, /wrangler deploy(?! --dry-run)/u);
 });
 
 function jobBody(job) {
@@ -113,7 +117,7 @@ test("Registry CI compiles the actual store without deployment credentials", () 
   assert.doesNotMatch(body, /^    needs:/mu);
 });
 
-test("playground builds beside verification but deploys only after it", () => {
+test("playground builds beside verification but previews only after it", () => {
   assert.doesNotMatch(jobBody("build-playground"), /^    needs:/mu);
   assert.match(jobBody("deploy-playground"), /^    needs: \[verify, build-playground\]$/mu);
   assert.doesNotMatch(jobBody("deploy-playground"), /always\(\)|!cancelled\(\)|failure\(\)/u);

@@ -4,7 +4,9 @@ name: Update playground plugins
 # playground's Payments and Ship pins (package.json dinkuskit.playgroundPlugins)
 # and the Commerce source pin (dinkuskit.sourcePins.commerce) to each plugin's
 # latest stable release and opens a PR, so the bump gets its own pr-N
-# playground preview and review before merging puts it live.
+# playground preview and review before it merges. Merging does not deploy by
+# itself: the next Deploy playground run (every four hours, or press its "Run
+# workflow" on main) puts the bump live.
 # Needs the DinkusKit release app (secrets RELEASE_APP_ID and
 # RELEASE_APP_PRIVATE_KEY) so the PR it opens runs CI.
 
@@ -70,4 +72,4 @@ jobs:
           git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$branch"
           gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
             --title "Playground: move plugins to their latest stable releases" \
-            --body "$(printf 'Opened by the Update playground plugins workflow.\n\n%s\n\nThe pr-N playground preview proves Commerce, Payments, Ship and the playground tour on the new versions; merging puts them live on playground.dinkuskit.com.' "$SUMMARY")"
+            --body "$(printf 'Opened by the Update playground plugins workflow.\n\n%s\n\nThe pr-N playground preview proves Commerce, Payments, Ship and the playground tour on the new versions; after merging, the next Deploy playground run (every four hours, or started by hand) puts them live on playground.dinkuskit.com.' "$SUMMARY")"
