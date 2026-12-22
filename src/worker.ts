@@ -84,6 +84,40 @@ function createErrorResponse(
   });
 }
 
+function fetchAstro(request: Request, env: WorkerEnv, ctx: WorkerExecutionContext): Promise<Response> {
+  return (astroHandler as { fetch(req: Request, env: unknown, ctx: unknown): Promise<Response> }).fetch(request, env, ctx);
+}
+
+/** The statuses an EmDash redirect rule can send a visitor on with. */
+const MOVED_STATUSES = new Set([301, 302, 307, 308]);
+// Opening these does something (picks up a cart, reads back a payment), so the Worker never opens one twice.
+const CART_OR_CHECKOUT_PATH = /^\/(?:cart|checkout)(?:\/|$)/;
+
+/**
+ * The site's own redirect for an address asked for with a trailing slash, so an old link such as WooCommerce's
+ * /product/x/ reaches its page in one redirect instead of two. Null when the site has none, or the address without
+ * its slash may not reach the site; the caller then only drops the slash.
+ */
+async function movedAnswer(
+  request: Request,
+  slashless: URL,
+  env: WorkerEnv,
+  ctx: WorkerExecutionContext,
+): Promise<Response | null> {
+  if (CART_OR_CHECKOUT_PATH.test(slashless.pathname)) return null;
+  if (!evaluatePublicBoundary(request.method, slashless.pathname, slashless.search, slashless.href, env).allowed) return null;
+  let answer: Response;
+  try {
+    answer = await fetchAstro(new Request(slashless, request), env, ctx);
+  } catch {
+    return null;
+  }
+  if (MOVED_STATUSES.has(answer.status) && answer.headers.has("Location")) return new Response(answer.body, answer);
+  // Let the unused page finish: EmDash warns that a render cut off can hang later ones waiting on what it started.
+  if (answer.body) ctx.waitUntil(answer.body.pipeTo(new WritableStream()).catch(() => undefined));
+  return null;
+}
+
 export default {
   async fetch(
     request: Request,
@@ -139,6 +173,12 @@ export default {
     if (slashlessPath && (request.method === "GET" || request.method === "HEAD")) {
       const redirectUrl = new URL(request.url);
       redirectUrl.pathname = slashlessPath;
+      const moved = await movedAnswer(request, redirectUrl, env, ctx);
+      if (moved) {
+        moved.headers.set("Cache-Control", "no-store");
+        applyWorkerAnswerHeaders(moved.headers, env);
+        return moved;
+      }
       const response = new Response(null, {
         status: 301,
         headers: {
@@ -161,11 +201,7 @@ export default {
     }
 
     // 5. Delegate to Astro Cloudflare server handler
-    const response = await (astroHandler as { fetch(req: Request, env: unknown, ctx: unknown): Promise<Response> }).fetch(
-      request,
-      env,
-      ctx,
-    );
+    const response = await fetchAstro(request, env, ctx);
 
     // 6. Enforce security response headers
     const mutableResponse = new Response(response.body, response);
