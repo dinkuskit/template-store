@@ -1,27 +1,40 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { registryId } from "./helpers/registry-id.js";
 
 // The store's runtime as EmDash hands it to server code: the loaded plugins, their private POST routes, and what
 // Tax's checkout/answer route gives back.
 let routes: Record<string, string[]> = {};
-// The store's active Registry installs (_plugin_state), or "unreadable" when the query fails; null: no database.
-let registry: { plugin_id: string; registry_slug: string }[] | "unreadable" | null = null;
+// The store's _plugin_state rows (an active Registry install unless it says otherwise), or "unreadable" when the query
+// fails; null: no database.
+let registry: { plugin_id: string; registry_slug: string | null; source?: string; status?: string }[] | "unreadable" | null = null;
+// Plugins the store's config mounts in the sandbox (sandboxedPluginEntries). EmDash lists one there even when it did not load.
+let mounts: string[] = [];
+// Registry installs this isolate has loaded, as EmDash keys them: id:version.
+let loaded: string[] = [];
 let noRuntime = false;
 let reply: (body: unknown) => unknown = () => ({ success: true, data: { answer: null } });
 const asked: unknown[] = [];
+const askedIds: string[] = [];
 const db = {
-  selectFrom: () => ({ select: () => ({ where: () => ({ where: () => ({
-    execute: async () => { if (registry === "unreadable") throw new Error("D1 down"); return registry; },
-  }) }) }) }),
+  selectFrom: () => ({ select: () => ({
+    execute: async () => {
+      if (registry === "unreadable") throw new Error("D1 down");
+      return registry?.map((row) => ({ source: "registry", status: "active", ...row }));
+    },
+  }) }),
 };
 vi.mock("emdash/middleware", () => ({
   withEmDashRuntime: async (run: (runtime: unknown) => Promise<unknown>) => {
     if (noRuntime) throw new Error("no runtime");
     return run({
       ...(registry ? { db } : {}),
-      configuredPlugins: Object.keys(routes).map((id) => ({ id })),
+      configuredPlugins: Object.keys(routes).filter((id) => !mounts.includes(id) && !loaded.includes(`${id}:0.1.0`)).map((id) => ({ id })),
+      sandboxedPluginEntries: mounts.map((id) => ({ id })),
+      sandboxedPlugins: new Map(loaded.map((key) => [key, {}])),
       getPluginRouteMeta: (id: string, path: string) => routes[id]?.includes(path) ? { public: false, methods: ["POST"] } : null,
-      handlePluginApiRoute: async (_id: string, _method: string, _path: string, request: Request) => {
+      handlePluginApiRoute: async (id: string, _method: string, _path: string, request: Request) => {
         const body = await request.json();
+        askedIds.push(id);
         asked.push(body);
         return reply(body);
       },
@@ -29,7 +42,7 @@ vi.mock("emdash/middleware", () => ({
   },
 }));
 
-const { checkTax, findTax, parseTaxAnswer, taxLines } = await import("../../src/features/tax/index.js");
+const { checkTax, findTax, parseTaxAnswer, taxLines, TAX_RUNTIME_ID } = await import("../../src/features/tax/index.js");
 
 const snapshot = (id: string, unitMinor: string) => ({ id, found: true, price: { unitMinor } });
 // A cart in the order the shopper added it; Commerce names its lines sorted by catalog item id.
@@ -78,7 +91,7 @@ describe("Tax's answer", () => {
 });
 
 describe("checkout asks Tax as it starts", () => {
-  beforeEach(() => { routes = {}; registry = null; noRuntime = false; asked.length = 0; reply = () => ({ success: true, data: { answer } }); });
+  beforeEach(() => { routes = {}; mounts = []; loaded = []; registry = null; noRuntime = false; asked.length = 0; askedIds.length = 0; reply = () => ({ success: true, data: { answer } }); });
 
   it("starts untaxed when Tax is not installed, and asks nothing", async () => {
     expect(await checkTax(ctx, page, { email: "ana@example.test", delivery })).toEqual({ kind: "none" });
@@ -183,5 +196,98 @@ describe("checkout asks Tax as it starts", () => {
     routes = { r_commerce: ["checkout/addons/start"] };
     expect(await checkTax(ctx, page, { email: "ana@example.test", delivery })).toEqual({ kind: "none" });
     expect(asked).toEqual([]);
+  });
+
+  describe("with Tax mounted by the store's config under its Registry id", () => {
+    const TAX = "r_mzfpqg3qrtx5yhul";
+    const COUPONS = "r_7cua2iofljiwi4na";
+    const check = () => checkTax(ctx, page, { email: "ana@example.test", delivery });
+    // As EmDash writes a config mount's row: source='config' and no slug.
+    const row = (id: string, status = "active") => ({ plugin_id: id, registry_slug: null, source: "config", status });
+    beforeEach(() => { mounts = [TAX]; routes = { [TAX]: ["checkout/answer"] }; registry = [row(TAX)]; });
+
+    it("knows Tax by the id EmDash gives the published plugin", () => {
+      expect(TAX_RUNTIME_ID).toBe(registryId("dinkus-tax"));
+      expect(TAX_RUNTIME_ID).toBe(TAX);
+    });
+
+    it("asks it, before EmDash has written its row too, and beside a mounted Coupons", async () => {
+      expect(await check()).toEqual({ kind: "answer", answer });
+      registry = [];
+      expect(await check()).toEqual({ kind: "answer", answer });
+      mounts = [TAX, COUPONS];
+      routes = { [TAX]: ["checkout/answer"], [COUPONS]: ["checkout/answer"] };
+      registry = [row(TAX), row(COUPONS)];
+      expect(await check()).toEqual({ kind: "answer", answer });
+      expect(askedIds).toEqual([TAX, TAX, TAX]);
+    });
+
+    it("waits when it refuses, fails or answers out of shape, never starting untaxed", async () => {
+      for (const failing of [
+        () => ({ success: false, error: { code: "ROUTE_ERROR" } }),
+        () => { throw new Error("down"); },
+        () => undefined,
+        () => ({ success: true, data: {} }),
+        () => ({ success: true, data: { answer: { ...answer, from: "x" } } }),
+      ]) {
+        reply = failing;
+        expect(await check()).toEqual({ kind: "unavailable" });
+      }
+      expect(askedIds).toHaveLength(5);
+    });
+
+    it("waits when it did not load, or cannot be asked", async () => {
+      // Mounted, but its sandbox failed or it is recorded inactive: EmDash knows no route for it.
+      routes = {};
+      expect(await check()).toEqual({ kind: "unavailable" });
+      registry = null;
+      expect(await check()).toEqual({ kind: "unavailable" });
+      expect(asked).toEqual([]);
+    });
+
+    it("waits, asking nothing, when its row is off, is a Registry install's the owner turned off, or cannot be read", async () => {
+      for (registry of [
+        [row(TAX, "inactive")],
+        [{ plugin_id: TAX, registry_slug: "dinkus-tax", status: "inactive" }],
+        [{ ...row(TAX), source: "marketplace" }],
+        "unreadable" as const,
+        null,
+      ]) expect(await check()).toEqual({ kind: "unavailable" });
+      expect(asked).toEqual([]);
+    });
+
+    it("waits when another Tax is there too, or the Registry installs cannot be read", async () => {
+      routes = { [TAX]: ["checkout/answer"], "dinkus-tax": ["checkout/answer"] };
+      expect(await check()).toEqual({ kind: "unavailable" });
+      routes = { [TAX]: ["checkout/answer"], r_other: ["checkout/answer"] };
+      registry = [row(TAX), { plugin_id: "r_other", registry_slug: "dinkus-tax" }];
+      expect(await check()).toEqual({ kind: "unavailable" });
+      registry = "unreadable";
+      expect(await check()).toEqual({ kind: "unavailable" });
+      expect(asked).toEqual([]);
+    });
+
+    it("is one Tax when its row is an active Registry install's", async () => {
+      registry = [{ plugin_id: TAX, registry_slug: "dinkus-tax" }];
+      expect(await check()).toEqual({ kind: "answer", answer });
+    });
+
+    it("does not mistake a mounted Coupons for Tax", async () => {
+      mounts = [COUPONS];
+      routes = { [COUPONS]: ["checkout/answer"] };
+      for (registry of [[], null]) expect(await check()).toEqual({ kind: "none" });
+      expect(asked).toEqual([]);
+    });
+  });
+
+  it("leaves a Registry install to its row: one the owner turned off is not asked, even while still loaded", async () => {
+    loaded = ["r_mzfpqg3qrtx5yhul:0.1.0"];
+    routes = { r_mzfpqg3qrtx5yhul: ["checkout/answer"] };
+    for (registry of [[], [{ plugin_id: "r_mzfpqg3qrtx5yhul", registry_slug: "dinkus-tax", status: "inactive" }]]) {
+      expect(await checkTax(ctx, page, { email: "ana@example.test", delivery })).toEqual({ kind: "none" });
+    }
+    expect(asked).toEqual([]);
+    registry = [{ plugin_id: "r_mzfpqg3qrtx5yhul", registry_slug: "dinkus-tax" }];
+    expect(await checkTax(ctx, page, { email: "ana@example.test", delivery })).toEqual({ kind: "answer", answer });
   });
 });
