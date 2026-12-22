@@ -19,7 +19,7 @@ const MAX_ANSWER_BYTES = 64 * 1024;
 export type StoreRuntime = Readonly<{
   handlePluginApiRoute(pluginId: string, method: string, path: string, request: Request): Promise<unknown>;
   getPluginRouteMeta?(pluginId: string, path: string): { public?: boolean; methods?: string[] } | null;
-  db?: { selectFrom(table: string): { select(columns: string[]): { where(...args: unknown[]): { where(...args: unknown[]): { execute(): Promise<unknown[]> } } } } };
+  db?: { selectFrom(table: string): { select(columns: string[]): { execute(): Promise<unknown[]> } } };
 }>;
 
 /** Runs `run` with the store's own EmDash runtime, as the courier does; null when there is none. */
@@ -39,34 +39,53 @@ const isPost = (runtime: StoreRuntime, id: string, path: string) => {
   return Boolean(meta && meta.public === false && meta.methods?.some((method) => method.toUpperCase() === "POST"));
 };
 
-/**
- * The ids of the plugins the store's own config mounts, whether or not they loaded. EmDash lists a Registry install only
- * under `sandboxedPlugins`, left out here: its `_plugin_state` row alone says whether the owner has it on.
- */
-export function configMountedPluginIds(runtime: StoreRuntime): string[] {
-  const { configuredPlugins, sandboxedPluginEntries } = runtime as { configuredPlugins?: unknown; sandboxedPluginEntries?: unknown };
-  return installedPluginIds({ configuredPlugins, sandboxedPluginEntries } as never);
+/** A plugin's `_plugin_state` row: where EmDash got the plugin, and whether the owner has it on. */
+export type PluginRow = Readonly<{ id: unknown; slug: unknown; source: unknown; status: unknown }>;
+
+/** Every plugin's row, read now: the runtime's own copy can be older than a change made elsewhere. Null when unreadable. */
+export async function pluginRows(runtime: StoreRuntime): Promise<PluginRow[] | null> {
+  try {
+    const rows = await runtime.db?.selectFrom("_plugin_state").select(["plugin_id", "registry_slug", "source", "status"]).execute();
+    return rows?.map((row) => {
+      const { plugin_id: id, registry_slug: slug, source, status } = (row ?? {}) as Record<string, unknown>;
+      return { id, slug, source, status };
+    }) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The ids of the Registry installs of `slug` the owner has on. */
+export function activeRegistryInstalls(rows: readonly PluginRow[], slug: string): string[] {
+  return rows.flatMap((row) => row.source === "registry" && row.status === "active" && row.slug === slug && typeof row.id === "string" ? [row.id] : []);
 }
 
 /**
- * The installed Coupons plugin's id: its own id or its Registry id when the store's config mounts it, or the Registry
- * install whose slug is dinkus-coupons.
+ * Whether the store's own config mounts plugin `id`, and may be asked as that mount. EmDash fills `configuredPlugins`
+ * and `sandboxedPluginEntries` from the config; a Registry install is only ever in `sandboxedPlugins`, left out here,
+ * so it is `absent`. A mount is `on` only while its row is the config's own and active, or EmDash has not written one
+ * yet. A row that is off, or that belongs to a Registry install of the same id, makes it `off`, loaded or not.
+ */
+export function configMount(runtime: StoreRuntime, id: string, rows: readonly PluginRow[] | null): "absent" | "on" | "off" {
+  const { configuredPlugins, sandboxedPluginEntries } = runtime as { configuredPlugins?: unknown; sandboxedPluginEntries?: unknown };
+  if (!installedPluginIds({ configuredPlugins, sandboxedPluginEntries } as never).includes(id)) return "absent";
+  if (!rows) return "off";
+  const row = rows.find((candidate) => candidate.id === id);
+  return !row || (row.source === "config" && row.status === "active") ? "on" : "off";
+}
+
+/**
+ * The installed Coupons plugin's id: its own id, its Registry id when the store's config mounts it, or the active
+ * Registry install whose slug is dinkus-coupons.
  */
 export async function couponsPluginId(runtime: StoreRuntime): Promise<string | null> {
   const ids = installedPluginIds(runtime as never);
   if (ids.includes(COUPONS_SLUG) && isPost(runtime, COUPONS_SLUG, ANSWER_ROUTE)) return COUPONS_SLUG;
-  if (configMountedPluginIds(runtime).includes(COUPONS_RUNTIME_ID) && isPost(runtime, COUPONS_RUNTIME_ID, ANSWER_ROUTE)) return COUPONS_RUNTIME_ID;
-  try {
-    const rows = await runtime.db?.selectFrom("_plugin_state").select(["plugin_id", "registry_slug"])
-      .where("source", "=", "registry").where("status", "=", "active").execute() ?? [];
-    const found = rows.flatMap((row) => {
-      const { plugin_id: id, registry_slug: slug } = (row ?? {}) as { plugin_id?: unknown; registry_slug?: unknown };
-      return typeof id === "string" && slug === COUPONS_SLUG && ids.includes(id) && isPost(runtime, id, ANSWER_ROUTE) ? [id] : [];
-    });
-    return found.length === 1 ? found[0]! : null;
-  } catch {
-    return null;
-  }
+  const rows = await pluginRows(runtime);
+  if (!rows) return null;
+  if (configMount(runtime, COUPONS_RUNTIME_ID, rows) === "on" && isPost(runtime, COUPONS_RUNTIME_ID, ANSWER_ROUTE)) return COUPONS_RUNTIME_ID;
+  const found = activeRegistryInstalls(rows, COUPONS_SLUG).filter((id) => ids.includes(id) && isPost(runtime, id, ANSWER_ROUTE));
+  return found.length === 1 ? found[0]! : null;
 }
 
 /** The most category slugs Coupons takes on one line; more makes its `checkout/answer` refuse the whole ask. */

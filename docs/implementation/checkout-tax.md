@@ -62,8 +62,11 @@ The store looks for Tax in three places:
 - as an active Registry install whose slug is `dinkus-tax`.
 
 EmDash records a config mount in `_plugin_state` with `source = 'config'` and no
-slug, so only the id identifies it. A Registry install is still judged by its
-row alone, so one the owner turned off means no tax.
+slug, so only the id identifies it. The store reads the rows on each ask and
+sends a config mount nothing unless its own row is `config` and `active` (or not
+written yet). A Registry install is judged by its row alone, so one the owner
+turned off is sent nothing and means no tax, even on a server that still has it
+loaded.
 
 ## When Tax does not answer
 
