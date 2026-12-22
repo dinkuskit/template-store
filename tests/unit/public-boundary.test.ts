@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@astrojs/cloudflare/entrypoints/server", () => ({
   default: {
@@ -503,5 +503,102 @@ describe("worker boundary handler", () => {
     const request = new Request("http://demo.dinkuskit.com/", { headers: { "cf-connecting-ip": "198.51.100.1" } });
     const res = await worker.fetch(request, { RATE_LIMITER: limiter, DINKUS_STOREFRONT_PROFILE: "shipping" }, dummyCtx);
     expect(res.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
+  });
+
+  // Old WooCommerce links end in a slash: the Worker answers with the site's own redirect, in one hop.
+  describe("an old address with a trailing slash", () => {
+    const limiter = { limit: vi.fn().mockResolvedValue({ success: true }) };
+    const env = { RATE_LIMITER: limiter, DINKUS_STOREFRONT_PROFILE: "shipping" };
+    const ask = (path: string, init: RequestInit = {}) => worker.fetch(
+      new Request(`http://store.test${path}`, { ...init, headers: { "cf-connecting-ip": "198.51.100.1" } }), env, dummyCtx);
+    const askedPaths = () => astroFetch.mock.calls.map(([request]) => {
+      const url = new URL((request as Request).url);
+      return url.pathname + url.search;
+    });
+    const expectWorkerHeaders = (res: Response) => {
+      expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+      expect(res.headers.get("Referrer-Policy")).toBe("strict-origin-when-cross-origin");
+      expect(res.headers.get("Permissions-Policy")).toBe("camera=(), microphone=(), geolocation=()");
+      expect(res.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+    };
+    // The site as the starter ships it: seed/seed.json's two WooCommerce rules, every other address a page.
+    const site = async (request: Request) => {
+      const { pathname } = new URL(request.url);
+      const moved = /^\/(product|product-category)\/([^/]+)$/u.exec(pathname);
+      if (!moved) return new Response("page", { status: 200 });
+      return new Response(null, { status: 301, headers: { Location: `/${moved[1] === "product" ? "products" : "categories"}/${moved[2]}` } });
+    };
+
+    beforeEach(() => { astroFetch.mockClear(); astroFetch.mockImplementation(site); dummyCtx.waitUntil.mockClear(); limiter.limit.mockClear(); });
+    afterAll(() => { astroFetch.mockImplementation(async () => new Response("OK", { status: 200 })); });
+
+    it("reaches its product or category in one 301 with the security headers", async () => {
+      for (const [from, to] of [["/product/x/", "/products/x"], ["/product-category/x/", "/categories/x"]] as const) {
+        for (const method of ["GET", "HEAD"]) {
+          const res = await ask(from, { method });
+          expect(res.status, from).toBe(301);
+          expect(res.headers.get("location"), from).toBe(to);
+          expectWorkerHeaders(res);
+        }
+      }
+      expect(askedPaths()).toEqual(["/product/x", "/product/x", "/product-category/x", "/product-category/x"]);
+      expect(limiter.limit).toHaveBeenCalledTimes(4);
+    });
+
+    it("keeps each redirect rule's own status", async () => {
+      for (const status of [301, 302, 307, 308]) {
+        astroFetch.mockResolvedValueOnce(new Response(null, { status, headers: { Location: "/categories/sale" } }));
+        const res = await ask("/old-sale/");
+        expect(res.status).toBe(status);
+        expect(res.headers.get("location")).toBe("/categories/sale");
+      }
+    });
+
+    it("only drops the slash when no rule answers, keeping the query and letting the unused page finish", async () => {
+      for (const status of [200, 303, 404, 410, 500]) {
+        astroFetch.mockClear();
+        dummyCtx.waitUntil.mockClear();
+        const page = new Response("page", { status });
+        astroFetch.mockResolvedValueOnce(page);
+        const res = await ask("/about-us/?utm_source=mail");
+        expect(res.status, String(status)).toBe(301);
+        expect(res.headers.get("location")).toBe("http://store.test/about-us?utm_source=mail");
+        expectWorkerHeaders(res);
+        expect(askedPaths()).toEqual(["/about-us?utm_source=mail"]);
+        expect(dummyCtx.waitUntil).toHaveBeenCalledTimes(1);
+        await dummyCtx.waitUntil.mock.calls[0]![0];
+        expect(page.bodyUsed).toBe(true);
+      }
+    });
+
+    it("still drops the slash when the site fails", async () => {
+      astroFetch.mockRejectedValueOnce(new Error("render failed"));
+      const res = await ask("/about-us/");
+      expect(res.status).toBe(301);
+      expect(res.headers.get("location")).toBe("http://store.test/about-us");
+    });
+
+    it("never opens a cart or checkout address just to look for a rule", async () => {
+      for (const path of ["/checkout/", "/checkout/success/", "/cart/c/86cb100a-a24d-40b8-980c-4d2907cde3a3/?key=secret"]) {
+        const res = await ask(path);
+        expect(res.status, path).toBe(301);
+        expect(res.headers.get("location"), path).toBe(`http://store.test${path.replace(/\/(?=\?|$)/u, "")}`);
+      }
+      expect(astroFetch).not.toHaveBeenCalled();
+    });
+
+    it("never hands the site an address or method the boundary refuses", async () => {
+      // Refused without its slash too, so the site is not asked; the client is sent on to the refusal as before.
+      for (const path of ["/product/x/?dev-bypass=1", "/products/test%00/", "/products/a%2Fb/"]) {
+        expect((await ask(path)).status, path).toBe(301);
+      }
+      for (const [path, status] of [["/product/caf%C3%A9/", 404], ["/_emdash/admin/", 403], ["/api/unknown/", 404]] as const) {
+        expect((await ask(path)).status, path).toBe(status);
+      }
+      expect((await ask("/product/x/", { method: "POST" })).status).toBe(405);
+      expect(astroFetch).not.toHaveBeenCalled();
+    });
   });
 });
