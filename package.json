@@ -26,8 +26,8 @@
     "playgroundPlugins": {
       "payments": {
         "repository": "https://github.com/dinkuskit/payments.git",
-        "tag": "v0.6.0",
-        "commit": "8aa5e95b0e41ca9e830b69eb32241a4cac4f6a74"
+        "tag": "v0.6.1",
+        "commit": "fdc6ecbc90d747907986456a0e1d2eaa14b1e3f0"
       },
       "ship": {
         "repository": "https://github.com/dinkuskit/ship.git",
