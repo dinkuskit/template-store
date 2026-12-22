@@ -10,8 +10,9 @@ permissions:
   contents: read
 
 # A new push to a PR cancels that PR's older run, which no one waits on any more.
-# Pushes to main each get their own group, so a main run (and its playground
-# deploy) is never cancelled.
+# Pushes to main each get their own group, so every main commit finishes its own
+# checks. The production playground deploys from deploy-playground.yml, which only
+# ships a main commit whose Store verification passed here.
 concurrency:
   group: ci-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -210,7 +211,7 @@ jobs:
           node .github/scripts/assert-registry-build.mjs
 
   # Keeps the single "Store verification" check that reviewers, ClawSweeper
-  # and playground deployment wait on. It runs even when a job fails, so a
+  # and both playground deployments wait on. It runs even when a job fails, so a
   # failed shard shows as a failed check instead of a skipped (passing) one.
   verify:
     name: Store verification
@@ -230,8 +231,10 @@ jobs:
           test "$BROWSER" = success
           test "$REGISTRY" = success
 
-  # A build check that starts beside verification. Playground deployment below
-  # still waits for Store verification to pass.
+  # A build check that starts beside verification. The PR preview below still
+  # waits for Store verification to pass. deploy-playground.yml repeats these
+  # build steps for production; tests/workflows/deploy-playground.test.mjs keeps
+  # the two identical.
   build-playground:
     name: Playground build
     # Closed PR events only run preview cleanup (cleanup-playground-preview).
@@ -288,31 +291,23 @@ jobs:
             throw new Error("Generated playground Wrangler config still contains SESSION.");
           }
           NODE
-      # Upload only for an eligible deployment or this same-repository PR proof.
+      # Upload only for an eligible PR preview or the non-deploying proof below.
       # The manifest hash travels through a trusted job output, outside the artifact.
       - name: Package playground build
         id: pack
         if: >-
-          (vars.PLAYGROUND_DEPLOY_ENABLED == 'true' &&
-          (github.event_name == 'push' ||
-          (!github.event.pull_request.draft &&
-          !contains(github.event.pull_request.labels.*.name, 'verification-only') &&
-          github.event.pull_request.head.repo.full_name == github.repository))) ||
-          (github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          (github.event.pull_request.draft ||
+          github.event_name == 'push' ||
+          (github.event.pull_request.head.repo.full_name == github.repository &&
+          (vars.PLAYGROUND_DEPLOY_ENABLED == 'true' ||
+          github.event.pull_request.draft ||
           contains(github.event.pull_request.labels.*.name, 'verification-only')))
         run: node .github/scripts/playground-build-artifact.mjs pack
       - name: Upload playground build
         if: >-
-          (vars.PLAYGROUND_DEPLOY_ENABLED == 'true' &&
-          (github.event_name == 'push' ||
-          (!github.event.pull_request.draft &&
-          !contains(github.event.pull_request.labels.*.name, 'verification-only') &&
-          github.event.pull_request.head.repo.full_name == github.repository))) ||
-          (github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          (github.event.pull_request.draft ||
+          github.event_name == 'push' ||
+          (github.event.pull_request.head.repo.full_name == github.repository &&
+          (vars.PLAYGROUND_DEPLOY_ENABLED == 'true' ||
+          github.event.pull_request.draft ||
           contains(github.event.pull_request.labels.*.name, 'verification-only')))
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -321,36 +316,37 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 3
-      # Draft/verification-only PRs cannot deploy. Exercise the actual artifact
-      # service and Wrangler closure here instead; report this proof cost separately.
+      # Draft/verification-only PRs and pushes to main do not deploy from this
+      # workflow. Exercise the actual artifact service and Wrangler closure here
+      # instead; report this proof cost separately.
       # The artifact service can take a moment to list an upload from this same job,
       # so a first "Artifact not found" waits and tries once more before failing.
       - name: Download playground build for non-deploying proof
         id: proof_download
         continue-on-error: true
         if: >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
+          (github.event_name == 'push' ||
+          (github.event.pull_request.head.repo.full_name == github.repository &&
           (github.event.pull_request.draft ||
-          contains(github.event.pull_request.labels.*.name, 'verification-only'))
+          contains(github.event.pull_request.labels.*.name, 'verification-only'))))
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ steps.pack.outputs.artifact_name }}
           path: .artifacts/playground-ci-downloaded
       - name: Wait for the artifact service to list the upload
         if: >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
+          (github.event_name == 'push' ||
+          (github.event.pull_request.head.repo.full_name == github.repository &&
           (github.event.pull_request.draft ||
-          contains(github.event.pull_request.labels.*.name, 'verification-only')) &&
+          contains(github.event.pull_request.labels.*.name, 'verification-only')))) &&
           steps.proof_download.outcome == 'failure'
         run: sleep 20
       - name: Download playground build for non-deploying proof, second try
         if: >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
+          (github.event_name == 'push' ||
+          (github.event.pull_request.head.repo.full_name == github.repository &&
           (github.event.pull_request.draft ||
-          contains(github.event.pull_request.labels.*.name, 'verification-only')) &&
+          contains(github.event.pull_request.labels.*.name, 'verification-only')))) &&
           steps.proof_download.outcome == 'failure'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -358,10 +354,10 @@ jobs:
           path: .artifacts/playground-ci-downloaded
       - name: Verify restored playground without deployment
         if: >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
+          (github.event_name == 'push' ||
+          (github.event.pull_request.head.repo.full_name == github.repository &&
           (github.event.pull_request.draft ||
-          contains(github.event.pull_request.labels.*.name, 'verification-only'))
+          contains(github.event.pull_request.labels.*.name, 'verification-only'))))
         env:
           PLAYGROUND_MANIFEST_SHA: ${{ steps.pack.outputs.manifest_sha256 }}
           PLAYGROUND_PRODUCER_ATTEMPT: ${{ steps.pack.outputs.producer_attempt }}
@@ -376,22 +372,23 @@ jobs:
   # Cloudflare uploads stay off until the owner approves the one-time
   # Cloudflare setup and sets the PLAYGROUND_DEPLOY_ENABLED variable. The
   # token lives only in the `playground` environment. By the owner's choice
-  # (2026-10-10) that environment has no required reviewer: pushes to main
-  # deploy on their own, same-repository pull requests get preview links on
-  # their own unless draft or labeled verification-only; fork pull requests never run
-  # this job. Verification-only PRs also skip preview cleanup. Preview URLs use
-  # Cloudflare Worker Previews on pr-N.playground.dinkuskit.com.
+  # (2026-10-10) that environment has no required reviewer: same-repository pull
+  # requests get preview links on their own unless draft or labeled
+  # verification-only; fork pull requests never run this job. Verification-only
+  # PRs also skip preview cleanup. Preview URLs use Cloudflare Worker Previews on
+  # pr-N.playground.dinkuskit.com. Pushes to main never deploy here:
+  # deploy-playground.yml batches them into scheduled production deploys.
   deploy-playground:
     name: Playground deployment
-    # Never deploy or preview code that has not passed Store verification.
+    # Never preview code that has not passed Store verification.
     needs: [verify, build-playground]
     if: >-
       vars.PLAYGROUND_DEPLOY_ENABLED == 'true' &&
-      (github.event_name == 'push' ||
-      (github.event.action != 'closed' &&
+      github.event_name == 'pull_request' &&
+      github.event.action != 'closed' &&
       !github.event.pull_request.draft &&
       !contains(github.event.pull_request.labels.*.name, 'verification-only') &&
-      github.event.pull_request.head.repo.full_name == github.repository))
+      github.event.pull_request.head.repo.full_name == github.repository
     environment: playground
     permissions:
       contents: read
@@ -579,17 +576,6 @@ jobs:
               -F "body=@${body_file}" --jq .html_url)"
           fi
           echo "::notice title=Playground preview comment::${url}"
-      - name: Deploy main playground
-        if: github.event_name == 'push'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PLAYGROUND_API_TOKEN }}
-        # --keep-vars keeps the sandbox checkout settings set on the Worker
-        # (README "Playground"); without it every main deploy erases them.
-        run: >-
-          pnpm exec wrangler deploy
-          --config dist/server/wrangler.json
-          --keep-vars
-          --message "${{ steps.commits.outputs.message }}"
 
   cleanup-playground-preview:
     name: Delete closed PR playground preview

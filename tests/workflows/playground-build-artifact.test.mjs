@@ -9,7 +9,8 @@ import { packBuild, restoreBuild } from "../../.github/scripts/playground-build-
 
 const source = new URL("../../", import.meta.url);
 const controlFiles = [
-  ".github/scripts/playground-build-artifact.mjs", ".github/workflows/ci.yml", ".nvmrc", "package.json",
+  ".github/scripts/playground-build-artifact.mjs", ".github/workflows/ci.yml",
+  ".github/workflows/deploy-playground.yml", ".nvmrc", "package.json",
   "pnpm-lock.yaml", "pnpm-workspace.yaml", "astro.playground.config.mjs", "wrangler.playground.jsonc",
   "scripts/prepare-source-deps.mjs", "scripts/prepare-playground-plugins.mjs", "scripts/lib/paired-commerce.mjs",
   "src/features/commerce-profile/profiles.mjs", "src/features/playground-plugins/registry-plugins.mjs",
@@ -77,6 +78,20 @@ test("restore binds repository, source, run, attempt, event, workflow and toolch
   assert.throws(() => f.restore(restoredToolchain, { GITHUB_RUN_ID: "124" }), /inputs differ/u);
   assert.throws(() => f.restore(restoredToolchain), /clean checkout/u);
   assert.equal(existsSync(join(f.root, "restored/dist")), false);
+});
+
+test("scheduled and manual production builds hand off to their own run only", (t) => {
+  const f = fixture(t);
+  Object.assign(f.env, { GITHUB_EVENT_NAME: "schedule", SOURCE_PR_NUMBER: "0",
+    GITHUB_WORKFLOW_REF: "dinkuskit/template-store/.github/workflows/deploy-playground.yml@refs/heads/main" });
+  const { manifestSha256 } = f.pack();
+  for (const overrides of [{ GITHUB_EVENT_NAME: "workflow_dispatch" }, { GITHUB_RUN_ID: "124" },
+    { GITHUB_WORKFLOW_REF: "dinkuskit/template-store/.github/workflows/ci.yml@refs/heads/main" }]) {
+    assert.throws(() => f.restore(manifestSha256, overrides), /inputs differ/u);
+  }
+  assert.throws(() => f.restore(manifestSha256, { GITHUB_EVENT_NAME: "issue_comment" }));
+  f.restore(manifestSha256);
+  assert.equal(existsSync(join(f.root, "restored/dist/server/entry.mjs")), true);
 });
 
 test("external trusted manifest hash is mandatory and checked before manifest parsing", (t) => {
@@ -171,7 +186,7 @@ function stepAllowed(name, { event = "pull_request", draft = false, sameRepo = t
 }
 test("artifact work is admitted only for a consumer or explicit same-repository proof", () => {
   const cases = [
-    [{ event: "push" }, true, false], [{ event: "push", enabled: false }, false, false],
+    [{ event: "push" }, true, true], [{ event: "push", enabled: false }, true, true],
     [{}, true, false], [{ enabled: false }, false, false],
     [{ sameRepo: false }, false, false], [{ sameRepo: false, draft: true }, false, false],
     [{ draft: true, enabled: false }, true, true], [{ labels: ["Verification-Only"], enabled: false }, true, true],
@@ -186,6 +201,8 @@ test("the same-job proof download waits and tries once more only after a first m
   for (const step of retry) {
     assert.equal(stepAllowed(step, { draft: true, enabled: false }), false, `${step} skips after a first download that worked`);
     assert.equal(stepAllowed(step, { draft: true, enabled: false, firstDownload: "failure" }), true, `${step} runs after a first miss`);
+    assert.equal(stepAllowed(step, { event: "push" }), false, `${step} skips on main after a first download that worked`);
+    assert.equal(stepAllowed(step, { event: "push", firstDownload: "failure" }), true, `${step} runs on main after a first miss`);
     assert.equal(stepAllowed(step, { firstDownload: "failure" }), false, `${step} never runs for a deploying PR`);
     assert.equal(stepAllowed(step, { sameRepo: false, draft: true, firstDownload: "failure" }), false, `${step} never runs for a fork`);
   }
@@ -195,7 +212,7 @@ test("the same-job proof download waits and tries once more only after a first m
   assert.doesNotMatch(second, /continue-on-error/u, "a second miss fails the job");
   assert.match(second, /name: \$\{\{ steps\.pack\.outputs\.artifact_name \}\}/u);
 });
-test("consumer uses trusted producer outputs and keeps config verification, source stamps and keep-vars", () => {
+test("consumer uses trusted producer outputs and keeps config verification and source stamps", () => {
   const producer = jobBody("build-playground"); const consumer = jobBody("deploy-playground");
   assert.match(producer, /include-hidden-files: true/u);
   assert.match(producer, /retention-days: 3/u);
@@ -203,6 +220,6 @@ test("consumer uses trusted producer outputs and keeps config verification, sour
   assert.match(consumer, /PLAYGROUND_MANIFEST_SHA: \$\{\{ needs\.build-playground\.outputs\.manifest-sha256 \}\}/u);
   assert.match(consumer, /PLAYGROUND_PRODUCER_ATTEMPT: \$\{\{ needs\.build-playground\.outputs\.producer-attempt \}\}/u);
   assert.match(consumer, /pnpm verify:playground-config/u);
-  assert.match(consumer, /Record source commits/u); assert.match(consumer, /--keep-vars/u);
+  assert.match(consumer, /Record source commits/u);
   assert.doesNotMatch(consumer, /pnpm prepare:sources|astro build|Remove unused Astro session binding/u);
 });
