@@ -134,6 +134,9 @@ export function starterBuildConfig(store) {
   if (Object.hasOwn(store.vars ?? {}, "EMDASH_ENCRYPTION_KEY")) {
     throw new Error("EMDASH_ENCRYPTION_KEY must not be in vars: it is a secret, and a variable would replace the Worker's saved key");
   }
+  if (Object.hasOwn(store.vars ?? {}, "DINKUS_BOOTSTRAP_TOKEN")) {
+    throw new Error("DINKUS_BOOTSTRAP_TOKEN must not be in vars: anyone who can read the file could take the admin account");
+  }
   for (const [kept, what] of [
     // Wrangler finds a database by binding or by name, whichever comes first.
     [store.d1_databases.filter((entry) => entry.binding === "DB" || entry.database_name === "DB").length === 1, "exactly one D1 database called DB"],

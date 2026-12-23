@@ -11,6 +11,7 @@
   "workers_dev": true,
   "preview_urls": false,
   "vars": {
+    // Until you have an admin account, only the one-time link `pnpm run deploy` shows you opens the admin.
     "DINKUS_EMDASH_ADMIN_ENABLED": "1"
   },
   // Every deploy keeps the Worker's saved key, or fails if it has none.

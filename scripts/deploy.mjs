@@ -1,7 +1,7 @@
 // `pnpm run deploy`: this store, live on the owner's own Cloudflare account. Safe to run again: it reuses what
 // wrangler.jsonc records, creates only what is missing, and never replaces the store's encryption key.
 import { spawn as spawnChild } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import ts from "typescript";
 import { registryBuildEnv, starterBuildConfig } from "./build-registry.mjs";
 import { registryConfigPath } from "./registry-access.mjs";
-import { decideKeyAction, DeployStop, holdSignals, KEY_NAME, localSecrets, readLocalKey, withCleanup, withSecretsFile, workerKeyState } from "./lib/deploy-key.mjs";
+import { decideKeyAction, DeployStop, holdSignals, KEY_NAME, localSecrets, readLocalKey, SETUP_TOKEN_NAME, withCleanup, withSecretsFile, workerKeyState } from "./lib/deploy-key.mjs";
 import { cloudflareAccount, commandRunner, needsWorkersPaid, pinnedWrangler, readStoreConfig, saveStoreBinding, saveStoreConfig, STORE_CONFIG } from "./lib/deploy-wrangler.mjs";
 
 export const HELP = `Usage: pnpm run deploy [options]
@@ -125,10 +125,19 @@ async function storedKeyIds(cloudflare) {
   return rows.map(({ kid }) => kid);
 }
 
-async function hasTable(cloudflare, table) {
-  const [row] = await cloudflare.query(`SELECT count(*) AS found FROM sqlite_master WHERE type IN ('table', 'view') AND lower(name) = '${table}'`);
+async function anyRows(cloudflare, from) {
+  const [row] = await cloudflare.query(`SELECT count(*) AS found FROM ${from}`);
   if (!Number.isInteger(row?.found)) throw new DeployStop("Could not read the store's database, so nothing was deployed.");
   return row.found > 0;
+}
+
+const hasTable = (cloudflare, table) => anyRows(cloudflare, `sqlite_master WHERE type IN ('table', 'view') AND lower(name) = '${table}'`);
+
+/** Whether the first person to finish EmDash's setup would still get the admin account. */
+async function adminUnclaimed(cloudflare, vars) {
+  // The same two switches as src/features/security/bootstrap-gate.ts.
+  if (vars.DINKUS_EMDASH_ADMIN_ENABLED !== "1" || vars.DINKUS_REGISTRY_ACCESS_ENABLED === "1") return false;
+  return !(await hasTable(cloudflare, "users") && await anyRows(cloudflare, "users"));
 }
 
 /**
@@ -257,9 +266,12 @@ async function askInTerminal(question) {
   try { return /^y(?:es)?$/i.test((await prompt.question(question)).trim()); } finally { prompt.close(); }
 }
 
+/** Shows a secret to the person at the terminal, or is null when there is none: a CI log or a file would keep it. */
+const ownTerminal = (env) => (process.stdin.isTTY && process.stdout.isTTY && !env.CI ? (line) => { process.stdout.write(`${line}\n`); } : null);
+
 /** One deploy. Throws DeployStop when it stops on purpose; the options after `argv` are for tests. */
 export async function runDeploy({
-  argv, root, env = process.env, log = console.log, ask = askInTerminal, fetch = globalThis.fetch, spawn = spawnChild,
+  argv, root, env = process.env, log = console.log, ask = askInTerminal, showSecret = ownTerminal(env), fetch = globalThis.fetch, spawn = spawnChild,
   wrangler = pinnedWrangler(root),
   prepareStep = ["pnpm", "run", "prepare:sources"], buildStep = ["pnpm", "exec", "astro", "build"],
 }) {
@@ -360,8 +372,14 @@ export async function runDeploy({
   await refuseDoublePlugins(cloudflare, serverDir);
   const databaseId = recordedId(buildConfig, DATABASE);
   const action = await keyAction({ localKey, cloudflare, workerKey: await readWorkerKey(cloudflare, name, databaseId), hasDatabase: true });
-  const deployed = action === "upload"
-    ? await withSecretsFile(localKey, (file) => cloudflare.deploy(name, file))
+  const unclaimed = await adminUnclaimed(cloudflare, buildConfig.vars);
+  // Made anew on each deploy until there is an admin, and kept nowhere but in the Worker and on the owner's screen.
+  const setupToken = unclaimed && showSecret ? randomBytes(32).toString("hex") : null;
+  if (setupToken) secrets.add(setupToken);
+  // Wrangler keeps every saved secret the file does not name, so the key is in it only when it is uploaded.
+  const uploads = { ...(action === "upload" ? { [KEY_NAME]: localKey } : {}), ...(setupToken ? { [SETUP_TOKEN_NAME]: setupToken } : {}) };
+  const deployed = Object.keys(uploads).length > 0
+    ? await withSecretsFile(uploads, (file) => cloudflare.deploy(name, file))
     : await cloudflare.deploy(name);
   if (deployed.status !== 0) {
     throw new DeployStop(needsWorkersPaid(`${deployed.stdout}\n${deployed.stderr}`)
@@ -379,7 +397,15 @@ export async function runDeploy({
   }
 
   log(`\nYour store is live: ${siteUrl}`);
-  log(`First time? Create your admin account now, before anyone else does: ${siteUrl}/_emdash/admin`);
+  if (setupToken) {
+    log("Create your admin account: paste this link into your browser's address bar. Nobody can make one without it.");
+    showSecret(`  ${siteUrl}/_emdash/admin?setup=${setupToken}`);
+    log("Keep the link to yourself. It stops working once your account exists; a new deploy before then replaces it.");
+  } else if (unclaimed) {
+    log("The admin has no account yet, and opens only with a one-time setup link. Run `pnpm run deploy` yourself in a terminal to get a new one.");
+  } else {
+    log(`Your admin: ${siteUrl}/_emdash/admin`);
+  }
   log(`Commit ${STORE_CONFIG}, so the next deploy finds this store's data.`);
   log(backup);
 }

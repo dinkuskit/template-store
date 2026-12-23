@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { parseEnv, stripVTControlCharacters } from "node:util";
 
 export const KEY_NAME = "EMDASH_ENCRYPTION_KEY";
+/** The secret in the owner's one-time setup link, which src/features/security/bootstrap-gate.ts checks. */
+export const SETUP_TOKEN_NAME = "DINKUS_BOOTSTRAP_TOKEN";
 const KEY_PREFIX = "emdash_enc_v1_";
 const KEY_PATTERN = /^emdash_enc_v1_[A-Za-z0-9_-]{43}$/;
 const KID_PATTERN = /^[0-9a-f]{8}$/;
@@ -156,14 +158,14 @@ export async function holdSignals(work) {
   });
 }
 
-/** Gives `use` the path of a private one-key file for `wrangler deploy --secrets-file`, gone when `use` ends. */
-export async function withSecretsFile(value, use) {
+/** Gives `use` the path of a private file with these secrets for `wrangler deploy --secrets-file`, gone when `use` ends. */
+export async function withSecretsFile(secrets, use) {
   let directory;
   return withCleanup(() => { if (directory) rmSync(directory, { recursive: true, force: true }); }, async () => {
     directory = mkdtempSync(join(tmpdir(), "dinkus-deploy-"));
     chmodSync(directory, 0o700);
     const file = join(directory, "secrets.json");
-    writeFileSync(file, JSON.stringify({ [KEY_NAME]: value }), { mode: 0o600, flag: "wx" });
+    writeFileSync(file, JSON.stringify(secrets), { mode: 0o600, flag: "wx" });
     return use(file);
   });
 }

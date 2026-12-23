@@ -63,6 +63,8 @@ export function deployStore({ parent = tmpdir() } = {}) {
 
   const account = () => JSON.parse(readFileSync(accountFile, "utf8"));
   const output: string[] = [];
+  /** What only the person at the terminal saw. */
+  const shown: string[] = [];
   /** Cloudflare's API as the deploy reads it. */
   const api = async (url: string | URL | Request, init?: RequestInit) => {
     expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${API_TOKEN}`);
@@ -79,7 +81,7 @@ export function deployStore({ parent = tmpdir() } = {}) {
     throw new Error(`unexpected request: ${pathname}`);
   };
   return {
-    root, temp, output, account, api,
+    root, temp, output, shown, account, api,
     changeAccount(change: (state: ReturnType<typeof account>) => void) {
       const state = account();
       change(state);
@@ -97,7 +99,7 @@ export function deployStore({ parent = tmpdir() } = {}) {
     config: () => JSON.parse(readFileSync(join(root, "wrangler.jsonc"), "utf8").replace(/^\s*\/\/.*$/gm, "")),
     /** The Wrangler commands of the latest run, without the --config and --env= they all have. */
     commands: () => account().calls.map(({ argv }: { argv: string[] }) => argv.filter((arg, index) => arg !== "--env=" && arg !== "--config" && argv[index - 1] !== "--config").join(" ")),
-    forgetCalls() { this.changeAccount((state) => { state.calls = []; }); output.length = 0; },
+    forgetCalls() { this.changeAccount((state) => { state.calls = []; }); output.length = 0; shown.length = 0; },
     async deploy(argv: string[] = ["--yes"], options: Record<string, unknown> = {}) {
       const { env, ...rest } = options as { env?: Record<string, string> };
       try {
@@ -107,6 +109,7 @@ export function deployStore({ parent = tmpdir() } = {}) {
           wrangler: [process.execPath, FAKE_WRANGLER], prepareStep: [process.execPath, "--version"], buildStep: [process.execPath, "build.mjs"], spawn: spawnFast,
           fetch: api,
           ask: async () => null,
+          showSecret: (line: string) => { shown.push(line); },
           ...rest,
         });
         return null;

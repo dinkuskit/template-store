@@ -4,6 +4,7 @@ import {
   createScheduledHandler as createEmDashScheduledHandler,
   PluginBridge,
 } from "@emdash-cms/cloudflare/worker";
+import { bootstrapGate } from "./features/security/bootstrap-gate.js";
 import {
   applySecurityHeaders,
   applyWorkerAnswerHeaders,
@@ -200,10 +201,17 @@ export default {
       return createErrorResponse(check.status, check.reason ?? "Forbidden", {}, env);
     }
 
-    // 5. Delegate to Astro Cloudflare server handler
+    // 5. Until the owner has an admin account, only their setup link opens the admin and setup
+    const locked = await bootstrapGate(request, env);
+    if (locked) {
+      applyWorkerAnswerHeaders(locked.headers, env);
+      return locked;
+    }
+
+    // 6. Delegate to Astro Cloudflare server handler
     const response = await fetchAstro(request, env, ctx);
 
-    // 6. Enforce security response headers
+    // 7. Enforce security response headers
     const mutableResponse = new Response(response.body, response);
     applySecurityHeaders(mutableResponse.headers, env);
     return mutableResponse;

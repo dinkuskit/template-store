@@ -78,22 +78,22 @@ function answerTo(argv, env) {
     account.devVarsAtDeploy = existsSync(`${dirname(flag("--config"))}/.dev.vars`);
     const worker = account.workers[config.name];
     const secretsFile = flag("--secrets-file");
+    const uploaded = secretsFile ? JSON.parse(readFileSync(secretsFile, "utf8")) : {};
     if (secretsFile) {
-      const uploaded = JSON.parse(readFileSync(secretsFile, "utf8"));
-      account.secretsFile = {
-        path: secretsFile, mode: statSync(secretsFile).mode & 0o777, directoryMode: statSync(dirname(secretsFile)).mode & 0o777,
-        names: Object.keys(uploaded), sha256: createHash("sha256").update(uploaded.EMDASH_ENCRYPTION_KEY).digest("hex"),
-      };
+      const hashed = Object.fromEntries(Object.entries(uploaded).map(([name, value]) => [name, createHash("sha256").update(value).digest("hex")]));
+      account.secretsFile = { path: secretsFile, mode: statSync(secretsFile).mode & 0o777, directoryMode: statSync(dirname(secretsFile)).mode & 0o777, hashed };
       // A careless tool that echoes what it was given: the deploy command must hide it.
-      said.stdout += `debug: ${uploaded.EMDASH_ENCRYPTION_KEY}\n`;
-      said.stderr += `debug: ${uploaded.EMDASH_ENCRYPTION_KEY}\n`;
+      for (const value of Object.values(uploaded)) {
+        said.stdout += `debug: ${value}\n`;
+        said.stderr += `debug: ${value}\n`;
+      }
       if (account.hangOnDeploy) end(null);
-      if (account.deployError) refuse(account.deployError);
-      account.workers[config.name] = { secrets: { ...worker?.secrets, EMDASH_ENCRYPTION_KEY: account.secretsFile.sha256 } };
-    } else {
-      if (account.deployError) refuse(account.deployError);
-      if (!worker?.secrets.EMDASH_ENCRYPTION_KEY) refuse("The following required secrets have not been set: EMDASH_ENCRYPTION_KEY");
     }
+    if (account.deployError) refuse(account.deployError);
+    // Wrangler keeps the Worker's saved secrets that the file does not name.
+    const secrets = { ...worker?.secrets, ...(secretsFile ? account.secretsFile.hashed : {}) };
+    if (!secrets.EMDASH_ENCRYPTION_KEY) refuse("The following required secrets have not been set: EMDASH_ENCRYPTION_KEY");
+    account.workers[config.name] = { ...worker, secrets };
     account.workers[config.name].bindings = [{ type: "d1", name: "DB", id: config.d1_databases[0].database_id }];
     answer(`Uploaded ${config.name}\nDeployed ${config.name} triggers${account.silentDeploy ? "" : `\nCurrent Version ID: ${randomUUID()}`}`);
   }

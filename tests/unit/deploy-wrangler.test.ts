@@ -174,7 +174,7 @@ describe("the pinned Wrangler", () => {
     expect(without.stderr).toContain("required secrets have not been set: EMDASH_ENCRYPTION_KEY");
     expect(requests.some(({ method }) => method !== "GET")).toBe(false);
 
-    const first = await withSecretsFile(testKey(1), (file: string) => cloudflare.deploy("camp-shop", file));
+    const first = await withSecretsFile({ EMDASH_ENCRYPTION_KEY: testKey(1) }, (file: string) => cloudflare.deploy("camp-shop", file));
     expect(first).toMatchObject({ status: 0, stdout: expect.stringContaining(`Current Version ID: ${VERSION_ID}`) });
     expect(uploaded()).toEqual([{ name: "EMDASH_ENCRYPTION_KEY", type: "secret_text", text: testKey(1) }]);
 
@@ -184,6 +184,13 @@ describe("the pinned Wrangler", () => {
     expect(second.status).toBe(0);
     expect(uploaded()).toEqual([{ name: "EMDASH_ENCRYPTION_KEY", type: "inherit" }]);
     expect(lines.join("\n")).not.toContain(testKey(1));
+
+    // A new setup link on a store that has its key: only the link's token is sent, and Cloudflare is asked to keep the rest.
+    const metadata = () => JSON.parse(requests.filter(({ body }) => body.includes("\"main_module\"")).at(-1)!.body.match(/\r\n\r\n(\{"main_module".*?\})\r\n/)![1]!);
+    const token = "0123456789abcdef".repeat(4);
+    expect((await withSecretsFile({ DINKUS_BOOTSTRAP_TOKEN: token }, (file: string) => cloudflare.deploy("camp-shop", file))).status).toBe(0);
+    expect(metadata().bindings).toEqual([{ name: "EMDASH_ENCRYPTION_KEY", type: "inherit" }, { name: "DINKUS_BOOTSTRAP_TOKEN", type: "secret_text", text: token }]);
+    expect(metadata().keep_bindings).toEqual(expect.arrayContaining(["secret_text"]));
 
     answers[`POST ${base}/workers/scripts/camp-shop/versions`] = { error: { code: 10195, message: "In order to use Dynamic Workers, you must switch to a paid plan at https://dash.cloudflare.com/x/workers/plans." }, status: 403 };
     const refused = await cloudflare.deploy("camp-shop");

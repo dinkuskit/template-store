@@ -49,7 +49,7 @@ describe("a first deploy", () => {
     expect(readFileSync(join(store.root, "wrangler.jsonc"), "utf8")).toContain("// Every deploy keeps the Worker's saved key");
 
     expect(account.workers["camp-shop"].secrets.EMDASH_ENCRYPTION_KEY).toBe(sha256(ONE));
-    expect(account.secretsFile).toMatchObject({ mode: 0o600, directoryMode: 0o700, names: ["EMDASH_ENCRYPTION_KEY"] });
+    expect(account.secretsFile).toMatchObject({ mode: 0o600, directoryMode: 0o700, hashed: { EMDASH_ENCRYPTION_KEY: sha256(ONE), DINKUS_BOOTSTRAP_TOKEN: expect.any(String) } });
     expect(account.secretsFile.path.startsWith(store.root)).toBe(false);
     expect(existsSync(account.secretsFile.path)).toBe(false);
     expect(account.devVarsAtDeploy).toBe(false);
@@ -103,6 +103,7 @@ describe("a first deploy", () => {
     const good = readFileSync(join(store.root, "wrangler.jsonc"), "utf8");
     for (const [from, to, problem] of [
       ["\"DINKUS_EMDASH_ADMIN_ENABLED\": \"1\"", `"EMDASH_ENCRYPTION_KEY": "${ONE}"`, "must not be in vars"],
+      ["\"DINKUS_EMDASH_ADMIN_ENABLED\": \"1\"", "\"DINKUS_BOOTSTRAP_TOKEN\": \"x\"", "must not be in vars"],
       ["[\"EMDASH_ENCRYPTION_KEY\"]", "[]", "secrets.required"],
       ["\"LOADER\"", "\"OTHER\"", "LOADER"],
       ["[\"nodejs_compat\"]", "[]", "nodejs_compat"],
@@ -128,7 +129,93 @@ describe("a first deploy", () => {
     const path = join(store.root, "wrangler.jsonc");
     writeFileSync(path, readFileSync(path, "utf8").replace("\"vars\": {", "\"vars\": {\n\"EMDASH_SITE_URL\": \"https://shop.example.test/\","));
     expect(await store.deploy(["--yes"], none)).toBeNull();
-    expect(said()).toContain("https://shop.example.test/_emdash/admin");
+    expect(store.shown.join()).toContain("https://shop.example.test/_emdash/admin?setup=");
+  });
+});
+
+describe("the one-time setup link", () => {
+  const LINK = /^ {2}https:\/\/camp-shop\.camp\.workers\.dev\/_emdash\/admin\?setup=([0-9a-f]{64})$/;
+  const token = () => store.shown.join("\n").match(LINK)?.[1] ?? "none";
+  const saved = () => store.account().workers["camp-shop"].secrets;
+
+  it("is the Worker's own secret, shown only to the person at the terminal", async () => {
+    expect(await store.deploy()).toBeNull();
+    expect(store.shown).toHaveLength(1);
+    expect(saved().DINKUS_BOOTSTRAP_TOKEN).toBe(sha256(token()));
+    expect(store.account().secretsFile.mode).toBe(0o600);
+    expect(existsSync(store.account().secretsFile.path)).toBe(false);
+    // Not in anything the command logs, though the fake Wrangler prints it, nor in a file or a command line.
+    expect(said()).not.toContain(token());
+    expect(JSON.stringify(store.account())).not.toContain(token());
+    for (const path of store.projectFiles()) expect(readFileSync(path, "utf8"), path).not.toContain(token());
+  });
+
+  it("is replaced by the next deploy while there is no user, without uploading the key again", async () => {
+    // EmDash makes its tables on the first visit, long before anyone has an account.
+    await store.deploy();
+    const first = token();
+    store.live("CREATE TABLE users (id TEXT PRIMARY KEY)");
+    store.forgetCalls();
+    store.setKey(TWO);
+    expect(await store.deploy([])).toBeNull();
+    expect(token()).not.toBe(first);
+    expect(Object.keys(store.account().secretsFile.hashed)).toEqual(["DINKUS_BOOTSTRAP_TOKEN"]);
+    expect(saved()).toEqual({ EMDASH_ENCRYPTION_KEY: sha256(ONE), DINKUS_BOOTSTRAP_TOKEN: sha256(token()) });
+  });
+
+  it("is not made for a store that has a user", async () => {
+    await store.deploy();
+    store.live("CREATE TABLE users (id TEXT PRIMARY KEY); INSERT INTO users VALUES ('owner')");
+    const before = saved();
+    store.forgetCalls();
+    expect(await store.deploy([])).toBeNull();
+    expect(deploys()).toEqual(["deploy --no-experimental-provision"]);
+    expect(store.shown).toEqual([]);
+    expect(saved()).toEqual(before);
+    expect(said()).toContain("Your admin: https://camp-shop.camp.workers.dev/_emdash/admin");
+  });
+
+  it("is not made where a log would keep it: the store stays locked and says how to get one", async () => {
+    expect(await store.deploy(["--yes"], { showSecret: null })).toBeNull();
+    expect(saved()).toEqual({ EMDASH_ENCRYPTION_KEY: sha256(ONE) });
+    expect(said()).toContain("The admin has no account yet, and opens only with a one-time setup link");
+    // The default: the tests have no terminal.
+    store.forgetCalls();
+    expect(await store.deploy([], { showSecret: undefined })).toBeNull();
+    expect(saved()).toEqual({ EMDASH_ENCRYPTION_KEY: sha256(ONE) });
+    // A deploy without a terminal leaves the link the owner already has.
+    await store.deploy();
+    const { DINKUS_BOOTSTRAP_TOKEN } = saved();
+    await store.deploy([], { showSecret: null });
+    expect(saved().DINKUS_BOOTSTRAP_TOKEN).toBe(DINKUS_BOOTSTRAP_TOKEN);
+  });
+
+  it("is not made behind Cloudflare Access or with the admin off", async () => {
+    const path = join(store.root, "wrangler.jsonc");
+    const good = readFileSync(path, "utf8");
+    const on = "\"DINKUS_EMDASH_ADMIN_ENABLED\": \"1\"";
+    for (const vars of [`${on}, "DINKUS_REGISTRY_ACCESS_ENABLED": "1", "DINKUS_REGISTRY_ACCESS_TEAM_DOMAIN": "camp.cloudflareaccess.com"`, on.replace("\"1\"", "\"0\"")]) {
+      store.remove();
+      store = deployStore();
+      writeFileSync(join(store.root, "wrangler.jsonc"), good.replace(on, vars));
+      expect(await store.deploy(), said()).toBeNull();
+      expect(store.shown).toEqual([]);
+      expect(saved()).toEqual({ EMDASH_ENCRYPTION_KEY: sha256(ONE) });
+    }
+  });
+
+  it("stops the deploy when it is unclear whether there is a user", async () => {
+    await store.deploy();
+    store.live("CREATE VIEW users AS SELECT * FROM missing");
+    store.forgetCalls();
+    expect((await store.deploy())?.message).toContain("Could not read the store's database");
+    expect(deploys()).toEqual([]);
+  });
+
+  it("is not shown when the upload fails", async () => {
+    store.changeAccount((state) => { state.deployError = "Something else [code: 1]"; });
+    expect((await store.deploy())?.message).toContain("Wrangler could not deploy");
+    expect(store.shown).toEqual([]);
   });
 });
 
@@ -177,6 +264,7 @@ describe("login and account", () => {
 describe("another deploy", () => {
   it("creates nothing and leaves the Worker's key alone, even when .env has another", async () => {
     await store.deploy();
+    store.live("CREATE TABLE users (id TEXT PRIMARY KEY); INSERT INTO users VALUES ('owner')");
     const config = readFileSync(join(store.root, "wrangler.jsonc"), "utf8");
     store.forgetCalls();
     store.setKey(TWO);
@@ -388,7 +476,7 @@ describe("the key when the Worker is gone", () => {
     expect((await store.deploy())?.message).toContain("Restore your saved recovery key");
     store.setKey(ONE);
     expect(await store.deploy()).toBeNull();
-    expect(store.account().workers["camp-shop"].secrets).toEqual({ OTHER: "x", EMDASH_ENCRYPTION_KEY: sha256(ONE) });
+    expect(store.account().workers["camp-shop"].secrets).toMatchObject({ OTHER: "x", EMDASH_ENCRYPTION_KEY: sha256(ONE) });
   });
 
   it("ignores settings that are not encrypted, and stops at an encrypted one it cannot read", async () => {

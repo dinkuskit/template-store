@@ -128,11 +128,11 @@ describe("the secrets file", () => {
   const before = process.env.TMPDIR;
   afterEach(() => { process.env.TMPDIR = before; });
 
-  it("is private, holds the one key, and is gone on success and on failure", async () => {
+  it("is private, holds only what it was given, and is gone on success and on failure", async () => {
     process.env.TMPDIR = temp;
     for (const fails of [false, true]) {
       let seen = "";
-      const use = withSecretsFile(ONE, async (file: string) => {
+      const use = withSecretsFile({ EMDASH_ENCRYPTION_KEY: ONE }, async (file: string) => {
         seen = file;
         expect(file.startsWith(temp)).toBe(true);
         expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -150,7 +150,7 @@ describe("the secrets file", () => {
 
   it.each([["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const)("is gone after %s", async (signal, exitCode) => {
     const program = `import { withSecretsFile } from ${JSON.stringify(resolve("scripts/lib/deploy-key.mjs"))};
-      await withSecretsFile("synthetic", async (file) => { console.log(file); await new Promise((done) => setTimeout(done, 60_000)); });`;
+      await withSecretsFile({ NAME: "synthetic" }, async (file) => { console.log(file); await new Promise((done) => setTimeout(done, 60_000)); });`;
     const child = spawn(process.execPath, ["--input-type=module", "-e", program], { env: { ...process.env, TMPDIR: temp }, stdio: ["ignore", "pipe", "inherit"] });
     const file = await new Promise<string>((done) => child.stdout.once("data", (chunk) => done(String(chunk).trim())));
     expect(existsSync(file)).toBe(true);
