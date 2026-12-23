@@ -43,6 +43,8 @@
     "predev": "pnpm prepare:sources",
     "dev": "astro dev",
     "dev:fresh": "bash scripts/dev-fresh.sh",
+    "dev:reset": "rm -rf .artifacts/dev",
+    "deploy": "node scripts/deploy.mjs",
     "build:registry": "pnpm prepare:sources && node scripts/build-registry.mjs",
     "pretypecheck": "pnpm prepare:sources",
     "typecheck": "astro check",

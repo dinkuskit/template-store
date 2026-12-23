@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, posix, resolve } from "node:path";
 import { registryAccessOptions, registryConfigPath } from "./registry-access.mjs";
 
 import { commerceProfile } from "../src/features/commerce-profile/profiles.mjs";
@@ -54,7 +54,8 @@ export function assertBuildSource(env, checkoutRoot = root) {
     providerCommitStamp: { role: "observational", length: stamp.length, matchesCheckout: stamp === head } };
 }
 
-export function registryConfig(env) {
+/** The generated Worker config. `starter` is a store made by `pnpm run deploy`: workers.dev and admin on, key required. */
+export function registryConfig(env, { starter = false } = {}) {
   const resourceName = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
   const accountId = required(env, "CLOUDFLARE_ACCOUNT_ID", /^[a-f0-9]{32}$/i);
   const workerName = required(env, "DINKUS_WORKER_NAME", resourceName);
@@ -74,7 +75,7 @@ export function registryConfig(env) {
       siteUrl.port || siteUrl.pathname !== "/" || siteUrl.search || siteUrl.hash) {
     throw new Error("EMDASH_SITE_URL must be an HTTPS origin without credentials, port, path, query or fragment");
   }
-  const adminEnabled = env.DINKUS_EMDASH_ADMIN_ENABLED ?? "0";
+  const adminEnabled = env.DINKUS_EMDASH_ADMIN_ENABLED ?? (starter ? "1" : "0");
   if (adminEnabled !== "0" && adminEnabled !== "1") throw new Error("Invalid DINKUS_EMDASH_ADMIN_ENABLED");
   const accessOptions = registryAccessOptions(env);
   const emailFrom = storeEmailFrom(env, siteUrl.origin);
@@ -85,7 +86,7 @@ export function registryConfig(env) {
     main: "../../src/worker.ts",
     compatibility_date: "2026-10-07",
     compatibility_flags: ["nodejs_compat"],
-    workers_dev: false,
+    workers_dev: starter,
     preview_urls: false,
     vars: {
       DINKUS_COMMERCE_PROFILE: commerceProfile(env.DINKUS_COMMERCE_PROFILE).name,
@@ -107,6 +108,49 @@ export function registryConfig(env) {
     ratelimits: [{ name: "RATE_LIMITER", namespace_id: rateNamespace, simple: { limit: 120, period: 60 } }],
     // The store's Cloudflare sender (store-email-sender-20261122), sending from DINKUS_EMAIL_FROM.
     send_email: [{ name: "EMAIL" }],
+    // Wrangler then keeps the Worker's saved key on every deploy, or refuses to deploy without one.
+    ...(starter ? { secrets: { required: ["EMDASH_ENCRYPTION_KEY"] } } : {}),
+  };
+}
+
+/**
+ * The build config of a starter store, from its own root wrangler.jsonc (scripts/deploy.mjs). The owner's file wins:
+ * their routes and extra bindings stay. It is checked like a Registry store's variables, must keep what the store
+ * cannot run without, and its paths are rewritten for registryConfigPath.
+ */
+export function starterBuildConfig(store) {
+  const bound = (key, binding) => store[key]?.find?.((entry) => entry.binding === binding) ?? {};
+  const limiter = store.ratelimits?.find?.(({ name }) => name === "RATE_LIMITER");
+  const checked = registryConfig({
+    ...store.vars,
+    CLOUDFLARE_ACCOUNT_ID: store.account_id,
+    DINKUS_WORKER_NAME: store.name,
+    DINKUS_D1_DATABASE_NAME: bound("d1_databases", "DB").database_name,
+    DINKUS_D1_DATABASE_ID: bound("d1_databases", "DB").database_id,
+    DINKUS_R2_BUCKET_NAME: bound("r2_buckets", "MEDIA").bucket_name,
+    DINKUS_SESSION_KV_ID: bound("kv_namespaces", "SESSION").id,
+    DINKUS_RATE_LIMIT_NAMESPACE_ID: limiter?.namespace_id,
+  }, { starter: true });
+  if (Object.hasOwn(store.vars ?? {}, "EMDASH_ENCRYPTION_KEY")) {
+    throw new Error("EMDASH_ENCRYPTION_KEY must not be in vars: it is a secret, and a variable would replace the Worker's saved key");
+  }
+  for (const [kept, what] of [
+    // Wrangler finds a database by binding or by name, whichever comes first.
+    [store.d1_databases.filter((entry) => entry.binding === "DB" || entry.database_name === "DB").length === 1, "exactly one D1 database called DB"],
+    [store.secrets?.required?.includes("EMDASH_ENCRYPTION_KEY"), "secrets.required EMDASH_ENCRYPTION_KEY"],
+    [store.worker_loaders?.some(({ binding }) => binding === "LOADER"), "worker_loaders LOADER"],
+    [store.send_email?.some(({ name }) => name === "EMAIL"), "send_email EMAIL"],
+    [store.triggers?.crons?.includes("* * * * *"), "the one-minute cron trigger"],
+    [typeof store.main === "string", "main"],
+    [store.assets?.binding === "ASSETS" && store.assets.directory && store.assets.run_worker_first === true, "assets with binding ASSETS, a directory and run_worker_first"],
+  ]) if (!kept) throw new Error(`The store needs ${what}`);
+  const fromConfigPath = (path) => posix.join("../..", path);
+  return {
+    ...store,
+    $schema: checked.$schema,
+    main: fromConfigPath(store.main),
+    assets: { ...store.assets, directory: fromConfigPath(store.assets.directory) },
+    vars: { ...store.vars, ...checked.vars },
   };
 }
 
