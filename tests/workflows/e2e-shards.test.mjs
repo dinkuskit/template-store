@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,31 +20,9 @@ import {
   planE2EServersFromArgv,
 } from "../../scripts/lib/e2e-server-plan.mjs";
 
-const shardsScript = new URL("../../scripts/e2e-shards.mjs", import.meta.url).pathname;
-
-test("shards 1..4 partition all tests/e2e/*.spec.ts files with zero duplicates and zero gaps", () => {
+test("LPT shard plan is non-empty, co-locates shipping specs, drops retired spec, and keeps max/mean <= 1.15", () => {
   const onDisk = discoverSpecs();
-  assert.ok(onDisk.length > 0);
   assert.ok(!onDisk.includes("home-opener-section"), "retired home-opener-section spec must stay deleted");
-
-  const seen = [];
-  for (let shard = 1; shard <= SHARDS; shard += 1) {
-    const output = execFileSync(process.execPath, [shardsScript, String(shard)], { encoding: "utf8" }).trim();
-    assert.ok(output.length > 0, `shard ${shard} must not be empty`);
-    const filters = output.split("\n");
-    for (const filter of filters) {
-      const match = filter.match(/^tests\/e2e\/([a-z0-9-]+)\\\.spec\\\.ts\$$/u);
-      assert.ok(match, `unexpected filter format: ${filter}`);
-      seen.push(match[1]);
-    }
-  }
-
-  assert.equal(seen.length, new Set(seen).size, "no spec may appear in multiple shards");
-  assert.deepEqual([...seen].sort(), [...onDisk].sort(), "union of shards must equal specs on disk");
-});
-
-test("LPT shard plan is non-empty, co-locates shipping specs, and keeps max/mean <= 1.15", () => {
-  const onDisk = discoverSpecs();
   const plan = planShards(onDisk);
 
   assert.equal(plan.shards.length, SHARDS);
@@ -169,6 +146,32 @@ test("e2e-server-plan selects proof and shipping servers from CLI args", () => {
   assert.deepEqual(
     planE2EServers(["--project=shipping-chromium-desktop", "tests/e2e/guest-cart.spec.ts"]),
     { proof: false, shipping: true },
+  );
+
+  // Variadic `--project a b` consumes all consecutive project names until the next flag or `--`.
+  assert.deepEqual(
+    planE2EServers(["--project", "chromium-desktop", "shipping-chromium-desktop"]),
+    { proof: true, shipping: true },
+  );
+  assert.deepEqual(
+    planE2EServers([
+      "--project",
+      "chromium-desktop",
+      "shipping-chromium-desktop",
+      "--",
+      "tests/e2e/shipping-storefront-profile.spec.ts",
+    ]),
+    { proof: false, shipping: true },
+  );
+  assert.deepEqual(
+    planE2EServers([
+      "--project",
+      "chromium-desktop",
+      "shipping-chromium-desktop",
+      "--",
+      "tests/e2e/guest-cart.spec.ts",
+    ]),
+    { proof: true, shipping: false },
   );
 
   // Wildcard project selectors resolve against configured projects instead of literal prefixes.

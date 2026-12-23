@@ -161,9 +161,12 @@ export function parsePlaywrightArgs(args) {
       continue;
     }
     if (token === "--project") {
-      const value = args[index + 1];
-      if (typeof value === "string" && value.length > 0) {
-        projects.push(value);
+      // Playwright defines `--project <project-name...>` as variadic: consume all
+      // consecutive non-flag tokens until the next option or `--` separator.
+      while (index + 1 < args.length) {
+        const next = args[index + 1];
+        if (typeof next !== "string" || next.length === 0 || next.startsWith("-")) break;
+        projects.push(next);
         index += 1;
       }
       continue;

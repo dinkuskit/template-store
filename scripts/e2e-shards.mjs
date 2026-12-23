@@ -48,6 +48,7 @@ export const SPEC_DURATIONS = Object.freeze({
   "initial-variant-sellability": 6,
   "product-pages": 6,
   "review-pagination": 5,
+  "home-site-title": 4,
   "policy-publication": 4,
   "store-footer-contrast": 4,
   "cms-pages-and-redirects": 3,
