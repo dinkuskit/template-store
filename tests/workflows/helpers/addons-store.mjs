@@ -2,11 +2,13 @@
 // own `withEmDashRuntime`, runtime, migrations and `_plugin_state` on SQLite, its workerd sandbox, the pinned Commerce's
 // Registry build, and the store's checkout code. Tax and Coupons are the built checkouts DINKUS_PAIRED_TAX_DIR and
 // DINKUS_PAIRED_COUPONS_DIR name, or else the small plugins below, which answer in the same shape and keep their
-// answers and holds in the same plugin storage. Stood in: DinkusKit.com's Connect, and Payments' session and lookup,
-// which record the total Commerce asks them to charge.
+// answers and holds in the same plugin storage. The pinned Payments takes the store's own key and opens a payment page
+// for each checkout through @dinkuskit/host. Stood in: Stripe, by Payments' own test double, which keeps what each page
+// was asked to charge. Any other address fails.
 //
 // EmDash keeps loaded sandboxes for the life of the process, so each test file opens one store.
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -14,6 +16,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 
+import { pinnedPlugin } from "../../../packages/host/tests/integration/plugins.mjs";
+import { pairedHostPlugins } from "../../../scripts/lib/paired-host-plugins.mjs";
 import { pairedCommerceDescriptor, resolvePairedCommerceDir } from "../../../scripts/lib/paired-commerce.mjs";
 import { pairedCouponsDescriptor, resolvePairedCouponsDir } from "../../../scripts/lib/paired-coupons.mjs";
 import { pairedTaxDescriptor, resolvePairedTaxDir } from "../../../scripts/lib/paired-tax.mjs";
@@ -80,14 +84,14 @@ const { withEmDashRuntime } = await import("emdash/middleware");
 const { createSandboxRunner } = await import("@emdash-cms/sandbox-workerd/sandbox");
 const { saveMerchantStoreSettings } = await import("@dinkuskit/commerce");
 const { COMMERCE_REGISTRY_RUNTIME_ID: COMMERCE } = await import("../../../src/features/guest-cart/checkout-protocol.ts");
-const { addToServerCart, CART_COOKIE, startServerCheckout } = await import("../../../src/features/guest-cart/server-cart.ts");
+const { addToServerCart, CART_COOKIE, readServerCart } = await import("../../../src/features/guest-cart/server-cart.ts");
+const { startServerCheckout } = await import("../../../src/features/guest-cart/host-checkout.ts");
 const { loadServerCartPage } = await import("../../../src/features/guest-cart/server-view.ts");
 const { checkCoupons, couponBoxOn } = await import("../../../src/features/coupons/checkout.ts");
 const { COUPONS_RUNTIME_ID: COUPONS, COUPONS_SLUG, releaseCoupons } = await import("../../../src/features/coupons/index.ts");
 const { checkTax, TAX_RUNTIME_ID: TAX, TAX_SLUG } = await import("../../../src/features/tax/index.ts");
 const { callCommerceRoute } = await import("../../../src/features/playground/demo-registry-seed.ts");
 const { ensureCommerceStorageIndexes } = await import("../../../src/features/playground/demo-commerce-seed.ts");
-const { playgroundDinkusKitFetch, playgroundPluginSettingsKey } = await import("../../../src/features/playground-plugins/dinkuskit-stand-in.ts");
 
 export { CART_COOKIE, COMMERCE, COUPONS, COUPONS_SLUG, TAX, TAX_SLUG };
 export const ORIGIN = "https://store.example.test";
@@ -130,11 +134,16 @@ export const couponsPlugin = couponsDir ? built(await pairedCouponsDescriptor(co
   storage: { holds: { indexes: ["cart"] } }, routes: [post("checkout/answer"), post("checkout/release")],
 };
 const commercePlugin = built(await pairedCommerceDescriptor(commerceDir, COMMERCE), COMMERCE);
+const payments = await pinnedPlugin("payments");
+const [paymentsDescriptor] = await pairedHostPlugins({ DINKUS_PAIRED_PAYMENTS_DIR: join(payments.dir, ".host-build") });
+const PAYMENTS = paymentsDescriptor.id;
+const paymentsPlugin = built(paymentsDescriptor, PAYMENTS);
+const { fakeStripe, TEST_KEY } = await import(pathToFileURL(join(payments.dir, "tests/helpers/fake-stripe.ts")).href);
 
 /** A plugin's Registry bundle where an install leaves it, and its active `_plugin_state` row. */
 async function installFromRegistry(db, storage, plugin, slug) {
-  const { id, version, capabilities, allowedHosts, storage: collections, routes, hooks, code, adminPages: pages = [] } = plugin;
-  const files = { "manifest.json": JSON.stringify({ id, version, capabilities, allowedHosts, storage: collections, routes, hooks, admin: { pages } }), "backend.js": code };
+  const { id, version, capabilities, allowedHosts, storage: collections, routes, hooks, code, adminPages: pages = [], settingsSchema } = plugin;
+  const files = { "manifest.json": JSON.stringify({ id, version, capabilities, allowedHosts, storage: collections, routes, hooks, admin: { pages, ...(settingsSchema ? { settingsSchema } : {}) } }), "backend.js": code };
   for (const [name, text] of Object.entries(files)) {
     await storage.upload({ key: `registry/${id}/${version}/${name}`, body: Buffer.from(text), contentType: "application/octet-stream" });
   }
@@ -147,7 +156,7 @@ async function installFromRegistry(db, storage, plugin, slug) {
 
 /**
  * Opens the store with `mounts` in its config, Commerce and `installs` ([plugin, slug]) installed from the Registry, one
- * $80 and one $15 product for sale, and Payments connected.
+ * $80 and one $15 product for sale, $5 flat shipping, and the owner's Stripe key saved in Payments.
  */
 export async function openStore({ mounts = [], installs = [] }) {
   const dir = mkdtempSync(join(tmpdir(), "addons-store-"));
@@ -188,23 +197,18 @@ export async function openStore({ mounts = [], installs = [] }) {
     registry: "https://registry.example.test",
   });
 
-  const standIn = () => ({ EMDASH_SITE_URL: ORIGIN, DINKUS_CHECKOUT_ENABLED: "1", PAYMENTS_URL: "https://payments.dinkuskit.com",
-    PAYMENTS_STORE_KEY: `dk_store_${"k".repeat(43)}`, PAYMENTS_STRIPE_ACCOUNT_ID: "acct_TEST1" });
   process.env.EMDASH_SITE_URL = ORIGIN;
-  process.env.EMDASH_ENCRYPTION_KEY = await playgroundPluginSettingsKey(standIn());
-  const dinkusKit = playgroundDinkusKitFetch(realFetch, { env: standIn, origin: () => ORIGIN });
+  process.env.EMDASH_ENCRYPTION_KEY = `emdash_enc_v1_${randomBytes(32).toString("base64url")}`;
+  const stripe = fakeStripe();
   globalThis.fetch = async (input, init) => {
     const target = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     if (target.hostname === "127.0.0.1") return realFetch(input, init);
-    if (target.hostname !== "payments.dinkuskit.com") return dinkusKit(input, init);
-    if (target.pathname.endsWith("-binding")) {
-      return Response.json({ bindingRef: target.searchParams.get("bindingRef"), providerId: "stripe", stripeAccountId: "acct_TEST1", mode: "test", ready: true });
-    }
-    const body = JSON.parse(await new Request(input, init).text());
-    const createdAt = Math.floor(Date.now() / 1000);
-    if (target.pathname === "/v1/checkout/session") charged.push(body.total);
-    return Response.json({ outcome: "open", attemptId: body.attemptId, total: body.total,
-      session: { sessionId: `cs_${body.attemptId}`, redirectUrl: "https://checkout.stripe.com/c/pay/cs_test", createdAt, expiresAt: createdAt + 1860 } });
+    // EmDash looks a plugin's host up before each call, to refuse private addresses.
+    if (target.hostname === "cloudflare-dns.com") return Response.json({ Status: 0, Answer: target.searchParams.get("type") === "A" ? [{ type: 1, data: "104.16.0.1" }] : [] });
+    if (target.hostname !== "api.stripe.com") throw new Error(`the store reached ${target.origin}`);
+    const pages = stripe.sessions.size, answer = await stripe.fetch(input, init);
+    if (stripe.sessions.size > pages) charged.push({ currency: "USD", minor: String([...stripe.sessions.values()].at(-1).amount_total) });
+    return answer;
   };
 
   const close = async () => {
@@ -220,7 +224,7 @@ export async function openStore({ mounts = [], installs = [] }) {
   try {
     const runtime = await withEmDashRuntime((live) => live);
     db = runtime.db;
-    for (const [plugin, slug] of [[commercePlugin, "dinkus-commerce"], ...installs]) await installFromRegistry(db, store.createStorage(), plugin, slug);
+    for (const [plugin, slug] of [[commercePlugin, "dinkus-commerce"], [paymentsPlugin, "dinkus-payments"], ...installs]) await installFromRegistry(db, store.createStorage(), plugin, slug);
     // Every install, enable and disable moves this on, so a server that checks reads the rows again.
     let generation = 1000;
     const moveOn = () => {
@@ -244,9 +248,9 @@ export async function openStore({ mounts = [], installs = [] }) {
       await commerce("catalog-items/set-on-sale", { entryId: `entry-${name}`, onSale: true });
       items[name] = catalogItemId;
     }
-    await commerce("admin", { type: "block_action", action_id: "connect", page: "/settings" });
-    const connected = await commerce("admin", { type: "block_action", action_id: "connect.check", page: "/settings" });
-    assert.ok(connected.blocks?.some((block) => /^Connected to DinkusKit\.com/u.test(block.text ?? "")), "Payments is connected");
+    const settings = createSettingsAccess(new OptionsRepository(db), COMMERCE, commercePlugin.settingsSchema);
+    await settings.set("shippingRate", { configurationId: "flat", revision: 1, mode: "flat", name: "Shipping", amount: { currency: "USD", minor: "500" } });
+    await inStore((live) => callCommerceRoute(live, PAYMENTS, ORIGIN, "admin", { type: "form_submit", page: "/status", action_id: "save_stripe_key", values: { stripeKey: TEST_KEY } }));
 
     // The owner's own set-up in the real plugins: 7.25% typed for New York, and 10% off with SAVE10.
     if (taxDir) await createSettingsAccess(new OptionsRepository(db), TAX).set("states", { NY: { official: false, rate: RATE, shipping: false } });
@@ -286,7 +290,8 @@ export async function openStore({ mounts = [], installs = [] }) {
       const coupons = tax.kind === "unavailable" ? null : await checkCoupons(ctx, page, codes, EMAIL, true);
       const started = tax.kind === "unavailable" || !coupons.ok ? null
         : await startServerCheckout(ctx, CONTACT, false, [...(coupons.answer ? [coupons.answer] : []), ...(tax.kind === "answer" ? [tax.answer] : [])]);
-      return { page, tax, coupons, started };
+      const read = started?.ok ? await readServerCart(ctx) : null;
+      return { page, tax, coupons, started, pricing: read?.checkout.pricing };
     };
     const addonRan = () => ran.filter(({ id }) => id === TAX || id === COUPONS).map(({ id, call }) => `${id === TAX ? "tax" : "coupons"} ${call}`);
     /** Coupons' and Tax's whole storage, to show that nothing in it changed. */

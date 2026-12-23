@@ -162,9 +162,6 @@ jobs:
         run: bin/verify-web browser
         env:
           VERIFY_E2E_SHARD: ${{ matrix.shard }}
-      - name: Verify full checkout in an isolated paired store
-        if: needs.plan.outputs.browser == 'true' && matrix.shard == '3'
-        run: node scripts/verify-large-checkout-response.mjs
       - name: Capture browser failure context
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -173,6 +170,48 @@ jobs:
           path: |
             test-results/playwright/**/error-context.md
             test-results/playwright/**/home-editor-fixture-state.json
+          if-no-files-found: ignore
+          retention-days: 3
+
+  # Checkout on the store as Cloudflare runs it: the real Worker build with the pinned Commerce, Payments and Ship, in
+  # workerd on D1, paid through stand-ins for Stripe and Authorize.net, on desktop and phone (tests/host-checkout).
+  # Nothing is deployed and no account is used.
+  host-checkout:
+    name: Host checkout
+    needs: plan
+    # Closed PR events only run preview cleanup (cleanup-playground-preview).
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - if: needs.plan.outputs.browser != 'true'
+        run: echo "Only records and docs changed; the checkout proof is skipped."
+      - if: needs.plan.outputs.browser == 'true'
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - if: needs.plan.outputs.browser == 'true'
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          run_install: false
+      - if: needs.plan.outputs.browser == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: '.nvmrc'
+          cache: pnpm
+      - if: needs.plan.outputs.browser == 'true'
+        run: pnpm install --frozen-lockfile
+      - if: needs.plan.outputs.browser == 'true'
+        uses: ./.github/actions/setup-chromium
+      - if: needs.plan.outputs.browser == 'true'
+        run: pnpm prepare:sources && node scripts/verify-host-checkout.mjs
+      - name: Capture browser failure context
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: host-checkout-error-context-${{ github.run_id }}
+          path: test-results/host-checkout/**
           if-no-files-found: ignore
           retention-days: 3
 
@@ -215,20 +254,22 @@ jobs:
   # failed shard shows as a failed check instead of a skipped (passing) one.
   verify:
     name: Store verification
-    needs: [checks, browser, build-registry]
+    needs: [checks, browser, host-checkout, build-registry]
     if: ${{ !cancelled() && github.event.action != 'closed' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require the checks, every browser shard and the Registry build
+      - name: Require the checks, every browser shard, the checkout proof and the Registry build
         env:
           CHECKS: ${{ needs.checks.result }}
           BROWSER: ${{ needs.browser.result }}
+          HOST_CHECKOUT: ${{ needs.host-checkout.result }}
           REGISTRY: ${{ needs.build-registry.result }}
         run: |
-          echo "checks=${CHECKS} browser=${BROWSER} registry=${REGISTRY}"
+          echo "checks=${CHECKS} browser=${BROWSER} host-checkout=${HOST_CHECKOUT} registry=${REGISTRY}"
           test "$CHECKS" = success
           test "$BROWSER" = success
+          test "$HOST_CHECKOUT" = success
           test "$REGISTRY" = success
 
   # A build check that starts beside verification. The PR preview below still
@@ -429,7 +470,7 @@ jobs:
         run: |
           set -euo pipefail
           commerce_commit="$(node --input-type=module -e \
-            "import { readFileSync } from 'node:fs'; console.log(JSON.parse(readFileSync('package.json','utf8')).dinkuskit.sourcePins.commerce.commit)")"
+            "import { readFileSync } from 'node:fs'; console.log(JSON.parse(readFileSync('package.json','utf8')).dinkuskit.playgroundPlugins.commerce.commit)")"
           message="template-store=${SOURCE_SHA} commerce=${commerce_commit}"
           echo "message=${message}" >> "$GITHUB_OUTPUT"
           echo "::notice title=Playground source commits::${message}"

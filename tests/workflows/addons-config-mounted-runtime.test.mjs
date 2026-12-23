@@ -18,13 +18,14 @@ test("a populated checkout is discounted by the mounted Coupons and taxed by the
   assert.equal(await store.couponBoxOn(), true);
 
   const ctx = await store.shopper();
-  const { started } = await store.pay(ctx);
+  const { started, pricing } = await store.pay(ctx);
   assert.equal(started.ok, true, JSON.stringify(started));
+  assert.match(started.location, /^https:\/\/checkout\.stripe\.com\//u);
   // $80 + 2 x $15 = $110.00; 10% off is $11.00; 7.25% of the $99.00 left is $7.18; shipping is a flat $5.00, untaxed.
-  const { merchandiseSubtotal, couponDiscount, tax, finalTotal } = started.checkout.pricing;
+  const { merchandiseSubtotal, couponDiscount, tax, finalTotal } = pricing;
   assert.deepEqual({ merchandiseSubtotal, couponDiscount, tax, finalTotal },
     { merchandiseSubtotal: usd("11000"), couponDiscount: usd("1100"), tax: usd("718"), finalTotal: usd("11118") });
-  assert.deepEqual(store.charged, [usd("11118")], "what Commerce asked Payments to charge");
+  assert.deepEqual(store.charged, [usd("11118")], "what Stripe was asked to charge");
   assert.deepEqual(store.addonRan(), ["tax answer", "coupons hold"]);
   assert.equal(await store.holds(), 1);
 

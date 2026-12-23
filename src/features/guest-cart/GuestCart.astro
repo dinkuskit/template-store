@@ -66,7 +66,15 @@ const alertText = [page.error, view.snapshotError].filter(Boolean).join(" ");
   </div>
   {view.subtotalText && <p class="guest-cart-subtotal" data-guest-cart-subtotal>Subtotal <strong data-guest-cart-subtotal-amount>{view.subtotalText}</strong></p>}
   <div class="guest-cart-checkout">
-    {page.openPayment ? (
+    {page.continuePayment ? (
+      <>
+        <form method="post" action="/checkout" data-guest-cart-continue>
+          <button type="submit" name="intent" value="continue" class="guest-cart-checkout__go" data-guest-cart-continue-payment>Continue to payment</button>
+        </form>
+        <a data-guest-cart-payment-status href="/checkout/success">Check payment status</a>
+        <p data-guest-cart-checkout-reason>Your payment is open, so this cart is held. Finish paying, or wait for the payment to expire.</p>
+      </>
+    ) : page.openPayment ? (
       <>
         <a data-guest-cart-resume href={page.openPayment} rel="noopener noreferrer">Return to secure checkout</a>
         <p data-guest-cart-checkout-reason>Your payment is open, so this cart is held. Finish paying, or wait for the store to confirm it ended unpaid.</p>

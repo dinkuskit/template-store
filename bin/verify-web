@@ -30,10 +30,10 @@ fi
 
 pnpm prepare:sources
 
-# The browser tests' proof store runs Commerce's Registry build (template-one-build-registry-20261031);
-# the pinned Commerce is fetched and built once per commit before Playwright starts the stores.
+# The workflow tests and the browser tests' proof store run Commerce's Registry build
+# (template-one-build-registry-20261031); the pinned Commerce is fetched and built once per commit.
+node scripts/prepare-paired-commerce.mjs
 if [[ "$MODE" != "quick" ]]; then
-  node scripts/prepare-paired-commerce.mjs
   # The proof store also runs the pinned DinkusKit Reviews, for the product page's stars and reviews.
   node scripts/prepare-paired-reviews.mjs
 fi

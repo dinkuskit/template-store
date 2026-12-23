@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import cloudflare from "@astrojs/cloudflare";
 import node from "@astrojs/node";
 import react from "@astrojs/react";
+import { dinkusMcp } from "@dinkuskit/host/mcp";
 import { defineConfig } from "astro/config";
 import emdash, { local } from "emdash/astro";
 import { sqlite } from "emdash/db";
@@ -14,6 +15,7 @@ import { pairedCommerceDescriptor, pairedCommercePin, pairedCommerceProfile, res
 
 import { PAIRED_REVIEWS_DIR_ENV, pairedReviewsDescriptor, resolvePairedReviewsDir } from "./scripts/lib/paired-reviews.mjs";
 import { pairedCouponsDescriptor, resolvePairedCouponsDir } from "./scripts/lib/paired-coupons.mjs";
+import { pairedHostPlugins } from "./scripts/lib/paired-host-plugins.mjs";
 import { pairedTaxDescriptor, resolvePairedTaxDir } from "./scripts/lib/paired-tax.mjs";
 import { commerceProfile, commerceProfileDefine } from "./src/features/commerce-profile/profiles.mjs";
 import { storeCloudflareEmail, storeEmailFrom } from "./src/features/store-email/sender.mjs";
@@ -79,6 +81,9 @@ const pairedCoupons = pairedCouponsDir ? await pairedCouponsDescriptor(pairedCou
 // DinkusKit Tax the same way, where DINKUS_PAIRED_TAX_DIR names a built checkout (scripts/lib/paired-tax.mjs).
 const pairedTaxDir = pairedCommerce && !isCloudflare ? resolvePairedTaxDir(process.env) : null;
 const pairedTax = pairedTaxDir ? await pairedTaxDescriptor(pairedTaxDir) : undefined;
+// DinkusKit Payments and Ship the same way, on Cloudflare too, where DINKUS_PAIRED_PAYMENTS_DIR and
+// DINKUS_PAIRED_SHIP_DIR name built plugins (scripts/lib/paired-host-plugins.mjs).
+const pairedHost = pairedCommerce ? await pairedHostPlugins(process.env) : [];
 const accessOptions = selectedRegistryAccessOptions(process.env);
 
 // The store has no default Wrangler file: the demo Worker's wrangler.jsonc was retired with the hosted demo
@@ -130,12 +135,14 @@ export default defineConfig({
           }),
       ...(siteUrl ? { siteUrl } : {}),
       ...(previewUsesSystemFonts ? { fonts: false } : {}),
-      ...(emailPlugins.length ? { plugins: emailPlugins } : {}),
+      // The host's read-only tools for agents, on EmDash's own MCP endpoint. Host code, not Registry plugins; each stays
+      // off until an Administrator turns its tools on under Plugins (packages/host/README.md).
+      plugins: [...emailPlugins, ...dinkusMcp()],
       ...(accessOptions ? { auth: access(accessOptions) } : {}),
       // On Cloudflare the Worker Loader runs the installed plugins; on Node the workerd runner does, and
       // astro dev hands them to Miniflare (EmDash's documented loop: build the plugin, run the site).
       ...(isCloudflare ? { sandboxRunner: cloudflareSandbox() } : pairedCommerce ? { sandboxRunner: "@emdash-cms/sandbox-workerd/sandbox" } : {}),
-      ...(pairedCommerce ? { sandboxed: [pairedCommerce, ...(pairedReviews ? [pairedReviews] : []), ...(pairedCoupons ? [pairedCoupons] : []), ...(pairedTax ? [pairedTax] : [])] } : {}),
+      ...(pairedCommerce ? { sandboxed: [pairedCommerce, ...pairedHost, ...(pairedReviews ? [pairedReviews] : []), ...(pairedCoupons ? [pairedCoupons] : []), ...(pairedTax ? [pairedTax] : [])] } : {}),
     }),
   ],
   vite: {

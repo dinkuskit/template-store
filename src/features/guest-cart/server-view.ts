@@ -11,6 +11,7 @@ import {
 import {
   cartErrorText,
   cartKeyId,
+  isPlayground,
   readCartKey,
   readContactRequirements,
   readServerCart,
@@ -24,7 +25,9 @@ export type ServerCartPage = Readonly<{
   snapshots: readonly GuestCartCatalogSnapshot[] | null;
   /** The checkout attempt can still hold the cart after its payment link stops working. */
   paymentHeld: boolean;
-  /** A usable Stripe page to go back to, when Commerce still supplies one. */
+  /** The shopper goes on to the open payment through /checkout, which finds its page again or learns that it ended. */
+  continuePayment: boolean;
+  /** The playground's open payment: Stripe's page, when Commerce still supplies one. */
   openPayment: string | null;
   notice: string | null;
   error: string | null;
@@ -37,11 +40,15 @@ function paymentHoldsCart(result: ServerCartResult): boolean {
   return Boolean(checkout?.attemptId && checkout.state !== "paid" && checkout.state !== "released-retry");
 }
 
-/** The Stripe page an open payment waits on; only Stripe's own checkout host is ever linked. */
+/** The Stripe page an open payment waits on. */
 export function openPaymentUrl(result: ServerCartResult): string | null {
-  if (!paymentHoldsCart(result)) return null;
+  return paymentHoldsCart(result) ? stripePageUrl(result.checkout?.redirectUrl) : null;
+}
+
+/** Only Stripe's own checkout host is ever linked. */
+export function stripePageUrl(address: string | null | undefined): string | null {
   try {
-    const url = new URL(result.checkout?.redirectUrl ?? "");
+    const url = new URL(address ?? "");
     return url.protocol === "https:" && url.hostname === "checkout.stripe.com" && !url.port && !url.username
       ? url.href
       : null;
@@ -73,7 +80,8 @@ function buildServerCartPage(
     view,
     snapshots,
     paymentHeld: paymentHoldsCart(result),
-    openPayment: openPaymentUrl(result),
+    continuePayment: paymentHoldsCart(result) && !isPlayground(ctx.locals),
+    openPayment: isPlayground(ctx.locals) ? openPaymentUrl(result) : null,
     notice: added && /^\d{1,2}$/u.test(added) ? "Added to your cart."
       : ctx.url.searchParams.has("stopped") ? "Done. You won't get cart reminder emails from this store again." : null,
     askStop: stop && cartKeyId(stop) === stop ? stop : null,

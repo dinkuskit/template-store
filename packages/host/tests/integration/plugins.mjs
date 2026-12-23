@@ -3,15 +3,11 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } fro
 import { resolve } from "node:path";
 
 /*
- * The Registry builds the host is written against, each made once from its exact public commit under ignored
- * .artifacts. These are the merged contracts, not releases: the store's own pins (package.json) are older.
+ * The Registry builds the host is written against, each made once from the exact public commit the store pins
+ * (package.json dinkuskit.sourcePins) under ignored .artifacts.
  */
 const root = resolve(import.meta.dirname, "../../../..");
-const PINS = {
-  commerce: "7a012546f3042decc49a98f2d2cc3f4beae3934d",
-  payments: "129108c3a11de7db22a1ab82faa609c6e535f71e",
-  ship: "86f2497fd74fbe049f02ef6d5a51d4f692784db9",
-};
+const { sourcePins } = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")).dinkuskit;
 
 function run(command, args, cwd) {
   const done = spawnSync(command, args, { cwd, encoding: "utf8" });
@@ -39,7 +35,7 @@ const LOCK_MS = 5 * 60_000;
 
 /** The built plugin and the checkout it came from. Test files run side by side, so the first one builds and the others wait. */
 export async function pinnedPlugin(name) {
-  const commit = PINS[name], dir = resolve(root, ".artifacts/host-plugins", name, commit), { manifest, code } = files(name, dir);
+  const { commit } = sourcePins[name], dir = resolve(root, ".artifacts/host-plugins", name, commit), { manifest, code } = files(name, dir);
   const ready = () => existsSync(manifest) && existsSync(code);
   const lock = `${dir}.lock`;
   while (!ready()) {

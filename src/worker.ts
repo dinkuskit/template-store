@@ -1,5 +1,5 @@
 import astroHandler from "@astrojs/cloudflare/entrypoints/server";
-import { courierScheduled } from "@dinkuskit/courier/store";
+import { createStoreHost } from "@dinkuskit/host";
 import {
   createScheduledHandler as createEmDashScheduledHandler,
   PluginBridge,
@@ -11,8 +11,7 @@ import {
   evaluatePublicBoundary,
   slashlessRedirectPath,
 } from "./features/security/public-boundary.js";
-import type { ScheduledWakeReconciliationOptions } from "./features/test-checkout-host/index.js";
-import { runScheduledWakeReconciliation } from "./features/test-checkout-host/scheduler-driver.js";
+import { providerOfWebhook } from "./features/store-host/webhook-paths.js";
 
 export { PluginBridge };
 
@@ -33,39 +32,11 @@ export interface WorkerExecutionContext {
   passThroughOnException(): void;
 }
 
-/** ScheduledController shape verified against Workers types 5.20261003.1. */
-export interface ScheduledController {
-  readonly scheduledTime: number;
-  readonly cron: string;
-  noRetry(): void;
-}
-
-export function createScheduledHandler(
-  options?: Parameters<typeof createEmDashScheduledHandler>[0] & {
-    wakeReconciliation?: ScheduledWakeReconciliationOptions;
-  },
-) {
-  const emdashScheduled = createEmDashScheduledHandler(options);
-  const courier = courierScheduled();
-  const generalCron = options?.generalCron?.trim();
-  return (
-    controller: ScheduledController,
-    env: WorkerEnv,
-    ctx: WorkerExecutionContext,
-  ) => {
-    emdashScheduled(controller, env, ctx);
-    if (generalCron !== undefined && controller.cron !== generalCron) return;
-    // The courier carries news between this store's plugins once a minute.
-    void courier(controller, env, ctx);
-    if (options?.wakeReconciliation?.execution && options?.wakeReconciliation?.associations) {
-      ctx.waitUntil(
-        runScheduledWakeReconciliation(options.wakeReconciliation).catch(() => {
-          console.error("[scheduled] wake reconciliation failed");
-        }),
-      );
-    }
-  };
-}
+/**
+ * Each minute runs EmDash's own work beside, then late payments, Ship's labels and the courier, one after the other.
+ * Payment providers' notices are answered here too, before Astro.
+ */
+const host = createStoreHost({ emdashScheduled: createEmDashScheduledHandler() });
 
 function createErrorResponse(
   status: number,
@@ -136,8 +107,11 @@ export default {
       return createErrorResponse(503, "Client IP identification unavailable.", {}, env);
     }
 
-    // 3. Enforce rate limiting with dedicated scoped key
-    const rateLimitKey = `demo:public:${clientIp.trim()}`;
+    // 3. Enforce rate limiting with dedicated scoped key. Payment notices are counted apart, so neither shoppers nor
+    // providers use up the other's requests.
+    const url = new URL(request.url);
+    const webhookProvider = providerOfWebhook(url.pathname);
+    const rateLimitKey = `${webhookProvider ? `webhook:${webhookProvider}` : "demo:public"}:${clientIp.trim()}`;
     try {
       const rateLimitResult = await env.RATE_LIMITER.limit({ key: rateLimitKey });
       if (!rateLimitResult || typeof rateLimitResult.success !== "boolean") {
@@ -156,7 +130,6 @@ export default {
     }
 
     // 4. Strict route and method boundary evaluation
-    const url = new URL(request.url);
     if (url.pathname === "/cart/" && (request.method === "GET" || request.method === "HEAD")) {
       const redirectUrl = new URL(request.url);
       redirectUrl.pathname = "/cart";
@@ -208,13 +181,20 @@ export default {
       return locked;
     }
 
-    // 6. Delegate to Astro Cloudflare server handler
+    // 6. A payment provider's notice goes to the store's own code
+    const notice = await host.webhook(request, env, ctx);
+    if (notice) {
+      applyWorkerAnswerHeaders(notice.headers, env);
+      return notice;
+    }
+
+    // 7. Delegate to Astro Cloudflare server handler
     const response = await fetchAstro(request, env, ctx);
 
-    // 7. Enforce security response headers
+    // 8. Enforce security response headers
     const mutableResponse = new Response(response.body, response);
     applySecurityHeaders(mutableResponse.headers, env);
     return mutableResponse;
   },
-  scheduled: createScheduledHandler(),
+  scheduled: host.scheduled,
 };

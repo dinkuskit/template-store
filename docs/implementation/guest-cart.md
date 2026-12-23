@@ -12,38 +12,14 @@ integer quantities. It has no trusted price, stock, payment or order state.
 Current Commerce catalog reads supply displayed names, prices and availability.
 A catalog-read failure must be visible and recoverable while preserving intent.
 An unavailable, missing or unpriced product remains non-purchasable. This pilot
-uses the review-qualified Commerce49 source 45ced324bfb2c39c0a1fe200e5d8ceda7c5581ef; it does not establish
-registry-installed Commerce storage or route authority.
+does not establish registry-installed Commerce storage or route authority.
 
-## Contract dependency
+## Checkout
 
-Commerce issue #32 owns the trusted tenant-scoped guest capability, immutable
-checkout aggregate, Payments binding and durable status projection. Before its
-public entry and exact artifact handoff, the template checkout control stays
-disabled. The template must not guess endpoint shapes or build a second pricing
-or order writer. Redirects, cancel navigation, timers, browser storage and query
-parameters cannot confirm payment or a terminal unpaid session.
-
-The next integration needs actual host identity/storage/route proof and:
-
-- Submit only product identities and quantities; let Commerce reread authority.
-- Keep guest capability and attempt identity across reload, network retry and
-  delayed return; disable accidental repeat submission without replacing server
-  retry safety. Preserve an active frozen purchase independently of later edits.
-- Render Confirming payment until Commerce reports a durable paid order, then
-  render only the guest-safe receipt. Bound status retries. Unknown, forged,
-  failed and timed-out responses never confirm an order.
-- Clear only the purchased cart after that authoritative confirmation and
-  preserve unrelated newer intent.
-- Verify real host integration, cross-cart/site denial, safe retry and a durable
-  paid order. Synthetic-provider proof is labeled separately from actual Stripe
-  test-mode proof. No live payment, credentials, deployment or release is
-  authorized by the cart implementation.
-
-The full issue remains open until those integration acceptance criteria and
-exact compatible artifact pairing are met. Inventory is not needed for the
-unmanaged v1 path. Shipping must follow its owner's actual contract; do not
-invent rates. New checkout attempts use 1800..1860s; historical exact-1800 originals replay unchanged.
+Commerce owns the cart key, the locked checkout, the order and its status. The template submits only product identities
+and quantities and never builds a second price or order writer. Redirects, cancel navigation, timers, browser storage and
+query parameters never confirm a payment. Starting, going on with and settling a checkout goes through
+[`@dinkuskit/host`](host-checkout.md). Inventory is not needed for the unmanaged v1 path.
 
 ## Browser presentation boundaries
 

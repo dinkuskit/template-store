@@ -10,6 +10,7 @@ import {
   pairedCommerceDefaultDir,
   pairedCommercePin,
   pairedCommerceProfile,
+  playgroundCommercePin,
   resolvePairedCommerceDir,
 } from "../../scripts/lib/paired-commerce.mjs";
 
@@ -32,6 +33,16 @@ test("the pin is package.json's exact Commerce commit, and its tag names the Reg
     assert.deepEqual(pairedCommercePin(root), PIN);
     assert.equal(pairedCommerceProfile(PIN), "beta");
     assert.equal(pairedCommerceProfile({ ...PIN, tag: "v0.7.0" }), "stable");
+    // The store may pin a commit no release has yet. The playground runs releases only.
+    const { tag, ...unreleased } = PIN, untagged = project(unreleased);
+    writeFileSync(join(untagged, "package.json"), JSON.stringify({ dinkuskit: { sourcePins: { commerce: unreleased }, playgroundPlugins: { commerce: unreleased } } }));
+    try {
+      assert.deepEqual(pairedCommercePin(untagged), unreleased);
+      assert.equal(pairedCommerceProfile(unreleased), "stable");
+      assert.throws(() => playgroundCommercePin(untagged), /playgroundPlugins\.commerce/);
+    } finally {
+      rmSync(untagged, { recursive: true, force: true });
+    }
     assert.equal(pairedCommerceDefaultDir(PIN, root), join(root, ".artifacts/paired-commerce", PIN.commit));
   } finally {
     rmSync(root, { recursive: true, force: true });

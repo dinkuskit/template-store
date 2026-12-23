@@ -4,9 +4,24 @@ The neutral EmDash storefront starter paired with DinkusKit Commerce. Shipping
 v1 uses authoritative Commerce prices and manual availability with Inventory off.
 The current source pilot is not a released, installable v1 pair. See
 [setup and exact pairing](docs/v1-setup.md) and [demo plan](docs/v1-demo-plan.md).
-For running without the hosted DinkusKit services, see
-[self-hosting](docs/self-hosting.md): install Commerce (self-hosted) and point
-Connect at your own sign-in address; the template itself needs no changes.
+
+## Put a store live
+
+```bash
+pnpm run deploy
+```
+
+It puts the store on your own Cloudflare account (Workers Paid), saves what it
+creates in `wrangler.jsonc`, and shows you, only in your terminal, a one-time
+link that makes the first admin account. See [deployment](DEPLOY.md).
+
+Shoppers pay with your own Stripe or Authorize.net account: paste its keys on
+**Store > Payment settings**. Checkout, payments and refunds never go through a
+`dinkuskit.com` address. The store's own code carries the messages between
+Commerce, Payments and Ship ([`packages/host`](packages/host/README.md),
+[how checkout works](docs/implementation/host-checkout.md)). It needs releases
+of Commerce and Payments that are merged but not published yet; until then
+checkout stays closed and `/api/store/health` says why.
 
 Org direction: [Vision](https://github.com/dinkuskit/.github/blob/main/VISION.md)
 and [Roadmap](https://github.com/dinkuskit/.github/blob/main/ROADMAP.md).
@@ -21,7 +36,7 @@ EmDash Product at `/products/<slug>`; Commerce-only items have no detail URL.
 See [operator steps and upgrade boundaries](docs/implementation/commerce-catalog.md).
 The default storefront has Inventory off. Existing seeded merchandise and
 Inventory proof run only in the explicit development integration profile,
-not as merchant products. The authorized guest-cart extension adds browser identity/quantity intent and current Commerce presentation. Checkout and production readiness remain release gates.
+not as merchant products. Production readiness remains a release gate.
 
 ## Separate integration demonstrations
 
@@ -58,8 +73,7 @@ owned by Commerce/Inventory, not by page content. Connected catalog cards and
 product pages show Commerce prices only when Regular exists. The unpriced Commerce
 draft stays off the public home; editorial preview entries remain explicitly
 non-purchasable and have no invented prices. For these separate demo identities, merchant admin editing is not connected.
-Cart, checkout, payments, shipping, deployment, persisted Manage Stock toggle,
-and production persistence are not claimed yet.
+The persisted Manage Stock toggle is not claimed yet.
 
 The seed also includes one EmDash section, Home opener (`home-opener`). It is a
 copied composition of the existing page hero and fact rail. The public home page
@@ -161,6 +175,12 @@ store at it:
 DINKUS_PAIRED_COMMERCE_DIR=../commerce pnpm dev
 ```
 
+`pnpm dev` mounts Commerce alone, so its checkout stays closed. To try payments,
+also name a folder with the plugin CLI's build of Payments (and of Ship) in
+`DINKUS_PAIRED_PAYMENTS_DIR` and `DINKUS_PAIRED_SHIP_DIR`.
+`pnpm verify:host-checkout` proves the whole checkout on the built Worker with
+stand-ins for Stripe and Authorize.net.
+
 For a disposable local demo on a fresh database, run:
 
 ```bash
@@ -177,7 +197,7 @@ refused.
 ### Disposable playground
 
 The public playground is a separate Worker application with its own
-`wrangler.playground.jsonc`; the store has no other committed Wrangler config:
+`wrangler.playground.jsonc` (a store's own is `wrangler.jsonc`):
 
 ```bash
 pnpm prepare:sources
@@ -191,8 +211,9 @@ private Durable Object SQLite database, applies this repository's
 response is noindex.
 
 Each visitor's store installs Commerce, Payments and Ship in-store under their
-Registry ids: Commerce is the store's pinned Registry build, the same one every
-other store runs (template-one-build-registry-20261031). The first page view
+Registry ids, each at the release `package.json` `dinkuskit.playgroundPlugins`
+pins. They are the last releases that pay through the hosted Payments service,
+so the playground's checkout is not the store's. The first page view
 seeds the demo catalog through Commerce's own routes and connects Commerce to
 the playground's pretend DinkusKit.com, which needs the store on https; locally,
 `--upstream-protocol https` gives the Worker the playground's https address.
@@ -232,7 +253,7 @@ runs every four hours, so several merges ship as one deploy, and skips a commit
 that is already live; press its "Run workflow" on `main` to deploy straight
 away. It only ships a commit whose `Store verification` passed on `main`, and
 production deploys never overlap. Each deployment message records the
-template-store SHA and the pinned Commerce commit. Preview responses send
+template-store SHA and the playground's Commerce commit. Preview responses send
 `X-Robots-Tag: noindex, nofollow` as well as the HTML robots meta tag.
 
 The only CI secret is `CLOUDFLARE_PLAYGROUND_API_TOKEN`. Ryan should create a

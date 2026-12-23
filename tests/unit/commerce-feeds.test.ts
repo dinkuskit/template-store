@@ -425,8 +425,10 @@ describe("installed Commerce feed facts", () => {
     expect(agentsMd).toContain("/cart/update.js");
     expect(agentsMd).not.toContain("checkout/guest/status");
     expect(agentsMd).not.toContain("/api/checkout/status");
-    expect(agentsMd).toContain("data.checkout.retryAfter === data.checkout.attemptId");
-    expect(agentsMd).toContain("recoverable-failure");
+    // Only the store's own page starts a checkout, in the browser the agent hands its cart to.
+    expect(agentsMd).not.toContain("checkout/guest/start");
+    expect(agentsMd).toMatch(/https?:\/\/[^/`]+\/cart\/c\/<capabilityId>\?key=<secret>/u);
+    expect(agentsMd).toContain("released-retry");
     expect(agentsMd).toContain("Pre-Start Checkout DOM Estimate Attributes");
     expect(agentsMd).toContain("exclusively from Commerce's authoritative frozen `data.checkout.pricing.finalTotal.minor`");
   });

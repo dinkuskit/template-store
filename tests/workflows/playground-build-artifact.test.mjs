@@ -59,7 +59,7 @@ test("nonempty worker, hidden assets, modes and empty directories survive ZIP mo
 });
 
 // The build's Commerce profile follows the pin (a beta tag builds the beta listing), so the refused one is the other.
-const pinnedCommerceTag = JSON.parse(readFileSync(new URL("package.json", source), "utf8")).dinkuskit.sourcePins.commerce.tag;
+const pinnedCommerceTag = JSON.parse(readFileSync(new URL("package.json", source), "utf8")).dinkuskit.playgroundPlugins.commerce.tag;
 const otherCommerceProfile = pinnedCommerceTag.includes("-") ? "stable" : "beta";
 
 test("restore binds repository, source, run, attempt, event, workflow and toolchain inputs", (t) => {

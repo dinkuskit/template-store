@@ -149,7 +149,16 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
   <div data-checkout-validation-summary data-guest-cart-status={hasTopAlert ? "" : undefined} role="alert" aria-live="assertive" aria-atomic="true">{error && error.field === null && <p>{error.message}</p>}{page.error && <p>{page.error}</p>}{fieldErrorSummary && <p data-checkout-field-error-summary>Please fix <a href={`#${fieldErrorSummary.inputId}`}>{fieldErrorSummary.label}</a>: {fieldErrorSummary.message}</p>}</div>
   {view.empty ? <p data-guest-cart-empty tabindex="-1">Your cart is empty. <a href="/cart">Return to cart</a> or <a href="/">continue shopping</a>.</p> : (
   <div class="guest-checkout-grid">
-    {page.paymentHeld && !page.openPayment ? (
+    {page.continuePayment ? (
+      <div class="guest-checkout-vault guest-checkout-actions">
+        <div class="guest-checkout-vault__header"><h2>Your payment is open</h2></div>
+        <p data-guest-cart-checkout-reason>Your cart is held until you finish paying or the payment expires.</p>
+        <form method="post" action="/checkout" data-guest-cart-continue>
+          <button type="submit" name="intent" value="continue" data-guest-cart-continue-payment>Continue to payment</button>
+        </form>
+        <a data-guest-cart-payment-status href="/checkout/success">Check payment status</a>
+      </div>
+    ) : page.paymentHeld && !page.openPayment ? (
       <div class="guest-checkout-vault guest-checkout-actions">
         <div class="guest-checkout-vault__header"><h2>Payment status</h2></div>
         <p data-guest-cart-checkout-reason>The payment link is no longer available. We'll hold your cart until we know whether the payment went through.</p>

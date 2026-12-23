@@ -2,7 +2,7 @@
 import StoreFooter from "../../features/store-shell/StoreFooter.astro";
 import StoreHeader from "../../features/store-shell/StoreHeader.astro";
 import { GuestCheckout } from "../../features/guest-cart/ui.ts";
-import { acquireGuestCheckoutAdmission } from "../../features/guest-cart/checkout-admission.js";
+import { acquireCheckoutAdmission, continueServerCheckout, leaveReplacedCart, startServerCheckout } from "../../features/guest-cart/host-checkout.js";
 import { STORE_TITLE, readStorefrontProfile } from "../../features/store-shell/index.js";
 import SandboxCheckoutNotice from "../../features/playground-checkout/SandboxCheckoutNotice.astro";
 import { isCheckoutEnabled, playgroundCheckoutAdmission, showsSandboxCheckoutNotice } from "../../features/playground-checkout/index.js";
@@ -10,8 +10,8 @@ import { playgroundCheckoutConfigured, playgroundEnvOf } from "../../features/pl
 import { isDemoCatalogProfile } from "../../features/playground/demo-products.js";
 import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../../features/playground/flat-rate-shipping.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../../features/store-shell/checkout-copy.js";
-import { loadGuestCheckoutSsrData, loadServerCartPage, openPaymentUrl } from "../../features/guest-cart/server-view.js";
-import { checkoutStartError, readBoundedForm, readContactForm, sameStoreRequest, startServerCheckout, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
+import { loadGuestCheckoutSsrData, loadServerCartPage } from "../../features/guest-cart/server-view.js";
+import { checkoutStartError, readBoundedForm, readContactForm, sameStoreRequest, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
 import { COUPONS_OFF, blockCouponPay, checkCoupons, couponBoxOn, redrawCouponsAfterStop, type CouponBox } from "../../features/coupons/checkout.js";
 import { readCouponForm } from "../../features/coupons/index.js";
 import { TAX_UNAVAILABLE, checkTax } from "../../features/tax/index.js";
@@ -35,10 +35,7 @@ const ssr = await loadGuestCheckoutSsrData({
   cartContext,
   playgroundAdmission,
   couponsOff: COUPONS_OFF,
-  loadAdmission: () => acquireGuestCheckoutAdmission({
-    runtime: Astro.locals.emdash,
-    request: Astro.request,
-  }).catch(() => null),
+  loadAdmission: () => acquireCheckoutAdmission(cartContext).catch(() => null),
   loadCouponBox: () => couponBoxOn(isPlayground),
 });
 const { checkoutAdmission, effectiveAdmission, admitted, contactRequirements } = ssr;
@@ -50,16 +47,27 @@ let error: ContactFieldError | { field: null; message: string } | null = null;
 let coupons: CouponBox = ssr.coupons;
 let couponDraft = "";
 // The checkout form posts here: the server checks it, starts checkout from the saved cart and sends the shopper
-// to Stripe, with no script needed (template-cart-real-form-20261113).
+// to the payment page, with no script needed (template-cart-real-form-20261113).
 if (Astro.request.method === "POST") {
   // Contact, delivery and billing fit well under 16 KB; a longer body is never parsed.
   const form = sameStoreRequest(cartContext) ? await readBoundedForm(Astro.request, 16 * 1024) : null;
   // Always parse the posted coupon fields, even while Coupons is unavailable: a code the shopper already
   // applied must never drop into a full-price checkout (template-store#286).
   const typed = form ? readCouponForm(form) : null;
-  const read = form ? readContactForm(form, page.view.needsDelivery, contactRequirements.phoneMode) : null;
+  const intent = isPlayground ? null : form?.get("intent");
+  if (form && intent === "new-cart") {
+    await leaveReplacedCart(cartContext, form.get("cart"));
+    return Astro.redirect("/cart", 303);
+  }
+  // Coupon codes were taken into the open payment, so going on with it never asks Coupons or Tax again.
+  const going = page.continuePayment || intent === "continue";
+  const read = form && !going ? readContactForm(form, page.view.needsDelivery, contactRequirements.phoneMode) : null;
   let cartReloaded = false;
-  if (form && typed?.applying) {
+  if (form && going) {
+    const next = await continueServerCheckout(cartContext);
+    if (next.ok) return Astro.redirect(next.location, 303);
+    error = { field: null, message: next.error.message };
+  } else if (form && typed?.applying) {
     // Remove carries a draft forward without sending it to Coupons. Apply checks the typed code.
     couponDraft = typed.draft;
     const email = read?.values.email ?? "";
@@ -74,8 +82,8 @@ if (Astro.request.method === "POST") {
     values = read.values;
     error = { field: null, message: page.view.checkoutReason };
   } else if (page.openPayment) {
-    // Resuming an already-open payment redirects directly to its verified payment URL without calling
-    // startServerCheckout with empty add-ons (which could open a full-price replacement if another tab
+    // The playground: resuming an already-open payment redirects directly to its verified payment URL without
+    // calling startServerCheckout with empty add-ons (which could open a full-price replacement if another tab
     // stopped the payment before dispatch) and without letting Coupons unavailability block the resume.
     return Astro.redirect(page.openPayment, 303);
   } else {
@@ -101,11 +109,9 @@ if (Astro.request.method === "POST") {
         values = read.values;
         error = { field: null, message: tax.kind === "unavailable" ? TAX_UNAVAILABLE : coupons.message ?? "Check your discount codes, then continue." };
       } else {
-        if (started.ok && started.checkout.state === "paid") return Astro.redirect("/checkout/success", 303);
-        const payment = started.ok ? openPaymentUrl(started) : null;
-        if (payment) return Astro.redirect(payment, 303);
+        if (started.ok) return Astro.redirect(started.location, 303);
         values = read.values;
-        error = checkoutStartError(started);
+        error = checkoutStartError(started.error);
         page = await loadServerCartPage(cartContext, admitted);
         cartReloaded = true;
       }

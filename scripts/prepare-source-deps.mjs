@@ -3,18 +3,12 @@ import { mkdir } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 
+// Commerce's source, for its storefront helpers and types: the store's own pin, and the release the playground runs
+// (dinkuskit.playgroundPlugins.commerce), whose storage and seed helpers have to match that release.
+
 const root = resolve(import.meta.dirname, "..");
 const sourceRoot = resolve(root, ".artifacts/source-deps");
-const commerceRoot = resolve(sourceRoot, "commerce");
-const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
-const repository = manifest.dinkuskit?.sourcePins?.commerce?.repository;
-const commit = manifest.dinkuskit?.sourcePins?.commerce?.commit;
-if (
-  repository !== "https://github.com/dinkuskit/commerce.git" ||
-  !/^[0-9a-f]{40}$/u.test(commit)
-) {
-  throw new Error("package.json Commerce source pin must be the public git repository and a full commit.");
-}
+const { sourcePins, playgroundPlugins } = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")).dinkuskit ?? {};
 
 function git(args, cwd = root, allowFailure = false) {
   const result = spawnSync("git", args, {
@@ -28,23 +22,29 @@ function git(args, cwd = root, allowFailure = false) {
   return result;
 }
 
-const observed = git(["rev-parse", "HEAD"], commerceRoot, true);
-if (observed.status === 0 && observed.stdout.trim() === commit) {
-  console.log(`source prep: commerce ${commit.slice(0, 12)} ready`);
-  process.exit(0);
+async function prepare(name, { repository, commit } = {}) {
+  if (repository !== "https://github.com/dinkuskit/commerce.git" || !/^[0-9a-f]{40}$/u.test(commit)) {
+    throw new Error("package.json Commerce source pins must be the public git repository and a full commit.");
+  }
+  const target = resolve(sourceRoot, name);
+  const observed = git(["rev-parse", "HEAD"], target, true);
+  if (observed.status !== 0 || observed.stdout.trim() !== commit) {
+    if (!target.startsWith(`${sourceRoot}/`)) {
+      throw new Error("Refusing to replace a source dependency outside .artifacts/source-deps.");
+    }
+    rmSync(target, { recursive: true, force: true });
+    await mkdir(dirname(target), { recursive: true });
+    git(["init", target]);
+    git(["remote", "add", "origin", repository], target);
+    git(["fetch", "--depth", "1", "origin", commit], target);
+    git(["checkout", "--detach", "FETCH_HEAD"], target);
+    const verified = git(["rev-parse", "HEAD"], target, true);
+    if (verified.status !== 0 || verified.stdout.trim() !== commit) {
+      throw new Error("Prepared Commerce source did not resolve to the exact pinned commit.");
+    }
+  }
+  console.log(`source prep: ${name} ${commit.slice(0, 12)} ready`);
 }
 
-if (!commerceRoot.startsWith(`${sourceRoot}/`)) {
-  throw new Error("Refusing to replace a source dependency outside .artifacts/source-deps.");
-}
-rmSync(commerceRoot, { recursive: true, force: true });
-await mkdir(dirname(commerceRoot), { recursive: true });
-git(["init", commerceRoot]);
-git(["remote", "add", "origin", repository], commerceRoot);
-git(["fetch", "--depth", "1", "origin", commit], commerceRoot);
-git(["checkout", "--detach", "FETCH_HEAD"], commerceRoot);
-const verified = git(["rev-parse", "HEAD"], commerceRoot, true);
-if (verified.status !== 0 || verified.stdout.trim() !== commit) {
-  throw new Error("Prepared Commerce source did not resolve to the exact pinned commit.");
-}
-console.log(`source prep: commerce ${commit.slice(0, 12)} ready`);
+await prepare("commerce", sourcePins?.commerce);
+await prepare("playground-commerce", playgroundPlugins?.commerce);

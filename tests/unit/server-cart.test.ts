@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { settleCheckout } = vi.hoisted(() => ({ settleCheckout: vi.fn() }));
+vi.mock("../../src/features/store-host/index.js", () => ({ storeHost: { settleCheckout }, checkoutIsOpen: async () => true }));
 
 import {
   COMMERCE_REGISTRY_RUNTIME_ID,
@@ -13,6 +16,7 @@ import {
   CART_COOKIE,
   CART_COUNT_COOKIE,
   addToServerCart,
+  changeServerCart,
   cartJson,
   readBoundedBody,
   readBoundedForm,
@@ -24,7 +28,7 @@ import {
   resetContactRequirementsCacheForTest,
   sameStoreRequest,
   setServerCartQuantity,
-  startServerCheckout,
+  startPlaygroundCheckout,
   type ServerCartContext,
 } from "../../src/features/guest-cart/server-cart.js";
 import { getPickUp, postAdd, postChange, postStop, postUpdate, postUpdateForm } from "../../src/features/guest-cart/cart-routes.js";
@@ -149,9 +153,18 @@ function context(commerce: ReturnType<typeof fakeCommerce>, jar = fakeCookies(),
   };
 }
 
+// What @dinkuskit/host makes of a checkout is its own to prove (packages/host); here it answers what each test needs.
+beforeEach(() => settleCheckout.mockReset().mockResolvedValue({ status: "paid", orderId: "order:internal-id", checkout: null }));
 afterEach(() => {
   resetContactRequirementsCacheForTest();
 });
+
+/** The same store as the playground, whose released Commerce still checks its own payments. */
+function playgroundContext(...args: Parameters<typeof context>) {
+  const ctx = context(...args);
+  Object.assign(ctx.locals, { __playgroundDb: {} });
+  return ctx;
+}
 
 describe("server cart", () => {
   it("makes a cart on the first add and keeps its key only in an HttpOnly cookie", async () => {
@@ -206,24 +219,60 @@ describe("server cart", () => {
   });
 
   it("keeps the cart held while a payment is open and says so", async () => {
+    settleCheckout.mockResolvedValue({ status: "unpaid", orderId: "order:att_1" });
     const commerce = fakeCommerce();
     const jar = fakeCookies();
     await addToServerCart(context(commerce, jar), { catalogItemId: "item_hat", quantity: 1 });
     commerce.carts.get("cap1")!.attempt = { attemptId: "att_1", state: "pending", redirectUrl: "https://checkout.stripe.com/c/pay/x" };
     const held = await addToServerCart(context(commerce, jar), { catalogItemId: "item_cap", quantity: 1 });
     expect(held).toMatchObject({ ok: false, error: { code: "CHECKOUT_FROZEN" }, cart: { itemCount: 1 } });
-    expect(cartJson(held)).toMatchObject({ ok: false, checkout: { open: true, continueUrl: "https://checkout.stripe.com/c/pay/x" } });
+    expect(cartJson(held)).toMatchObject({ ok: false, checkout: { open: true, continueUrl: "/checkout" } });
+    expect(settleCheckout).toHaveBeenCalledWith({ cartKey: "cap1.secret" });
+  });
+
+  it("takes the change after all when the payment that held the cart turns out to be over", async () => {
+    const commerce = fakeCommerce();
+    const jar = fakeCookies();
+    await addToServerCart(context(commerce, jar), { catalogItemId: "item_hat", quantity: 1 });
+    const cart = commerce.carts.get("cap1")!;
+    const hold = () => { cart.attempt = { attemptId: "att_1", state: "pending", redirectUrl: "https://checkout.stripe.com/c/pay/x" }; };
+    const becomes = (status: "ended" | "paid") => settleCheckout.mockImplementationOnce(async () => {
+      cart.attempt!.state = status === "paid" ? "paid" : "released-retry";
+      cart.version = `v${++cart.writes}`;
+      return { status, orderId: "order:att_1" };
+    });
+    hold();
+    becomes("ended");
+    expect(await addToServerCart(context(commerce, jar), { catalogItemId: "item_cap", quantity: 1 })).toMatchObject({ ok: true, cart: { itemCount: 2 } });
+    expect(jar.jar.get(CART_COOKIE)).toBe("cap1.secret");
+
+    // An agent quoted the held cart: whatever became of the payment, it reads the cart again, and this cart stays its own.
+    for (const status of ["ended", "paid"] as const) {
+      hold();
+      becomes(status);
+      const quoted = { version: cart.version };
+      const answer = await changeServerCart(context(commerce, jar), () => [{ catalogItemId: "item_cap", quantity: 5 }], quoted);
+      expect(answer).toMatchObject({ ok: false, error: { code: "CONTENTION" } });
+      expect(jar.jar.get(CART_COOKIE)).toBe("cap1.secret");
+    }
+
+    hold();
+    becomes("paid");
+    expect(await addToServerCart(context(commerce, jar), { catalogItemId: "item_cap", quantity: 1 })).toMatchObject({ ok: true, cart: { itemCount: 1 } });
+    expect(jar.jar.get(CART_COOKIE)).toBe("cap2.secret");
   });
 
   it("keeps the cart held independently of whether the attempt has a usable payment link", async () => {
     const commerce = fakeCommerce();
     const jar = fakeCookies();
-    const ctx = context(commerce, jar);
+    const ctx = playgroundContext(commerce, jar);
     await addToServerCart(ctx, { catalogItemId: "item_hat", quantity: 1 });
     const cart = commerce.carts.get("cap1")!;
     const pay = "https://checkout.stripe.com/c/pay/x";
     expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: false, openPayment: null });
     cart.attempt = { attemptId: "att_1", state: "pending", redirectUrl: pay };
+    // Every other store goes on through /checkout, whatever address Commerce has.
+    expect(await loadServerCartPage(context(commerce, jar), true)).toMatchObject({ paymentHeld: true, continuePayment: true, openPayment: null });
     expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: true, openPayment: pay });
     cart.attempt.redirectUrl = null;
     expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: true, openPayment: null });
@@ -232,7 +281,7 @@ describe("server cart", () => {
     cart.attempt.state = "released-retry";
     expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: false, openPayment: null });
     cart.attempt.state = "paid";
-    expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: false, openPayment: null });
+    expect(await loadServerCartPage(context(commerce, jar), true)).toMatchObject({ paymentHeld: false, continuePayment: false, openPayment: null });
     expect(jar.jar.get(CART_COOKIE)).toBe("cap1.secret");
     expect(commerce.calls.some(({ route }) => route === "start")).toBe(false);
   });
@@ -249,17 +298,17 @@ describe("server cart", () => {
     const commerce = fakeCommerce();
     const jar = fakeCookies();
     await addToServerCart(context(commerce, jar), { catalogItemId: "item_hat", quantity: 1 });
-    const started = await startServerCheckout(context(commerce, jar), { email: "a@example.test" });
+    const started = await startPlaygroundCheckout(context(commerce, jar), { email: "a@example.test" });
     expect(started).toMatchObject({ ok: true, checkout: { state: "pending", attemptId: "att_cap1" } });
     expect(commerce.calls.find((call) => call.route === "start")?.body).toEqual({ contact: { email: "a@example.test" } });
-    expect(await startServerCheckout(context(commerce, fakeCookies()), { email: "a@example.test" })).toMatchObject({ ok: false, error: { code: "NO_CART" } });
+    expect(await startPlaygroundCheckout(context(commerce, fakeCookies()), { email: "a@example.test" })).toMatchObject({ ok: false, error: { code: "NO_CART" } });
   });
 
   it("sends the news tick only when the shopper ticked it (commerce-abandoned-cart-email-20261122)", async () => {
     const commerce = fakeCommerce();
     const jar = fakeCookies();
     await addToServerCart(context(commerce, jar), { catalogItemId: "item_hat", quantity: 1 });
-    await startServerCheckout(context(commerce, jar), { email: "a@example.test" }, true);
+    await startPlaygroundCheckout(context(commerce, jar), { email: "a@example.test" }, true);
     expect(commerce.calls.find((call) => call.route === "start")?.body).toEqual({ contact: { email: "a@example.test" }, news: true });
   });
 });
@@ -401,7 +450,7 @@ describe("phone number at checkout", () => {
     const commerce = fakeCommerce({ requirePhoneNumber: true });
     const jar = fakeCookies();
     await addToServerCart(context(commerce, jar), { catalogItemId: "item_hat", quantity: 1 });
-    const started = await startServerCheckout(context(commerce, jar), read.contact!, false, []);
+    const started = await startPlaygroundCheckout(context(commerce, jar), read.contact!, false, []);
     expect(started).toMatchObject({ ok: true });
     expect(commerce.calls.find((call) => call.route === "start")?.body).toEqual({
       contact: { email: "a@example.test", phone: "555-0100", billing: { name: "Bill", line1: "9 Way", city: "Billtown", postalCode: "00009", country: "US" } },
@@ -725,10 +774,10 @@ describe("thank-you page", () => {
     const jar = fakeCookies();
     await addToServerCart(context(commerce, jar), { catalogItemId: "item_hat", quantity: 1 });
     commerce.carts.get("cap1")!.attempt = { attemptId: "att_1", state: "pending", redirectUrl: "https://checkout.stripe.com/c/pay/x" };
-    expect(await loadCheckoutReturn(context(commerce, jar, { url: "https://shop.test/checkout/success" })))
+    expect(await loadCheckoutReturn(playgroundContext(commerce, jar, { url: "https://shop.test/checkout/success" })))
       .toEqual({ kind: "confirming", refreshUrl: "/checkout/success?check=1", refreshSeconds: 3 });
-    expect(await loadCheckoutReturn(context(commerce, jar, { url: "https://shop.test/checkout/success?check=10" }))).toEqual({ kind: "slow" });
-    expect(await loadCheckoutReturn(context(commerce, jar, { url: "https://shop.test/checkout/success?check=abc" }))).toEqual({ kind: "slow" });
+    expect(await loadCheckoutReturn(playgroundContext(commerce, jar, { url: "https://shop.test/checkout/success?check=10" }))).toEqual({ kind: "slow" });
+    expect(await loadCheckoutReturn(playgroundContext(commerce, jar, { url: "https://shop.test/checkout/success?check=abc" }))).toEqual({ kind: "slow" });
   });
 
   it("keeps a recoverable payment on a manual status check until Commerce releases it", async () => {
@@ -738,10 +787,10 @@ describe("thank-you page", () => {
     const cart = commerce.carts.get("cap1")!;
     const url = "https://shop.test/checkout/success?session_id=cs_ignored";
     cart.attempt = { attemptId: "att_1", state: "recoverable-failure", redirectUrl: null };
-    expect(await loadCheckoutReturn(context(commerce, jar, { url }))).toEqual({ kind: "held" });
+    expect(await loadCheckoutReturn(playgroundContext(commerce, jar, { url }))).toEqual({ kind: "held" });
     expect(jar.jar.get(CART_COUNT_COOKIE)).toBe("1");
     cart.attempt.state = "released-retry";
-    expect(await loadCheckoutReturn(context(commerce, jar, { url })))
+    expect(await loadCheckoutReturn(playgroundContext(commerce, jar, { url })))
       .toEqual({ kind: "not-paid", redirect: "/cart?cart_error=NOT_PAID" });
     expect(jar.jar.get(CART_COOKIE)).toBe("cap1.secret");
     expect(cart.lines).toHaveLength(1);
@@ -752,7 +801,7 @@ describe("thank-you page", () => {
     const commerce = fakeCommerce();
     const jar = fakeCookies();
     await addToServerCart(context(commerce, jar), { catalogItemId: "item_hat", quantity: 1 });
-    expect(await loadCheckoutReturn(context(commerce, jar, { url: "https://shop.test/checkout/success" })))
+    expect(await loadCheckoutReturn(playgroundContext(commerce, jar, { url: "https://shop.test/checkout/success" })))
       .toEqual({ kind: "not-paid", redirect: "/cart?cart_error=NOT_PAID" });
     expect(await loadCheckoutReturn(context(commerce, fakeCookies(), { url: "https://shop.test/checkout/success" }))).toEqual({ kind: "no-cart" });
   });

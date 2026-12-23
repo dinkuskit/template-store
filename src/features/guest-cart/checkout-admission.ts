@@ -35,6 +35,8 @@ export type GuestCheckoutAdmission =
       routes: typeof SUPPORTED_GUEST_CHECKOUT_ROUTES;
       catalog: SupportedCatalogCheckoutAuthority;
       contactRequirements?: GuestCheckoutContactRequirements;
+      /** Whether the payment account takes real money, when Commerce said so. */
+      mode?: "test" | "live";
     }>
   | null;
 
@@ -42,7 +44,8 @@ export type CheckoutReadinessResponse =
   | {
       readonly schema: typeof CHECKOUT_READINESS_SCHEMA;
       readonly status: "supported";
-      readonly mode: "test";
+      /** The payment account's: "test" takes no real money. */
+      readonly mode: "test" | "live";
       readonly contactRequirements?: GuestCheckoutContactRequirements;
     }
   | {
@@ -67,7 +70,7 @@ export interface InstalledCheckoutReadinessContext {
 
 /**
  * Strict parser for the exact checkout-readiness contract.
- * Rejects unknown shapes, extra fields, wrong schemas, non-test modes, and errors.
+ * Rejects unknown shapes, extra fields, wrong schemas, unknown modes, and errors.
  */
 export function parseCheckoutReadiness(data: unknown): CheckoutReadinessResponse | null {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
@@ -81,9 +84,9 @@ export function parseCheckoutReadiness(data: unknown): CheckoutReadinessResponse
   }
 
   if (record.status === "supported") {
-    // Exact response: schema, status, mode: "test", plus optional contactRequirements
+    // Exact response: schema, status, mode, plus optional contactRequirements
     const allowed = keys === "mode,schema,status" || keys === "contactRequirements,mode,schema,status";
-    if (!allowed || record.mode !== "test") {
+    if (!allowed || (record.mode !== "test" && record.mode !== "live")) {
       return null;
     }
     if (record.contactRequirements !== undefined) {
@@ -92,14 +95,14 @@ export function parseCheckoutReadiness(data: unknown): CheckoutReadinessResponse
       return {
         schema: CHECKOUT_READINESS_SCHEMA,
         status: "supported",
-        mode: "test",
+        mode: record.mode,
         contactRequirements,
       };
     }
     return {
       schema: CHECKOUT_READINESS_SCHEMA,
       status: "supported",
-      mode: "test",
+      mode: record.mode,
     };
   }
 
@@ -228,7 +231,7 @@ export async function acquireGuestCheckoutAdmission(
   context: InstalledCheckoutReadinessContext,
 ): Promise<GuestCheckoutAdmission> {
   const readiness = await readInstalledCheckoutReadiness(context);
-  if (!readiness || readiness.status !== "supported" || readiness.mode !== "test") {
+  if (readiness?.status !== "supported") {
     return null;
   }
 
@@ -241,9 +244,10 @@ export async function acquireGuestCheckoutAdmission(
   try {
     const admission = resolveGuestCheckoutAdmission({ runtime: context.runtime, catalog });
     if (!admission) return null;
-    return readiness.contactRequirements
-      ? { ...admission, contactRequirements: readiness.contactRequirements }
-      : admission;
+    return {
+      ...admission, mode: readiness.mode,
+      ...(readiness.contactRequirements ? { contactRequirements: readiness.contactRequirements } : {}),
+    };
   } catch {
     return null;
   }

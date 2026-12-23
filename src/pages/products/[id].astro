@@ -4,7 +4,7 @@ import StoreHeader from "../../features/store-shell/StoreHeader.astro";
 import PriceDisplay from "../../features/store-shell/PriceDisplay.astro";
 import { getEmDashCollection, type PortableTextBlock } from "emdash";
 import { Blocks, PortableText, type BlockValue } from "emdash/ui";
-import { acquireGuestCheckoutAdmission } from "../../features/guest-cart/checkout-admission.js";
+import { acquireCheckoutAdmission } from "../../features/guest-cart/host-checkout.js";
 import { canAddCommerceProductToCart } from "../../features/guest-cart/index.js";
 import { isDemoStoreNoticeEnabled, linkedProductPurchaseNotice, storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { AddToCart } from "../../features/guest-cart/ui.ts";
@@ -140,10 +140,7 @@ const cartProduct = linkedProduct && selectedVariant
 const linkedStatus = selectedVariant?.availability.status ?? linkedProduct?.availability.status;
 // A configured playground admits its sandbox checkout, as the cart page does.
 const checkoutAvailable = Boolean(playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)))) ||
-  Boolean(await acquireGuestCheckoutAdmission({
-    runtime: Astro.locals.emdash,
-    request: Astro.request,
-  }).catch(() => null));
+  Boolean(await acquireCheckoutAdmission(Astro).catch(() => null));
 const purchaseNotice = linkedProductPurchaseNotice({
   offersCart,
   checkoutAvailable,

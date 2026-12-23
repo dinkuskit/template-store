@@ -1,0 +1,43 @@
+---
+import { loadPayPage } from "../../features/guest-cart/host-checkout.js";
+import { STORE_TITLE } from "../../features/store-shell/index.js";
+import "../../features/store-shell/global.css";
+
+export const prerender = false;
+
+// Authorize.net's payment page opens from a form post, so the store posts it from this page of its own: the whole page
+// goes there, never a frame. The form token is asked for again on every visit and is kept nowhere.
+Astro.response.headers.set("Cache-Control", "no-store");
+const page = await loadPayPage({ locals: Astro.locals, request: Astro.request, url: Astro.url, cookies: Astro.cookies });
+if (!("form" in page)) return Astro.redirect(page.location, 303);
+const { action, origin, token } = page.form;
+const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+// The form may go to this one Authorize.net address's origin and nowhere else, and no other script runs beside the token.
+Astro.response.headers.set("Content-Security-Policy", [
+  "default-src 'self'", `script-src 'nonce-${nonce}'`, "style-src 'self' 'unsafe-inline'", `form-action ${origin}`,
+  "frame-src 'none'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'",
+].join("; "));
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Payment | {STORE_TITLE}</title>
+  </head>
+  <body>
+    <main id="main-content" class="guest-checkout-return" data-checkout-pay>
+      <h1>Continue to payment</h1>
+      <p role="status">Taking you to Authorize.net's secure payment page. If nothing happens, press the button.</p>
+      <form method="post" action={action} data-checkout-pay-form>
+        <input type="hidden" name="token" value={token} />
+        <button type="submit" class="guest-checkout-continue">Continue to secure payment</button>
+      </form>
+      <p><a href="/cart">Back to your cart</a></p>
+    </main>
+    <script is:inline nonce={nonce}>
+      document.querySelector("[data-checkout-pay-form]").submit();
+    </script>
+  </body>
+</html>

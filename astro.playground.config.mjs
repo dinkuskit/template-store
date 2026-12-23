@@ -4,22 +4,22 @@ import react from "@astrojs/react";
 import { playgroundDatabase } from "@emdash-cms/cloudflare";
 import { defineConfig } from "astro/config";
 import emdash from "emdash/astro";
-import { pairedCommercePin, pairedCommerceProfile } from "./scripts/lib/paired-commerce.mjs";
+import { pairedCommerceProfile, playgroundCommercePin } from "./scripts/lib/paired-commerce.mjs";
 import { commerceProfileDefine } from "./src/features/commerce-profile/profiles.mjs";
 import { playgroundPluginManifest, playgroundRegistryPlugins } from "./src/features/playground-plugins/registry-plugins.mjs";
 
-// The playground runs Commerce's Registry build, the one build Commerce keeps
+// The playground runs a released Commerce's Registry build, the one build Commerce keeps
 // (template-one-build-registry-20261031), inside each visitor's store beside
-// Payments and Ship, and seeds the synthetic demo catalog through Commerce's own
+// Payments and Ship (package.json dinkuskit.playgroundPlugins), and seeds the synthetic demo catalog through Commerce's own
 // routes. Its pretend DinkusKit connects Commerce and hands it the playground's
 // checkout settings; sandbox checkout stays closed unless DINKUS_CHECKOUT_ENABLED="1"
 // and the Payments env and the trusted return origin (EMDASH_SITE_URL) are present.
 
 // The Commerce package the pin is (a release is the stable package), as the store's own config chooses it.
-process.env.DINKUS_COMMERCE_PROFILE ??= pairedCommerceProfile(pairedCommercePin());
+process.env.DINKUS_COMMERCE_PROFILE ??= pairedCommerceProfile(playgroundCommercePin());
 
 const commerceEntry = fileURLToPath(
-  new URL("./.artifacts/source-deps/commerce/src/index.ts", import.meta.url),
+  new URL("./.artifacts/source-deps/playground-commerce/src/index.ts", import.meta.url),
 );
 const tourEntry = fileURLToPath(
   new URL("./src/features/playground-tour/tour-plugin.ts", import.meta.url),
@@ -73,22 +73,22 @@ export default defineConfig({
     resolve: {
       alias: {
         "@dinkuskit/commerce/features/checkout": fileURLToPath(
-          new URL("./.artifacts/source-deps/commerce/src/features/checkout/index.ts", import.meta.url),
+          new URL("./.artifacts/source-deps/playground-commerce/src/features/checkout/index.ts", import.meta.url),
         ),
         "@dinkuskit/commerce/features/orders": fileURLToPath(
-          new URL("./.artifacts/source-deps/commerce/src/features/orders/index.ts", import.meta.url),
+          new URL("./.artifacts/source-deps/playground-commerce/src/features/orders/index.ts", import.meta.url),
         ),
         "@dinkuskit/commerce/features/structured-data": fileURLToPath(
-          new URL("./.artifacts/source-deps/commerce/src/features/structured-data/index.ts", import.meta.url),
+          new URL("./.artifacts/source-deps/playground-commerce/src/features/structured-data/index.ts", import.meta.url),
         ),
         "@dinkuskit/commerce/features/feeds": fileURLToPath(
-          new URL("./.artifacts/source-deps/commerce/src/features/feeds/index.ts", import.meta.url),
+          new URL("./.artifacts/source-deps/playground-commerce/src/features/feeds/index.ts", import.meta.url),
         ),
         "@dinkuskit/commerce/features/store-policies": fileURLToPath(
-          new URL("./.artifacts/source-deps/commerce/src/features/store-policies/index.ts", import.meta.url),
+          new URL("./.artifacts/source-deps/playground-commerce/src/features/store-policies/index.ts", import.meta.url),
         ),
         "@dinkuskit/commerce/admin": fileURLToPath(
-          new URL("./.artifacts/source-deps/commerce/src/admin/native.ts", import.meta.url),
+          new URL("./.artifacts/source-deps/playground-commerce/src/admin/native.ts", import.meta.url),
         ),
         "@dinkuskit/commerce": commerceEntry,
       },

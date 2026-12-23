@@ -17,23 +17,37 @@ export const PAIRED_COMMERCE_DIR_ENV = "DINKUS_PAIRED_COMMERCE_DIR";
 /** The files a built Registry bundle has: the plugin workerd runs and the descriptor `sandboxed: [...]` takes. */
 export const REGISTRY_BUILD_FILES = Object.freeze(["dist/sandbox/plugin.mjs", "dist/sandbox/index.mjs"]);
 
-/** The exact Commerce commit this template pairs with, from package.json. */
-export function pairedCommercePin(root = projectRoot) {
+function commercePin(root, group, tagged) {
   const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
-  const pin = manifest.dinkuskit?.sourcePins?.commerce;
+  const pin = manifest.dinkuskit?.[group]?.commerce;
   if (
     pin?.repository !== "https://github.com/dinkuskit/commerce.git" ||
-    !/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u.test(pin.tag ?? "") ||
+    !(pin.tag === undefined ? !tagged : /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u.test(pin.tag)) ||
     !/^[0-9a-f]{40}$/u.test(pin.commit ?? "")
   ) {
-    throw new Error("package.json dinkuskit.sourcePins.commerce must name the public repository, a tag and a full commit.");
+    throw new Error(`package.json dinkuskit.${group}.commerce must name the public repository, a full commit and ${tagged ? "its" : "any"} release tag.`);
   }
-  return { repository: pin.repository, tag: pin.tag, commit: pin.commit };
+  return { repository: pin.repository, ...(pin.tag ? { tag: pin.tag } : {}), commit: pin.commit };
 }
 
-/** The Registry package the pin's build is: a pre-release tag is the beta package, a release the stable one. */
+/** The exact Commerce commit this template pairs with, from package.json. A commit no release has yet names no tag. */
+export function pairedCommercePin(root = projectRoot) {
+  return commercePin(root, "sourcePins", false);
+}
+
+/**
+ * The released Commerce the playground runs. It has a pin of its own while its checkout still goes through the hosted
+ * Payments service: the store's Commerce asks for no network, and only @dinkuskit/host carries its payments.
+ */
+export function playgroundCommercePin(root = projectRoot) {
+  return commercePin(root, "playgroundPlugins", true);
+}
+
+const pinName = (pin) => pin.tag ?? "main";
+
+/** The Registry package the pin's build is: a pre-release tag is the beta package, everything else the stable one. */
 export function pairedCommerceProfile(pin) {
-  return pin.tag.includes("-") ? "beta" : "stable";
+  return pin.tag?.includes("-") ? "beta" : "stable";
 }
 
 /**
@@ -87,16 +101,15 @@ function run(command, args, cwd) {
  * scripts, npm run build). A developer's own DINKUS_PAIRED_COMMERCE_DIR is used as built, never rebuilt here.
  * Returns the directory, or null when DINKUS_PAIRED_COMMERCE_DIR is set empty.
  */
-export function ensurePairedCommerceBuild({ env = process.env, root = projectRoot, log = console.log } = {}) {
+export function ensurePairedCommerceBuild({ env = process.env, root = projectRoot, log = console.log, pin = pairedCommercePin(root) } = {}) {
   if (env[PAIRED_COMMERCE_DIR_ENV] !== undefined) {
     const dir = resolvePairedCommerceDir(env, root);
     log(dir ? `paired commerce: ${dir} (${PAIRED_COMMERCE_DIR_ENV})` : "paired commerce: none (DINKUS_PAIRED_COMMERCE_DIR is empty)");
     return dir;
   }
-  const pin = pairedCommercePin(root);
   const dir = pairedCommerceDefaultDir(pin, root);
   if (hasRegistryBuild(dir) && pairedCommerceHead(dir) === pin.commit) {
-    log(`paired commerce: ${pin.tag} ${pin.commit.slice(0, 12)} built`);
+    log(`paired commerce: ${pinName(pin)} ${pin.commit.slice(0, 12)} built`);
     return dir;
   }
   if (!dir.startsWith(`${resolve(root, ".artifacts")}/`)) throw new Error("Refusing to build Commerce outside .artifacts.");
@@ -115,8 +128,8 @@ export function ensurePairedCommerceBuild({ env = process.env, root = projectRoo
     run("node", ["scripts/release-flow.mjs", "stamp-beta-version", "--version", pin.tag.slice(1)], dir);
   }
   run("npm", ["run", "build"], dir);
-  if (!hasRegistryBuild(dir)) throw new Error(`Commerce ${pin.tag} built no Registry bundle under ${dir}`);
-  log(`paired commerce: ${pin.tag} ${pin.commit.slice(0, 12)} built`);
+  if (!hasRegistryBuild(dir)) throw new Error(`Commerce ${pinName(pin)} built no Registry bundle under ${dir}`);
+  log(`paired commerce: ${pinName(pin)} ${pin.commit.slice(0, 12)} built`);
   return dir;
 }
 

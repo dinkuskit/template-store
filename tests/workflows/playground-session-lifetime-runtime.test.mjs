@@ -16,9 +16,9 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { resolvePairedCommerceDir } from "../../scripts/lib/paired-commerce.mjs";
+import { pairedCommerceDefaultDir, playgroundCommercePin } from "../../scripts/lib/paired-commerce.mjs";
 
-const commerceDist = join(resolvePairedCommerceDir(), "dist");
+const commerceDist = join(pairedCommerceDefaultDir(playgroundCommercePin()), "dist");
 
 registerHooks({
   resolve: (specifier, context, next) => {
@@ -86,7 +86,7 @@ const {
   CART_COUNT_COOKIE,
   addToServerCart,
   readServerCart,
-  startServerCheckout,
+  startPlaygroundCheckout,
 } = await import("../../src/features/guest-cart/server-cart.ts");
 const { loadCheckoutReturn } = await import("../../src/features/guest-cart/server-return.ts");
 const {
@@ -405,8 +405,8 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
     const jarOrder1 = createCookieJar({ [PLAYGROUND_COOKIE_NAME]: sessionA });
     assert.equal((await addToServerCart(makeCtx(jarOrder1, sharedDo.store), { catalogItemId, quantity: 1 })).ok, true);
     const cap1 = jarOrder1.jar.get(CART_COOKIE);
-    const started1 = await startServerCheckout(makeCtx(jarOrder1, sharedDo.store, "/checkout"), DELIVERY);
-    assert.equal(started1.ok, true, `startServerCheckout failed: ${JSON.stringify(started1)}`);
+    const started1 = await startPlaygroundCheckout(makeCtx(jarOrder1, sharedDo.store, "/checkout"), DELIVERY);
+    assert.equal(started1.ok, true, `startPlaygroundCheckout failed: ${JSON.stringify(started1)}`);
     const att1 = started1.checkout.attemptId;
     paidAttempts.add(att1);
     const paid1AtT2 = await loadCheckoutReturn(makeCtx(jarOrder1, sharedDo.store, "/checkout/success"));
@@ -415,13 +415,13 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
     const jarPending = createCookieJar({ [PLAYGROUND_COOKIE_NAME]: sessionA });
     assert.equal((await addToServerCart(makeCtx(jarPending, sharedDo.store), { catalogItemId, quantity: 1 })).ok, true);
     const capPending = jarPending.jar.get(CART_COOKIE);
-    const startedPending = await startServerCheckout(makeCtx(jarPending, sharedDo.store, "/checkout"), DELIVERY);
+    const startedPending = await startPlaygroundCheckout(makeCtx(jarPending, sharedDo.store, "/checkout"), DELIVERY);
     assert.equal(startedPending.ok, true);
     const attPending = startedPending.checkout.attemptId;
 
     const jarUnpaid = createCookieJar({ [PLAYGROUND_COOKIE_NAME]: sessionA });
     assert.equal((await addToServerCart(makeCtx(jarUnpaid, sharedDo.store), { catalogItemId, quantity: 1 })).ok, true);
-    const startedUnpaid = await startServerCheckout(makeCtx(jarUnpaid, sharedDo.store, "/checkout"), DELIVERY);
+    const startedUnpaid = await startPlaygroundCheckout(makeCtx(jarUnpaid, sharedDo.store, "/checkout"), DELIVERY);
     assert.equal(startedUnpaid.ok, true);
     sharedDo.close();
 
@@ -469,7 +469,7 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
     const jarLate = createCookieJar({ [PLAYGROUND_COOKIE_NAME]: sessionA });
     assert.equal((await addToServerCart(makeCtx(jarLate, sharedDo.store), { catalogItemId, quantity: 1 })).ok, true);
     const capLate = jarLate.jar.get(CART_COOKIE);
-    const startedLate = await startServerCheckout(makeCtx(jarLate, sharedDo.store, "/checkout"), DELIVERY);
+    const startedLate = await startPlaygroundCheckout(makeCtx(jarLate, sharedDo.store, "/checkout"), DELIVERY);
     assert.equal(startedLate.ok, true);
     const attLate = startedLate.checkout.attemptId;
     const expectedLateStripeExpiry = Math.floor((t0 + 45 * 60_000) / 1000 + 1860) * 1000;
@@ -506,7 +506,7 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
     const sessionA2 = ulidAt(proofClockMs, "DDDDDDDDDDDDDDDD");
     jarRecover.jar.set(PLAYGROUND_COOKIE_NAME, sessionA2);
     paymentsSessionClockMs = proofClockMs;
-    const order2Start = await startServerCheckout(makeCtx(jarRecover, sharedDo.store, "/checkout"), DELIVERY);
+    const order2Start = await startPlaygroundCheckout(makeCtx(jarRecover, sharedDo.store, "/checkout"), DELIVERY);
     assert.equal(order2Start.ok, true);
     paidAttempts.add(order2Start.checkout.attemptId);
     const order2Paid = await loadCheckoutReturn(makeCtx(jarRecover, sharedDo.store, "/checkout/success"));

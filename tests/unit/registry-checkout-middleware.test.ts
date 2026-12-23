@@ -40,14 +40,20 @@ describe("installed checkout middleware", () => {
       expect(next).toHaveBeenCalledOnce();
       expect(dispatch).toHaveBeenCalledOnce();
     });
-    for (const route of ["start", "cart"]) {
-      it(`${hosting}: ${route} reaches Commerce without an advisory readiness check`, async () => {
-        const { response, next, dispatch } = await invoke(hosting, false, "shipping", route);
-        expect(response?.status).toBe(200);
-        expect(next).toHaveBeenCalledOnce();
+    it(`${hosting}: cart reaches Commerce without an advisory readiness check`, async () => {
+      const { response, next, dispatch } = await invoke(hosting, false, "shipping", "cart");
+      expect(response?.status).toBe(200);
+      expect(next).toHaveBeenCalledOnce();
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+    it(`${hosting}: Commerce's public start is never reached`, async () => {
+      for (const route of ["start", "%73tart"]) {
+        const { response, next, dispatch } = await invoke(hosting, true, "shipping", route);
+        expect(response?.status).toBe(405);
+        expect(next).not.toHaveBeenCalled();
         expect(dispatch).not.toHaveBeenCalled();
-      });
-    }
+      }
+    });
     it(`${hosting}: keeps unconfigured checkout closed`, async () => {
       const { response, next } = await invoke(hosting, false, "shipping", "prepare");
       expect(response?.status).toBe(503);

@@ -2,9 +2,10 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-// Moves each playground plugin pin in package.json, and the Commerce source
-// pin, to that repository's latest stable GitHub release (prereleases are
-// never picked), by exact tag and commit. A pin on a beta of a newer version
+// Moves each playground plugin pin in package.json, Commerce's included, and
+// the store's own Commerce pin once it names a release, to that repository's
+// latest stable GitHub release (prereleases are never picked), by exact tag
+// and commit. A pin on a beta of a newer version
 // than that release stays until a stable release reaches it, so the template
 // never goes back to a Commerce it cannot run (template-no-commerce-box-20261029).
 // The "Update playground plugins" workflow opens the result as a PR, so every
@@ -14,8 +15,8 @@ const root = resolve(import.meta.dirname, "..");
 const manifestPath = resolve(root, "package.json");
 const source = readFileSync(manifestPath, "utf8");
 const manifest = JSON.parse(source);
-const pins = { ...manifest.dinkuskit?.playgroundPlugins };
-if (manifest.dinkuskit?.sourcePins?.commerce?.tag) pins.commerce = manifest.dinkuskit.sourcePins.commerce;
+const pins = Object.entries(manifest.dinkuskit?.playgroundPlugins ?? {});
+if (manifest.dinkuskit?.sourcePins?.commerce?.tag) pins.push(["commerce", manifest.dinkuskit.sourcePins.commerce]);
 
 async function latestStableTag(name) {
   const headers = { accept: "application/vnd.github+json", "user-agent": "dinkuskit-template-store" };
@@ -50,7 +51,7 @@ function beforeBeta(stable, pinned) {
 }
 
 const changes = [];
-for (const [name, pin] of Object.entries(pins)) {
+for (const [name, pin] of pins) {
   const tag = await latestStableTag(name);
   if (tag === pin.tag || beforeBeta(tag, pin.tag)) {
     console.log(`playground plugins: ${name} stays at ${pin.tag}`);

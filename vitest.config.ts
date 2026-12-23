@@ -23,6 +23,13 @@ export default defineConfig({
       "@dinkuskit/commerce/features/orders": fileURLToPath(
         new URL("./.artifacts/source-deps/commerce/src/features/orders/index.ts", import.meta.url),
       ),
+      // The release the playground runs (package.json dinkuskit.playgroundPlugins.commerce).
+      "@dinkuskit/playground-commerce/features/checkout": fileURLToPath(
+        new URL("./.artifacts/source-deps/playground-commerce/src/features/checkout/index.ts", import.meta.url),
+      ),
+      "@dinkuskit/playground-commerce": fileURLToPath(
+        new URL("./.artifacts/source-deps/playground-commerce/src/index.ts", import.meta.url),
+      ),
       "@dinkuskit/commerce": fileURLToPath(
         new URL("./.artifacts/source-deps/commerce/src/index.ts", import.meta.url),
       ),

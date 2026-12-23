@@ -1,0 +1,236 @@
+import { chromium, expect, test, type Browser } from "@playwright/test";
+
+import { GUEST_CART_MAX_LINES } from "../../src/features/guest-cart/intent.js";
+import { COMMERCE, CONTACT, fillCheckout, fillContact, openStore, SITE, type Store } from "./store.js";
+
+// Checkout with the owner's own Stripe key, on the built store (scripts/verify-host-checkout.mjs). The tests share one
+// store and run in order.
+test.describe.configure({ mode: "serial" });
+let store: Store, browser: Browser;
+test.beforeAll(async () => {
+  test.setTimeout(300_000);
+  store = await openStore();
+  await store.product("camp-mug", "Camp mug", "25");
+  browser = await chromium.launch({ args: store.launchArgs });
+});
+test.afterAll(async () => {
+  await browser?.close();
+  await store?.close();
+});
+
+const health = (jar?: Map<string, string>) => store.ask("GET", "/api/store/health", jar ? { jar } : {});
+const orderIds = () => store.orders().map(({ paidOrder }) => paidOrder.orderId);
+const sessionCalls = () => store.stripe.count("POST", "/v1/checkout/sessions");
+const lastSession = () => [...store.stripe.sessions.values()].at(-1)!;
+/** Sends Stripe's signed notice about a payment page. */
+async function notify(type: string, object: unknown, { secret = store.stripeKit.PASTED_SECRET, ip = "192.0.2.10" } = {}) {
+  const body = JSON.stringify(store.stripeKit.stripeEvent(type, object));
+  return store.ask("POST", "/webhooks/payments/stripe", { body, headers: { "content-type": "application/json", "stripe-signature": await store.stripeKit.stripeSignature(body, secret), "cf-connecting-ip": ip } });
+}
+
+test("checkout opens once the owner's key is saved, and only an Administrator sees what is wrong", async () => {
+  expect((await health()).status).toBe(401);
+  const before = await health(store.owner);
+  expect(before.json).toMatchObject({ checkoutOpen: false, state: "missing", warnings: ["timer_stale"],
+    banners: [{ level: "error", code: "PAYMENTS_NOT_CONNECTED" }, { level: "warning", code: "TIMER_STALE" }] });
+  await store.connectStripe();
+  await store.minute();
+  const after = await health(store.owner);
+  expect(after.headers.get("cache-control")).toBe("no-store");
+  expect(after.json).toEqual({ state: "compatible", checkoutOpen: true, code: null, warnings: [], banners: [] });
+});
+
+test("a shopper pays on Stripe's page and comes back to the receipt", async ({}, info) => {
+  const context = await store.shopper(browser, info), page = await context.newPage();
+  const before = sessionCalls();
+  await fillCheckout(page, "camp-mug");
+  // The cart page's Check out saves a quantity typed without Update (template-cart-checkout-saves-quantities-20261123).
+  await page.goto("/cart");
+  await page.locator("[data-guest-cart-qty]").fill("3");
+  await page.locator("[data-guest-cart-proceed]").click();
+  await expect(page).toHaveURL(`${SITE}/checkout`);
+  await (await fillContact(page)).click();
+  await expect(page.locator("[data-provider-page=stripe]")).toBeVisible();
+  expect(page.url()).toBe(String(lastSession().url));
+  expect(sessionCalls()).toBe(before + 1);
+  // What Commerce locked: three mugs at $25.
+  expect(lastSession()).toMatchObject({ amount_total: 7500 });
+
+  store.stripe.pay();
+  await page.locator("[data-back]").click();
+  await expect(page.locator("[data-guest-checkout-return]")).toHaveAttribute("data-guest-checkout-return-state", "paid");
+  await expect(page.locator("[data-guest-checkout-order]")).toContainText("Camp mug");
+  await expect(page.locator("[data-guest-checkout-email]")).toHaveText(CONTACT.email);
+  expect(orderIds()).toHaveLength(1);
+  // Reloading, and the notice arriving late, change nothing.
+  await page.reload();
+  await expect(page.locator("[data-guest-checkout-order]")).toBeVisible();
+  expect((await notify("checkout.session.completed", lastSession())).status).toBe(200);
+  expect(orderIds()).toHaveLength(1);
+  await page.screenshot({ path: `runs/host-checkout/${info.project.name}-stripe-receipt.png`, fullPage: true });
+  await context.close();
+});
+
+test("a shopper who closes the tab is still paid for, by the timer alone", async ({}, info) => {
+  const context = await store.shopper(browser, info), page = await context.newPage();
+  await (await fillCheckout(page, "camp-mug")).click();
+  await expect(page.locator("[data-provider-page=stripe]")).toBeVisible();
+  const known = orderIds();
+  store.stripe.pay();
+  await context.close();
+  // No notice and no return.
+  expect(orderIds()).toEqual(known);
+  await store.minute();
+  expect(orderIds()).toHaveLength(known.length + 1);
+  await store.minute();
+  expect(orderIds()).toHaveLength(known.length + 1);
+});
+
+test("a shopper who comes back unpaid goes on to the same payment page, and a page that ran out frees the cart", async ({}, info) => {
+  // With script off: every step is a plain form or link.
+  const context = await store.shopper(browser, info, { javaScriptEnabled: false }), page = await context.newPage();
+  const cart = (await store.ask("GET", "/products/camp-mug")).text.match(/name="id" value="([^"]+)"/)![1]!;
+  await store.send(context, "POST", "/cart/add", new URLSearchParams({ id: cart, quantity: "2" }));
+  const start = (extra = {}) => store.send(context, "POST", "/checkout", new URLSearchParams({ ...CONTACT, ...extra }));
+  const cartRecord = () => store.rows("checkout_carts").at(-1)! as { news?: boolean };
+  expect((await start()).status).toBe(303);
+  // The news box was left alone (commerce-abandoned-cart-email-20261122).
+  expect(cartRecord().news).toBeUndefined();
+  const opened = lastSession(), calls = store.stripe.sessions.size;
+
+  await page.goto("/checkout/success");
+  await expect(page.locator("[data-guest-checkout-return]")).toHaveAttribute("data-guest-checkout-return-state", "unpaid");
+  await page.screenshot({ path: `runs/host-checkout/${info.project.name}-unpaid.png`, fullPage: true });
+  await page.goto("/cart");
+  await expect(page.locator("[data-guest-cart-qty]").first()).toBeDisabled();
+  await page.screenshot({ path: `runs/host-checkout/${info.project.name}-cart-held.png`, fullPage: true });
+  await page.locator("[data-guest-cart-continue-payment]").click();
+  await expect(page.locator("[data-provider-page=stripe]")).toBeVisible();
+  expect(page.url()).toBe(String(opened.url));
+  expect(store.stripe.sessions.size).toBe(calls);
+
+  // Held while the page is open, even for a script that asks.
+  const change = async (quantity: string) => (await store.send(context, "POST", "/cart/change.js", new URLSearchParams({ id: cart, quantity }))).json;
+  expect((await change("3")).error.code).toBe("CHECKOUT_FROZEN");
+  store.stripe.expire();
+  // The change itself finds out that the payment page ran out.
+  expect(await change("3")).toMatchObject({ ok: true, cart: { itemCount: 3 }, checkout: { open: false, continueUrl: null } });
+
+  expect((await start({ news: "on" })).headers.get("location")).toBe(String(lastSession().url));
+  expect(cartRecord().news).toBe(true);
+  store.stripe.expire();
+  await page.goto("/checkout");
+  await page.locator("[data-guest-cart-continue-payment]").click();
+  await expect(page).toHaveURL(`${SITE}/checkout?cart_error=NOT_PAID`);
+  await expect(page.locator("[data-checkout-validation-summary]")).toContainText("Your payment was not completed.");
+  await expect(page.locator("[data-guest-cart-checkout]")).toBeEnabled();
+  await context.close();
+});
+
+test("a notice is saved once whatever happens to it, and only when Stripe signed it", async ({}, info) => {
+  const context = await store.shopper(browser, info), page = await context.newPage();
+  await (await fillCheckout(page, "camp-mug")).click();
+  await expect(page.locator("[data-provider-page=stripe]")).toBeVisible();
+  store.stripe.pay();
+  const session = lastSession(), known = orderIds();
+
+  const forged = await notify("checkout.session.completed", session, { secret: `${store.stripeKit.PASTED_SECRET}x` });
+  expect([forged.status, forged.headers.get("x-content-type-options"), forged.headers.get("cache-control")]).toEqual([400, "nosniff", "no-store"]);
+  expect((await store.ask("POST", "/webhooks/payments/stripe", { body: "x".repeat(256 * 1024 + 1), headers: { "content-type": "application/json" } })).status).toBe(413);
+  expect((await store.ask("GET", "/webhooks/payments/stripe")).status).toBe(405);
+  expect((await store.ask("POST", "/webhooks/payments/%73tripe", { body: "{}" })).status).toBe(405);
+  expect((await store.ask("POST", "/webhooks/payments/paypal", { body: "{}" })).status).toBe(405);
+  expect(orderIds()).toEqual(known);
+
+  // Commerce can't take it now: Payments has saved it, so Stripe hears 200 and the timer finishes the order.
+  await store.admin("POST", `/_emdash/api/admin/plugins/${COMMERCE}/disable`, {});
+  expect((await notify("checkout.session.completed", session)).status).toBe(200);
+  await store.admin("POST", `/_emdash/api/admin/plugins/${COMMERCE}/enable`, {});
+  expect(orderIds()).toEqual(known);
+  await store.minute();
+  expect(orderIds()).toHaveLength(known.length + 1);
+  expect((await notify("checkout.session.completed", session)).status).toBe(200);
+  expect(orderIds()).toHaveLength(known.length + 1);
+  await context.close();
+});
+
+test("no plugin door that makes an order paid opens from outside, and neither does Commerce's public start", async () => {
+  const event = { evidence: { orderId: "order:none" }, proof: { kid: "v1", signature: "0".repeat(64) } };
+  const door = `/_emdash/api/plugins/${COMMERCE}/checkout/financial-event`;
+  expect((await store.ask("POST", door, { body: event, headers: { origin: SITE, "x-emdash-request": "1" } })).status).toBe(401);
+  const asOwner = await store.ask("POST", door, { body: event, jar: store.owner });
+  expect(asOwner.status).toBeGreaterThanOrEqual(400);
+  expect(asOwner.text).toContain("STORE_ONLY");
+  for (const path of [`/_emdash/api/plugins/${COMMERCE}/checkout/guest/start`, `/_emdash/api/plugins/${COMMERCE}/checkout/guest/%73tart`]) {
+    expect((await store.ask("POST", path, { body: { contact: {} }, headers: { origin: SITE } })).status).toBe(405);
+  }
+});
+
+test("a full cart of long-named choices goes to Stripe, and an order with nothing to pay needs no payment page", async ({}, info) => {
+  const catalog = (body: unknown) => store.plugin(COMMERCE, "catalog", body);
+  const label = (prefix: string) => prefix.padEnd(160, "山"), key = (prefix: string) => prefix.padEnd(160, "x");
+  const { item: { id: entryId } } = await store.admin("POST", "/_emdash/api/content/products", { slug: "trail-maps", data: { title: "Trail maps" } });
+  const member = (i: number) => ({ commandId: `trail-map-${i}`, name: label(`Trail map ${i}`), sku: `TRAIL-${i}`, fulfillment: "digital" });
+  const choice = (i: number) => ({ valueId: key(`edition-${i}-`), label: label(`Edition ${i} `) });
+  const { catalogItemId: parent } = await catalog({ op: "create", entryId, ...member(0) });
+  let { product } = await catalog({ op: "option", productId: parent, optionId: key("edition"), optionLabel: label("Edition "),
+    values: Array.from({ length: 8 }, (_, i) => ({ ...choice(i), member: i ? member(i) : { catalogItemId: parent, fulfillment: "digital" } })) });
+  for (let i = 8; i < GUEST_CART_MAX_LINES; i += 1) {
+    ({ product } = await catalog({ op: "option", productId: parent, expectedRevision: product.revision, ...member(i), selections: [{ optionId: key("edition"), ...choice(i) }] }));
+  }
+  const ids: string[] = product.members.map(({ catalogItemId }: { catalogItemId: string }) => catalogItemId);
+  expect(ids).toHaveLength(GUEST_CART_MAX_LINES);
+  const price = (catalogItemId: string, regular: string) => catalog({ op: "prices", productId: parent, catalogItemId, regular, sale: "", stockStatus: "in-stock" });
+  for (const [index, id] of ids.entries()) await price(id, index === 0 ? "12.50" : "0");
+  await store.admin("POST", `/_emdash/api/content/products/${entryId}/publish`, {});
+
+  for (const free of [false, true]) {
+    if (free) await price(ids[0]!, "0");
+    const context = await store.shopper(browser, info, { javaScriptEnabled: false });
+    await store.send(context, "POST", "/cart/add", new URLSearchParams({ id: ids[0]!, quantity: "1" }));
+    const { cart } = (await store.send(context, "GET", "/cart.js")).json;
+    const saved = await store.send(context, "POST", "/cart/update.js", { version: cart.version, lines: ids.map((catalogItemId) => ({ catalogItemId, quantity: 1 })) });
+    expect(saved.json.cart.lines).toHaveLength(ids.length);
+    const before = sessionCalls(), known = orderIds().length;
+    const checkout = await store.send(context, "POST", "/checkout", new URLSearchParams(CONTACT));
+    expect([checkout.status, sessionCalls() - before]).toEqual([303, free ? 0 : 1]);
+    expect(checkout.headers.get("location")).toBe(free ? "/checkout/success" : String(lastSession().url));
+    if (!free) store.stripe.pay();
+    const page = await context.newPage();
+    const receipt = await page.goto("/checkout/success");
+    expect(receipt!.headers()["cache-control"]).toContain("no-store");
+    await expect(page.locator("[data-guest-checkout-item]")).toHaveCount(ids.length);
+    expect(orderIds()).toHaveLength(known + 1);
+    await context.close();
+  }
+});
+
+test("the agents' tools stay off until the owner turns them on, and read orders without the shopper", async () => {
+  const mcp = (token: string, method: string, params: Record<string, unknown> = {}) => store.ask("POST", "/_emdash/api/mcp", {
+    body: { jsonrpc: "2.0", id: 1, method, params },
+    headers: { accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18", authorization: `Bearer ${token}` },
+  });
+  const { token } = await store.admin("POST", "/_emdash/api/admin/api-tokens", { name: "agent", scopes: ["mcp:tools:dinkus-host-catalog", "mcp:tools:dinkus-host-orders"] });
+  const names = async () => ((await mcp(token, "tools/list")).json.result.tools as Array<{ name: string }>).map(({ name }) => name).filter((name) => name.startsWith("dinkus-host-"));
+  expect(await names()).toEqual([]);
+  for (const id of ["dinkus-host-catalog", "dinkus-host-orders"]) await store.admin("PUT", `/_emdash/api/admin/plugins/${id}/mcp`, { enabled: true });
+  expect((await names()).sort()).toEqual(["dinkus-host-catalog__dinkus_catalog_list", "dinkus-host-catalog__dinkus_catalog_show", "dinkus-host-orders__dinkus_orders_list", "dinkus-host-orders__dinkus_orders_show"]);
+  const products = await mcp(token, "tools/call", { name: "dinkus-host-catalog__dinkus_catalog_list", arguments: {} });
+  expect(products.text).toContain("Camp mug");
+  const orders = await mcp(token, "tools/call", { name: "dinkus-host-orders__dinkus_orders_list", arguments: {} });
+  expect(orders.json.result.isError ?? false).toBe(false);
+  expect(orders.text).toContain(orderIds()[0]);
+  for (const secret of ["private-shopper", "Private Shopper", "Hidden Way"]) expect(orders.text).not.toContain(secret);
+});
+
+test("notices are counted apart from shoppers, and nothing reached DinkusKit or anyone else", async () => {
+  const ip = "192.0.2.77", from = { "cf-connecting-ip": ip };
+  const notice = async (provider = "stripe") => (await store.ask("POST", `/webhooks/payments/${provider}`, { body: "{}", headers: from })).status;
+  // The limit is 120 a minute, and a new minute can start on the way there.
+  const heard = new Set<number>();
+  for (let sent = 0; sent < 400 && !heard.has(429); sent += 20) for (const status of await Promise.all(Array.from({ length: 20 }, () => notice()))) heard.add(status);
+  expect([...heard].sort()).toEqual([400, 429]);
+  expect((await store.ask("GET", "/robots.txt", { headers: from })).status).toBe(200);
+  expect(await notice("authorize-net")).not.toBe(429);
+  expect(store.elsewhere).toEqual([]);
+});

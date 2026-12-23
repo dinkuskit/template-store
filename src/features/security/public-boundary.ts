@@ -1,4 +1,5 @@
 import { COMMERCE_RUNTIME_ID } from "../commerce-profile/selected.js";
+import { providerOfWebhook } from "../store-host/webhook-paths.js";
 
 export interface SecurityPolicyCheck {
   allowed: boolean;
@@ -15,6 +16,7 @@ const EXACT_ALLOWED_PATHS = new Set([
   "/track-order",
   "/review",
   "/checkout/success",
+  "/checkout/pay",
   "/favicon.ico",
   "/robots.txt",
   "/sitemap.xml",
@@ -22,6 +24,7 @@ const EXACT_ALLOWED_PATHS = new Set([
   "/llms-full.txt",
   "/agents.md",
   "/api/guest-cart/snapshot",
+  "/api/store/health",
   "/cart.js",
   "/shipping",
   "/returns",
@@ -54,7 +57,11 @@ export function isStorefrontPagePath(pathname: string): boolean {
 }
 
 const GUEST_CHECKOUT_POST_PATH =
-  new RegExp(`^/_emdash/api/plugins/${COMMERCE_RUNTIME_ID}/checkout/guest/(prepare|cart|start)$`);
+  new RegExp(`^/_emdash/api/plugins/${COMMERCE_RUNTIME_ID}/checkout/guest/(prepare|cart)$`);
+// Only the store's own code starts a checkout (@dinkuskit/host): Commerce's public start can't tell whether the store
+// can take payments, and would hold the cart without opening a payment page.
+const COMMERCE_PUBLIC_START_PATH =
+  new RegExp(`^/+_emdash/api/plugins/${COMMERCE_RUNTIME_ID}/checkout/guest/start/*$`, "i");
 // The store site's own cart and checkout forms (template-cart-real-form-20261113), Shopify's paths, and the
 // abandoned cart email's stop confirmation (commerce-abandoned-cart-email-20261122). /cart/update is the cart
 // page's own form, Update and Check out (template-cart-checkout-saves-quantities-20261123).
@@ -103,7 +110,8 @@ function slashlessCollectionPath(pathname: string): string | undefined {
   if (!pathname.endsWith("/") || pathname === "/") return undefined;
   if (
     pathname === "/checkout/" ||
-    pathname === "/checkout/success/"
+    pathname === "/checkout/success/" ||
+    pathname === "/checkout/pay/"
   ) {
     return pathname.slice(0, -1);
   }
@@ -148,6 +156,11 @@ export function isExactGuestCheckoutPath(pathname: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Whether a path, in one of its decoded forms, is Commerce's public checkout start, which no store but the playground serves. */
+export function isCommercePublicStart(pathForms: readonly string[]): boolean {
+  return pathForms.some((path) => COMMERCE_PUBLIC_START_PATH.test(path));
 }
 
 export function slashlessRedirectPath(pathname: string): string | undefined {
@@ -285,6 +298,17 @@ export function evaluatePublicBoundary(
         };
       }
     }
+  }
+
+  if (isCommercePublicStart(pathForms)) {
+    return { allowed: false, status: 405, reason: "Checkout starts on the store's own checkout page." };
+  }
+
+  // A payment provider's notice: its exact address and POST only. The signature is Payments' to check.
+  if (providerOfWebhook(pathname)) {
+    return normalizedMethod === "POST"
+      ? { allowed: true, status: 200 }
+      : { allowed: false, status: 405, reason: "Method not allowed." };
   }
 
   const isGuestCheckoutPost = pathForms.some((path) => GUEST_CHECKOUT_POST_PATH.test(path));

@@ -23,7 +23,7 @@ import {
   readContactRequirements,
   resetContactRequirementsCacheForTest,
   resolveCheckoutPhoneField,
-  startServerCheckout,
+  startPlaygroundCheckout,
   type ServerCartContext,
 } from "../../src/features/guest-cart/server-cart.js";
 
@@ -484,8 +484,8 @@ describe("resolveCheckoutPhoneField and checkoutStartError view state", () => {
 
     const firstPost = readContactForm(billingForm(), false, reqs.phoneMode);
     expect(firstPost.error).toBeNull();
-    const refused = await startServerCheckout(createContext(commerce, jar), firstPost.contact!, false, []);
-    const mappedError = checkoutStartError(refused);
+    const refused = await startPlaygroundCheckout(createContext(commerce, jar), firstPost.contact!, false, []);
+    const mappedError = checkoutStartError((refused as Extract<typeof refused, { ok: false }>).error);
     expect(mappedError).toEqual({ field: "phone", message: "A phone number is required for checkout." });
     expect(resolveCheckoutPhoneField({ phoneMode: reqs.phoneMode, errorField: mappedError.field })).toEqual({
       mode: "hidden",
@@ -495,7 +495,7 @@ describe("resolveCheckoutPhoneField and checkoutStartError view state", () => {
 
     const retryPost = readContactForm(billingForm({ phone: "555-0100" }), false, reqs.phoneMode);
     expect(retryPost.error).toBeNull();
-    const started = await startServerCheckout(createContext(commerce, jar), retryPost.contact!, false, []);
+    const started = await startPlaygroundCheckout(createContext(commerce, jar), retryPost.contact!, false, []);
     expect(started.ok).toBe(true);
     expect(commerce.calls.filter((call) => call.route === "start").at(-1)?.body).toEqual({
       contact: {
@@ -507,11 +507,11 @@ describe("resolveCheckoutPhoneField and checkoutStartError view state", () => {
   });
 
   it("maps non-phone start failures to page-level errors", () => {
-    expect(checkoutStartError({ ok: false, error: { code: "INVALID_CART", message: "The store does not ship to this country." } })).toEqual({
+    expect(checkoutStartError({ code: "INVALID_CART", message: "The store does not ship to this country." })).toEqual({
       field: null,
       message: "The store does not ship to this country.",
     });
-    expect(checkoutStartError({ ok: false, error: { code: "UNAVAILABLE", message: "Try again later." } })).toEqual({
+    expect(checkoutStartError({ code: "UNAVAILABLE", message: "Try again later." })).toEqual({
       field: null,
       message: "Try again later.",
     });

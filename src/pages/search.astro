@@ -3,7 +3,7 @@ import { search } from "emdash";
 import LiveSearch from "emdash/ui/search";
 import StoreHeader from "../features/store-shell/StoreHeader.astro";
 import StoreFooter from "../features/store-shell/StoreFooter.astro";
-import { acquireGuestCheckoutAdmission } from "../features/guest-cart/checkout-admission.js";
+import { acquireCheckoutAdmission } from "../features/guest-cart/host-checkout.js";
 import { playgroundCheckoutAdmission, playgroundCheckoutConfigured, playgroundEnvOf } from "../features/playground-checkout/index.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
 import {
@@ -23,10 +23,7 @@ const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 const checkoutAvailable =
   Boolean(playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)))) ||
   Boolean(
-    await acquireGuestCheckoutAdmission({
-      runtime: Astro.locals.emdash,
-      request: Astro.request,
-    }).catch(() => null),
+    await acquireCheckoutAdmission(Astro).catch(() => null),
   );
 
 const rawQuery = Astro.url.searchParams.get("q")?.trim() ?? "";

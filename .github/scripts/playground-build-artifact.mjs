@@ -69,7 +69,7 @@ export function buildInputs(root, env) {
   try { pnpm = execFileSync("pnpm", ["--version"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); }
   catch { refuse("Unable to verify pnpm version"); }
   if (process.version !== `v${node}` || pkg.packageManager !== `pnpm@${pnpm}`) refuse("Build toolchain does not match source pins");
-  const profile = pkg.dinkuskit.sourcePins.commerce.tag.includes("-") ? "beta" : "stable";
+  const profile = pkg.dinkuskit.playgroundPlugins.commerce.tag.includes("-") ? "beta" : "stable";
   if (env.DINKUS_COMMERCE_PROFILE !== undefined && env.DINKUS_COMMERCE_PROFILE !== profile) refuse("Unexpected Commerce build profile");
   if (env.DINKUS_PLAYGROUND_WRANGLER_CONFIG !== undefined && !["wrangler.playground.jsonc", "./wrangler.playground.jsonc"].includes(env.DINKUS_PLAYGROUND_WRANGLER_CONFIG)) refuse("Unexpected playground build configuration");
   if (env.NODE_ENV !== undefined && env.NODE_ENV !== "production") refuse("Unexpected build NODE_ENV");

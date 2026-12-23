@@ -3,7 +3,7 @@ import StoreFooter from "../../features/store-shell/StoreFooter.astro";
 import StoreHeader from "../../features/store-shell/StoreHeader.astro";
 import { getEmDashCollection } from "emdash";
 import MerchCatalog from "../../features/store-shell/MerchCatalog.astro";
-import { acquireGuestCheckoutAdmission } from "../../features/guest-cart/checkout-admission.js";
+import { acquireCheckoutAdmission } from "../../features/guest-cart/host-checkout.js";
 import { playgroundCheckoutAdmission, playgroundCheckoutConfigured, playgroundEnvOf } from "../../features/playground-checkout/index.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { readCommerceCatalog } from "../../features/commerce-catalog/index.js";
@@ -38,10 +38,7 @@ const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__pl
 const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 // A configured playground admits its sandbox checkout, as the cart page does.
 const checkoutAvailable = Boolean(playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)))) ||
-  Boolean(await acquireGuestCheckoutAdmission({
-    runtime: Astro.locals.emdash,
-    request: Astro.request,
-  }).catch(() => null));
+  Boolean(await acquireCheckoutAdmission(Astro).catch(() => null));
 // Shipping stores show linked Commerce products with their real availability
 // and price instead of calling them previews.
 const commerceById = new Map(profile === "shipping" && listedCategory ? catalog.map((product) => [product.id, product]) : []);

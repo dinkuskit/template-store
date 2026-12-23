@@ -1,0 +1,171 @@
+import { WEBHOOK_PATHS } from "../../packages/host/src/contract.js";
+import type { SettleCheckoutResult, StartCheckoutResult } from "@dinkuskit/host";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const host = vi.hoisted(() => ({ startCheckout: vi.fn(), settleCheckout: vi.fn(), health: vi.fn(), webhook: vi.fn(), open: true }));
+vi.mock("../../src/features/store-host/index.js", () => ({ storeHost: host, checkoutIsOpen: async () => host.open }));
+
+import { CHECKOUT_READINESS_SCHEMA } from "../../src/features/guest-cart/checkout-admission.js";
+import {
+  acquireCheckoutAdmission, continueServerCheckout, leaveReplacedCart, loadPayPage, startServerCheckout,
+} from "../../src/features/guest-cart/host-checkout.js";
+import { CART_COOKIE, type ServerCartContext } from "../../src/features/guest-cart/server-cart.js";
+import { loadCheckoutReturn } from "../../src/features/guest-cart/server-return.js";
+import { providerOfWebhook } from "../../src/features/store-host/webhook-paths.js";
+import { GET as readHealth } from "../../src/pages/api/store/health.js";
+import { ALL as receiveNotice } from "../../src/pages/webhooks/payments/[provider].js";
+
+// What the store's pages do with each answer of @dinkuskit/host. That the host's answers are right is proven in
+// packages/host, and the whole way through a real store in tests/host-checkout.
+const CONTACT = { email: "shopper@example.test" };
+const PAGES = { successUrl: "/checkout/success", cancelUrl: "/cart" };
+const readiness = { state: "missing", checkoutOpen: false, code: "PAYMENTS_NOT_CONNECTED" } as const;
+
+function context({ key = "cart1.secret" as string | null, path = "/checkout", locals = {} } = {}) {
+  const jar = new Map(key ? [[CART_COOKIE, key]] : []), url = new URL(path, "https://shop.test");
+  const cookies = { get: (name: string) => (jar.has(name) ? { value: jar.get(name)! } : undefined), set: (name: string, value: string) => void jar.set(name, value), delete: (name: string) => void jar.delete(name) };
+  return { jar, ctx: { locals, url, request: new Request(url), cookies } as unknown as ServerCartContext };
+}
+beforeEach(() => {
+  host.open = true;
+  for (const call of [host.startCheckout, host.settleCheckout, host.health, host.webhook]) call.mockReset();
+});
+
+describe("starting a checkout", () => {
+  it("gives the host the cart, what the shopper typed and the same pages every time", async () => {
+    host.startCheckout.mockResolvedValue({ status: "redirect", orderId: "order:1", url: "https://checkout.stripe.com/c/pay/1" });
+    host.settleCheckout.mockResolvedValue({ status: "unpaid", orderId: "order:1" });
+    const addons = [{ from: "dinkus-coupons", codes: ["SAVE10"], lines: [] }];
+    expect(await startServerCheckout(context().ctx, CONTACT, true, addons)).toEqual({ ok: true, location: "https://checkout.stripe.com/c/pay/1" });
+    await startServerCheckout(context().ctx, CONTACT);
+    await continueServerCheckout(context().ctx);
+    expect(host.startCheckout.mock.calls.map(([input]) => input)).toEqual([
+      { cartKey: "cart1.secret", checkout: { contact: CONTACT, news: true, addons }, ...PAGES },
+      { cartKey: "cart1.secret", checkout: { contact: CONTACT }, ...PAGES },
+      { cartKey: "cart1.secret", ...PAGES },
+    ]);
+  });
+
+  const steps: Array<[string, StartCheckoutResult, object]> = [
+    ["Authorize.net's form, from the store's own page", { status: "form", orderId: "order:1", payPage: "https://shop.test/checkout/pay", hostedUrl: "https://test.authorize.net/payment/payment", formToken: "t" }, { ok: true, location: "/checkout/pay" }],
+    ["an address that isn't Stripe's", { status: "redirect", orderId: "order:1", url: "https://checkout.stripe.com.evil.test/pay" }, { ok: false, error: { code: "CHECKOUT_PENDING", message: "Checkout could not start just now. Try again in a minute." } }],
+    ["nothing left to pay", { status: "paid", orderId: "order:1", checkout: null }, { ok: true, location: "/checkout/success" }],
+    ["an earlier checkout that ended", { status: "ended", orderId: "order:1" }, { ok: true, location: "/checkout?cart_error=NOT_PAID" }],
+    ["a checkout nobody can speak for yet", { status: "pending", orderId: "order:1", code: "STRIPE_UNAVAILABLE" }, { ok: true, location: "/checkout/success" }],
+    ["a form that ran out", { status: "pending", orderId: "order:1", code: "NO_FORM" }, { ok: true, location: "/checkout/success?form_ended=order%3A1" }],
+    ["a store that couldn't be reached", { status: "pending", orderId: null, code: "STORE_UNAVAILABLE" }, { ok: false, error: { code: "CHECKOUT_PENDING", message: "Checkout could not start just now. Try again in a minute." } }],
+    ["Commerce's words about an address", { status: "refused", code: "INVALID_CART", message: "The store does not ship to this country." }, { ok: false, error: { code: "INVALID_CART", message: "The store does not ship to this country." } }],
+    ["any other refusal", { status: "refused", code: "PRODUCT_UNAVAILABLE", message: "internal words" }, { ok: false, error: { code: "PRODUCT_UNAVAILABLE", message: "That item is sold out or no longer for sale." } }],
+    ["a store that can't take payments", { status: "closed", readiness }, { ok: false, error: { code: "PAYMENTS_UNAVAILABLE", message: "Checkout is not available yet." } }],
+  ];
+  it.each(steps)("%s", async (_label, result, step) => {
+    host.startCheckout.mockResolvedValue(result);
+    expect(await startServerCheckout(context().ctx, CONTACT)).toEqual(step);
+  });
+
+  it("asks what happened before it sends a shopper to pay again", async () => {
+    host.settleCheckout.mockResolvedValue({ status: "paid", orderId: "order:1", checkout: null });
+    expect(await continueServerCheckout(context().ctx)).toEqual({ ok: true, location: "/checkout/success" });
+    expect(host.startCheckout).not.toHaveBeenCalled();
+    expect(await continueServerCheckout(context({ key: null }).ctx)).toEqual({ ok: true, location: "/cart" });
+  });
+});
+
+describe("Authorize.net's pay page", () => {
+  const form = { status: "form", orderId: "order:1", payPage: "https://shop.test/checkout/pay", formToken: "one-time" } as const;
+  it("posts the token only to one of Authorize.net's two payment pages", async () => {
+    for (const origin of ["https://test.authorize.net", "https://accept.authorize.net"]) {
+      host.startCheckout.mockResolvedValue({ ...form, hostedUrl: `${origin}/payment/payment` });
+      expect(await loadPayPage(context().ctx)).toEqual({ form: { action: `${origin}/payment/payment`, origin, token: "one-time" } });
+    }
+    expect(host.startCheckout).toHaveBeenLastCalledWith({ cartKey: "cart1.secret", ...PAGES });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const hostedUrl of ["https://test.authorize.net.evil.test/payment/payment", "http://test.authorize.net/payment/payment", "https://test.authorize.net/other", "https://evil.test/"]) {
+      host.startCheckout.mockResolvedValue({ ...form, hostedUrl });
+      expect(await loadPayPage(context().ctx), hostedUrl).toEqual({ location: "/checkout/success" });
+    }
+    expect(JSON.stringify(log.mock.calls)).not.toContain("one-time");
+    log.mockRestore();
+  });
+
+  it("sends everyone else where they belong", async () => {
+    for (const [result, location] of [
+      [{ status: "ended", orderId: "order:1" }, "/checkout?cart_error=NOT_PAID"], [{ status: "paid", orderId: "order:1", checkout: null }, "/checkout/success"],
+      [{ status: "redirect", orderId: "order:1", url: "https://checkout.stripe.com/c/pay/1" }, "https://checkout.stripe.com/c/pay/1"],
+      [{ status: "closed", readiness }, "/checkout/success"],
+    ] as Array<[StartCheckoutResult, string]>) {
+      host.startCheckout.mockResolvedValue(result);
+      expect(await loadPayPage(context().ctx)).toEqual({ location });
+    }
+    host.startCheckout.mockClear();
+    expect(await loadPayPage(context({ key: null }).ctx)).toEqual({ location: "/cart" });
+    expect(await loadPayPage(context({ locals: { __playgroundDb: {} } }).ctx)).toEqual({ location: "/cart" });
+    expect(host.startCheckout).not.toHaveBeenCalled();
+  });
+});
+
+describe("coming back", () => {
+  const answers: Array<[string, SettleCheckoutResult, object]> = [
+    ["", { status: "unpaid", orderId: "order:1" }, { kind: "unpaid" }],
+    ["?form_ended=order%3A1", { status: "unpaid", orderId: "order:1" }, { kind: "form-ended" }],
+    // Someone else's link says nothing about this checkout.
+    ["?form_ended=order%3A2", { status: "unpaid", orderId: "order:1" }, { kind: "unpaid" }],
+    ["", { status: "pending", orderId: "order:1", code: "NO_FORM" }, { kind: "form-ended" }],
+    ["", { status: "pending", orderId: "order:1", code: "ACCOUNT_MISMATCH" }, { kind: "account-changed", cart: "cart1" }],
+    ["", { status: "pending", orderId: "order:1", code: "PAYMENT_REVIEW" }, { kind: "confirming", refreshUrl: "/checkout/success?check=1", refreshSeconds: 3 }],
+    ["?check=10", { status: "pending", orderId: null, code: "STORE_UNAVAILABLE" }, { kind: "slow" }],
+    ["", { status: "ended", orderId: "order:1" }, { kind: "not-paid", redirect: "/checkout?cart_error=NOT_PAID" }],
+  ];
+  it.each(answers)("%s %o", async (query, settled, result) => {
+    host.settleCheckout.mockResolvedValue(settled);
+    expect(await loadCheckoutReturn(context({ path: `/checkout/success${query}` }).ctx)).toEqual(result);
+  });
+
+  it("lets go of the cart only when it is the one shown and its account really was replaced", async () => {
+    const mismatch = { status: "pending", orderId: "order:1", code: "ACCOUNT_MISMATCH" };
+    for (const [cart, settled, kept] of [["cart1", { status: "unpaid", orderId: "order:1" }, true], ["cart0", mismatch, true], [null, mismatch, true], ["cart1", mismatch, false]] as const) {
+      host.settleCheckout.mockResolvedValue(settled);
+      const { ctx, jar } = context();
+      await leaveReplacedCart(ctx, cart);
+      expect(jar.has(CART_COOKIE)).toBe(kept);
+    }
+  });
+});
+
+describe("whether checkout is open", () => {
+  const runtime = (mode: string) => ({ emdash: { handlePublicPluginApiRoute: async () => ({ success: true, data: { schema: CHECKOUT_READINESS_SCHEMA, status: "supported", mode } }) } });
+  it("needs the host and Commerce, and never sells for real money under a demo notice", async () => {
+    for (const mode of ["test", "live"]) expect(await acquireCheckoutAdmission(context({ locals: runtime(mode) }).ctx)).toMatchObject({ mode });
+    vi.stubEnv("DINKUS_STOREFRONT_PROFILE", "proof");
+    expect(await acquireCheckoutAdmission(context({ locals: runtime("live") }).ctx)).toBeNull();
+    expect(await acquireCheckoutAdmission(context({ locals: runtime("test") }).ctx)).toMatchObject({ mode: "test" });
+    vi.unstubAllEnvs();
+    host.open = false;
+    expect(await acquireCheckoutAdmission(context({ locals: runtime("test") }).ctx)).toBeNull();
+  });
+});
+
+describe("the store's own routes", () => {
+  const call = (route: unknown, locals: object, request = new Request("https://shop.test/")) => (route as (context: object) => Promise<Response>)({ locals, request });
+  it("shows the store's health to an Administrator alone, and not in the playground", async () => {
+    host.health.mockResolvedValue({ state: "compatible", checkoutOpen: true, code: null, warnings: [], banners: [] });
+    const as = (role: number) => ({ emdash: {}, user: { id: "u", role } });
+    expect([(await call(readHealth, {})).status, (await call(readHealth, as(40))).status, (await call(readHealth, { ...as(50), __playgroundDb: {} })).status]).toEqual([401, 403, 404]);
+    expect(host.health).not.toHaveBeenCalled();
+    const answer = await call(readHealth, as(50));
+    expect([answer.status, answer.headers.get("cache-control"), await answer.json()]).toEqual([200, "no-store", { state: "compatible", checkoutOpen: true, code: null, warnings: [], banners: [] }]);
+  });
+
+  it("hands providers' notices to the host on a Node server, and none in the playground", async () => {
+    host.webhook.mockImplementation((request: Request) => (request.url.endsWith("/stripe") ? Promise.resolve(new Response(null, { status: 200 })) : null));
+    const notice = (provider: string) => new Request(`https://shop.test/webhooks/payments/${provider}`, { method: "POST", body: "{}" });
+    expect((await call(receiveNotice, {}, notice("stripe"))).status).toBe(200);
+    expect((await call(receiveNotice, {}, notice("paypal"))).status).toBe(404);
+    expect((await call(receiveNotice, { __playgroundDb: {} }, notice("stripe"))).status).toBe(404);
+  });
+
+  it("knows exactly the addresses the host answers", () => {
+    expect(Object.keys(WEBHOOK_PATHS).map((path) => [path, providerOfWebhook(path)])).toEqual([["/webhooks/payments/stripe", "stripe"], ["/webhooks/payments/authorize-net", "authorize-net"]]);
+    for (const path of ["/webhooks/payments/stripe/", "/webhooks/payments/%73tripe", "/webhooks/payments/toString", "/toString"]) expect(providerOfWebhook(path)).toBeNull();
+  });
+});

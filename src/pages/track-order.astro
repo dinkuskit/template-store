@@ -3,7 +3,7 @@ import StoreFooter from "../features/store-shell/StoreFooter.astro";
 import StoreHeader from "../features/store-shell/StoreHeader.astro";
 import { OrderLookup } from "../features/order-lookup/ui.ts";
 import { lookUpOrder, type OrderLookupOutcome } from "../features/order-lookup/index.js";
-import { acquireGuestCheckoutAdmission } from "../features/guest-cart/checkout-admission.js";
+import { acquireCheckoutAdmission } from "../features/guest-cart/host-checkout.js";
 import { STORE_TITLE, readStorefrontProfile } from "../features/store-shell/index.js";
 import { playgroundCheckoutAdmission } from "../features/playground-checkout/index.js";
 import { playgroundCheckoutConfigured, playgroundEnvOf } from "../features/playground-checkout/payments-port.js";
@@ -12,10 +12,7 @@ import "../features/store-shell/global.css";
 
 const profile = readStorefrontProfile();
 Astro.response.headers.set("Cache-Control", "no-store");
-const checkoutAdmission = await acquireGuestCheckoutAdmission({
-  runtime: Astro.locals.emdash,
-  request: Astro.request,
-}).catch(() => null);
+const checkoutAdmission = await acquireCheckoutAdmission(Astro).catch(() => null);
 const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
 const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 const playgroundAdmission = playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)));
