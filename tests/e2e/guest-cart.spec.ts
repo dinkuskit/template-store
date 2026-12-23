@@ -776,13 +776,14 @@ test("the thank-you page trusts only the order behind the cart cookie", async ({
   await expect(shopper.locator("#guest-checkout-return-title")).toHaveText("Thank you");
   await shopper.screenshot({ path: resolve(root, "thank-you-no-cart.png"), fullPage: true, animations: "disabled" });
 
-  // A cart that was never paid goes back to the cart with its items.
+  // A cart with no checkout claims no order and no failed payment either: another tab may have replaced the paid cart.
   await shopper.goto(productPath);
   await shopper.locator("[data-product-page]").getByRole("button", { name: "Add to cart", exact: true }).click();
   await shopper.goto("/checkout/success?session_id=cs_test_forged");
-  await expect(shopper).toHaveURL(/\/cart\?cart_error=NOT_PAID$/u);
-  await expect(shopper.locator("[data-guest-cart-status][role=alert]")).toHaveText("Your payment was not completed. Your items are still in your cart.");
+  await expect(shopper.locator("[data-guest-checkout-return]")).toHaveAttribute("data-guest-checkout-return-state", "no-cart");
+  await expect(shopper.locator("[data-guest-checkout-order]")).toHaveCount(0);
+  await shopper.goto("/cart");
   await expect(shopper.locator("[data-guest-cart-line]")).toHaveCount(1);
-  await shopper.screenshot({ path: resolve(root, "cart-not-paid.png"), fullPage: true, animations: "disabled" });
+  await shopper.screenshot({ path: resolve(root, "cart-kept.png"), fullPage: true, animations: "disabled" });
   await context.close();
 });

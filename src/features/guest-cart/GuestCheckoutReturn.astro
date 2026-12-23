@@ -165,7 +165,7 @@ const hasDestination = Boolean(order && (order.email || order.recipient || order
       </form>
     ) : result.kind === "held" || result.kind === "form-ended" ? (
       <>
-        <a class="guest-checkout-continue" data-guest-checkout-status-retry href="/checkout/success">Check status again</a>
+        <a class="guest-checkout-continue" data-guest-checkout-status-retry href={result.kind === "form-ended" ? result.statusUrl : "/checkout/success"}>Check status again</a>
         <a class="guest-checkout-account" data-guest-checkout-back-to-cart href="/cart">Back to your cart</a>
       </>
     ) : (

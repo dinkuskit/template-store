@@ -1,6 +1,6 @@
 import { callPlugin, type HostRuntime } from "./call.ts";
 import { isRecord, isText, readLock, type CheckoutLock } from "./contract.ts";
-import { ensureHostReady, siteOrigin, type HostReadiness } from "./handshake.ts";
+import { ensureHostReady, readPaymentAccount, siteOrigin, type HostReadiness } from "./handshake.ts";
 import { syncHostProofKey } from "./proof-key.ts";
 import { isEnding, isReleased, readAttempt, reportSession, settleAttempt, type Outcome } from "./settle.ts";
 
@@ -70,6 +70,12 @@ async function lockCheckout(runtime: HostRuntime, origin: string, cartKey: strin
   return { result: state === "released-retry" ? { status: "ended", orderId: null } : { status: "pending", orderId: null, code: "NO_LOCK" } };
 }
 
+/** Whether Payments now has another account than the one a checkout was locked to. */
+async function otherAccount(runtime: HostRuntime, lock: CheckoutLock): Promise<boolean> {
+  const saved = await readPaymentAccount(runtime);
+  return saved.state === "saved" && (["provider", "mode", "merchantAccountId"] as const).some((part) => saved.account[part] !== lock[part]);
+}
+
 const unsettled = (outcome: Outcome | undefined) => (outcome === "review" ? "PAYMENT_REVIEW" : "PAYMENT_UNKNOWN");
 
 /** Checked before Commerce locks the cart: anywhere else would lose a paying shopper, and Payments refuses the rest. */
@@ -85,8 +91,11 @@ function storeUrl(path: string, origin: string): string {
  * Records what Payments knows of a checkout, then reads the cart back. Only Commerce says that an order is paid: a
  * payment it put in review stays `pending` here, whatever the provider says.
  */
-async function afterPayment(runtime: HostRuntime, origin: string, cartKey: string, { orderId, payment: { attemptId } }: CheckoutLock): Promise<Settled> {
+async function afterPayment(runtime: HostRuntime, origin: string, cartKey: string, lock: CheckoutLock): Promise<Settled> {
+  const { orderId, payment: { attemptId } } = lock;
   const { attempt, code, refused } = await settleAttempt(runtime, attemptId);
+  // Payments never heard of it, and the account it was locked to is gone: starting again could only be refused.
+  if (code === "UNKNOWN_ATTEMPT" && await otherAccount(runtime, lock)) return { status: "pending", orderId, code: "ACCOUNT_MISMATCH" };
   if (attempt && isEnding(attempt)) {
     const told = await reportSession(runtime, attempt, origin);
     if ("refused" in told) return { status: "pending", orderId, code: "ENDING_NOT_RECORDED" };

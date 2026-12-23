@@ -27,6 +27,7 @@ const SHOPPER_IP = "203.0.113.7";
 /** What the tests use of Payments' doubles. Their keys are made at run time, so none is written here. */
 export interface StripeDouble {
   sessions: Map<string, Record<string, unknown>>;
+  requests: Array<{ method: string; path: string; form: URLSearchParams }>;
   pay(sessionId?: string): string;
   expire(sessionId?: string): void;
   count(method: string, path: string): number;

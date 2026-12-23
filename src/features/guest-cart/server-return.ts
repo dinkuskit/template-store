@@ -1,7 +1,7 @@
 import { readCommerceCatalogSnapshots } from "../commerce-catalog/index.js";
 import { projectGuestCartCatalogSnapshots } from "./present.js";
 import { storeHost } from "../store-host/index.js";
-import { FORM_ENDED } from "./host-checkout.js";
+import { FORM_ENDED, LEFT_BEHIND } from "./host-checkout.js";
 import { confirmedOrderView, type ConfirmedOrderView } from "./order-view.js";
 import { cartKeyId, isPlayground, readCartKey, readServerCart, writeCartCookies, type ServerCartContext } from "./server-cart.js";
 
@@ -18,8 +18,8 @@ export type CheckoutReturn =
   /** Not paid yet, and the payment page still works. */
   | Readonly<{ kind: "unpaid" }>
   /** Authorize.net's form ran out after a declined card. The cart frees itself within about half an hour. */
-  | Readonly<{ kind: "form-ended" }>
-  /** The checkout was for a payment account the store has replaced, so this cart stays held. */
+  | Readonly<{ kind: "form-ended"; statusUrl: string }>
+  /** The checkout was for a way to pay the store has replaced, so this cart stays held. */
   | Readonly<{ kind: "account-changed"; cart: string | null }>
   | Readonly<{ kind: "not-paid"; redirect: string }>
   | Readonly<{ kind: "no-cart" }>
@@ -40,6 +40,9 @@ function confirming(url: URL): CheckoutReturn {
   };
 }
 
+/** Checking again keeps naming the checkout, so the page goes on saying why its button would not work. */
+const formEnded = (orderId: string): CheckoutReturn =>
+  ({ kind: "form-ended", statusUrl: `/checkout/success?${new URLSearchParams({ [FORM_ENDED]: orderId })}` });
 const NOT_PAID: CheckoutReturn = { kind: "not-paid", redirect: "/checkout?cart_error=NOT_PAID" };
 
 /**
@@ -51,11 +54,12 @@ async function settle(ctx: ServerCartContext): Promise<CheckoutReturn | null> {
   if (!cartKey) return null;
   const settled = await storeHost.settleCheckout({ cartKey });
   switch (settled.status) {
-    case "unpaid": return { kind: ctx.url.searchParams.get(FORM_ENDED) === settled.orderId ? "form-ended" : "unpaid" };
-    case "ended": return NOT_PAID;
+    case "unpaid": return ctx.url.searchParams.get(FORM_ENDED) === settled.orderId ? formEnded(settled.orderId) : { kind: "unpaid" };
+    // Without an order nothing was under way in this cart, or it ended earlier: the cart below knows which.
+    case "ended": return settled.orderId ? NOT_PAID : null;
     case "pending":
-      if (settled.code === "ACCOUNT_MISMATCH") return { kind: "account-changed", cart: cartKeyId(cartKey) };
-      return settled.code === "NO_FORM" ? { kind: "form-ended" } : confirming(ctx.url);
+      if (LEFT_BEHIND.has(settled.code)) return { kind: "account-changed", cart: cartKeyId(cartKey) };
+      return settled.code === "NO_FORM" && settled.orderId ? formEnded(settled.orderId) : confirming(ctx.url);
     // A key Commerce doesn't know reads as no cart below.
     case "refused":
     case "paid": return null;
@@ -84,7 +88,10 @@ export async function loadCheckoutReturn(ctx: ServerCartContext): Promise<Checko
   if (checkout.state === "pending" && checkout.attemptId) return confirming(ctx.url);
   // A recoverable attempt has neither a confirmed order nor permission to retry checkout.
   if (checkout.state === "recoverable-failure" && checkout.attemptId) return { kind: "held" };
-  return isPlayground(ctx.locals) ? { kind: "not-paid", redirect: "/cart?cart_error=NOT_PAID" } : NOT_PAID;
+  if (isPlayground(ctx.locals)) return { kind: "not-paid", redirect: "/cart?cart_error=NOT_PAID" };
+  // A cart with no checkout: the one that was paid for may have been replaced by a newer cart in another tab, so nobody
+  // is told here that a payment failed.
+  return checkout.state === "released-retry" ? NOT_PAID : { kind: "no-cart" };
 }
 
 /** Lines whose order record has no photo take the product's current photo, as the old page did. */

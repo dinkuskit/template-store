@@ -53,6 +53,7 @@ describe("starting a checkout", () => {
     ["an earlier checkout that ended", { status: "ended", orderId: "order:1" }, { ok: true, location: "/checkout?cart_error=NOT_PAID" }],
     ["a checkout nobody can speak for yet", { status: "pending", orderId: "order:1", code: "STRIPE_UNAVAILABLE" }, { ok: true, location: "/checkout/success" }],
     ["a form that ran out", { status: "pending", orderId: "order:1", code: "NO_FORM" }, { ok: true, location: "/checkout/success?form_ended=order%3A1" }],
+    ["a checkout from the hosted days", { status: "pending", orderId: null, code: "NO_LOCK" }, { ok: true, location: "/checkout/success" }],
     ["a store that couldn't be reached", { status: "pending", orderId: null, code: "STORE_UNAVAILABLE" }, { ok: false, error: { code: "CHECKOUT_PENDING", message: "Checkout could not start just now. Try again in a minute." } }],
     ["Commerce's words about an address", { status: "refused", code: "INVALID_CART", message: "The store does not ship to this country." }, { ok: false, error: { code: "INVALID_CART", message: "The store does not ship to this country." } }],
     ["any other refusal", { status: "refused", code: "PRODUCT_UNAVAILABLE", message: "internal words" }, { ok: false, error: { code: "PRODUCT_UNAVAILABLE", message: "That item is sold out or no longer for sale." } }],
@@ -73,6 +74,15 @@ describe("starting a checkout", () => {
 
 describe("Authorize.net's pay page", () => {
   const form = { status: "form", orderId: "order:1", payPage: "https://shop.test/checkout/pay", formToken: "one-time" } as const;
+  beforeEach(() => host.settleCheckout.mockResolvedValue({ status: "unpaid", orderId: "order:1" }));
+  it("asks what happened on every visit, and hands out no form once it is paid", async () => {
+    host.startCheckout.mockResolvedValue({ ...form, hostedUrl: "https://test.authorize.net/payment/payment" });
+    await loadPayPage(context().ctx);
+    host.settleCheckout.mockResolvedValue({ status: "paid", orderId: "order:1", checkout: null });
+    expect(await loadPayPage(context().ctx)).toEqual({ location: "/checkout/success" });
+    expect(host.startCheckout).toHaveBeenCalledTimes(1);
+  });
+
   it("posts the token only to one of Authorize.net's two payment pages", async () => {
     for (const origin of ["https://test.authorize.net", "https://accept.authorize.net"]) {
       host.startCheckout.mockResolvedValue({ ...form, hostedUrl: `${origin}/payment/payment` });
@@ -107,10 +117,11 @@ describe("Authorize.net's pay page", () => {
 describe("coming back", () => {
   const answers: Array<[string, SettleCheckoutResult, object]> = [
     ["", { status: "unpaid", orderId: "order:1" }, { kind: "unpaid" }],
-    ["?form_ended=order%3A1", { status: "unpaid", orderId: "order:1" }, { kind: "form-ended" }],
+    ["?form_ended=order%3A1", { status: "unpaid", orderId: "order:1" }, { kind: "form-ended", statusUrl: "/checkout/success?form_ended=order%3A1" }],
     // Someone else's link says nothing about this checkout.
     ["?form_ended=order%3A2", { status: "unpaid", orderId: "order:1" }, { kind: "unpaid" }],
-    ["", { status: "pending", orderId: "order:1", code: "NO_FORM" }, { kind: "form-ended" }],
+    ["", { status: "pending", orderId: "order:1", code: "NO_FORM" }, { kind: "form-ended", statusUrl: "/checkout/success?form_ended=order%3A1" }],
+    ["", { status: "pending", orderId: null, code: "NO_LOCK" }, { kind: "account-changed", cart: "cart1" }],
     ["", { status: "pending", orderId: "order:1", code: "ACCOUNT_MISMATCH" }, { kind: "account-changed", cart: "cart1" }],
     ["", { status: "pending", orderId: "order:1", code: "PAYMENT_REVIEW" }, { kind: "confirming", refreshUrl: "/checkout/success?check=1", refreshSeconds: 3 }],
     ["?check=10", { status: "pending", orderId: null, code: "STORE_UNAVAILABLE" }, { kind: "slow" }],
@@ -142,6 +153,17 @@ describe("whether checkout is open", () => {
     vi.unstubAllEnvs();
     host.open = false;
     expect(await acquireCheckoutAdmission(context({ locals: runtime("test") }).ctx)).toBeNull();
+  });
+});
+
+describe("a storefront that says nobody pays real money", () => {
+  it("opens no payment page once the owner's account goes live, whatever was known before", async () => {
+    vi.stubEnv("DINKUS_STOREFRONT_PROFILE", "proof");
+    host.startCheckout.mockResolvedValue({ status: "redirect", orderId: "order:1", url: "https://checkout.stripe.com/c/pay/1" });
+    const commerce = (mode: string) => context({ locals: { emdash: { handlePublicPluginApiRoute: async () => ({ success: true, data: { schema: CHECKOUT_READINESS_SCHEMA, status: "supported", mode } }) } } }).ctx;
+    expect(await startServerCheckout(commerce("test"), CONTACT)).toMatchObject({ ok: true });
+    expect(await startServerCheckout(commerce("live"), CONTACT)).toMatchObject({ ok: false, error: { code: "PAYMENTS_UNAVAILABLE" } });
+    vi.unstubAllEnvs();
   });
 });
 

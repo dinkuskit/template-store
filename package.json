@@ -76,7 +76,7 @@
     "verify:paired-product-on-sale": "node scripts/verify-paired-product-on-sale.mjs",
     "verify:access-routes": "pnpm prepare:sources && node scripts/verify-access-routes.mjs --check",
     "access:bypasses": "node scripts/verify-access-routes.mjs --format=checklist",
-    "verify:host-checkout": "node scripts/verify-host-checkout.mjs"
+    "verify:host-checkout": "pnpm prepare:sources && node scripts/verify-host-checkout.mjs"
   },
   "dependencies": {
     "@astrojs/cloudflare": "14.1.7",

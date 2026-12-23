@@ -53,8 +53,10 @@ test("a shopper pays on Stripe's page and comes back to the receipt", async ({},
   await expect(page.locator("[data-provider-page=stripe]")).toBeVisible();
   expect(page.url()).toBe(String(lastSession().url));
   expect(sessionCalls()).toBe(before + 1);
-  // What Commerce locked: three mugs at $25.
+  // What Commerce locked: three mugs at $25. Stripe is told to send the shopper back to the store's own pages.
   expect(lastSession()).toMatchObject({ amount_total: 7500 });
+  const { form } = store.stripe.requests.filter(({ method, path }) => method === "POST" && path === "/v1/checkout/sessions").at(-1)!;
+  expect([form.get("success_url"), form.get("cancel_url")]).toEqual([`${SITE}/checkout/success`, `${SITE}/cart`]);
 
   store.stripe.pay();
   await page.locator("[data-back]").click();
@@ -68,6 +70,32 @@ test("a shopper pays on Stripe's page and comes back to the receipt", async ({},
   expect((await notify("checkout.session.completed", lastSession())).status).toBe(200);
   expect(orderIds()).toHaveLength(1);
   await page.screenshot({ path: `runs/host-checkout/${info.project.name}-stripe-receipt.png`, fullPage: true });
+  await context.close();
+});
+
+test("another tab never turns an open or finished payment into something else", async ({}, info) => {
+  const context = await store.shopper(browser, info), page = await context.newPage(), stale = await context.newPage();
+  await fillCheckout(stale, "camp-mug");
+  await page.goto("/checkout");
+  await (await fillContact(page)).click();
+  await expect(page.locator("[data-provider-page=stripe]")).toBeVisible();
+  // The other tab's form is about an order that has started meanwhile: it is told so, and goes nowhere by itself.
+  const calls = sessionCalls();
+  await stale.locator("[data-guest-cart-checkout]").click();
+  await expect(stale.locator("[data-checkout-validation-summary]")).toContainText("Your payment is already open");
+  await expect(stale.locator("[data-guest-cart-continue-payment]")).toBeVisible();
+  expect(sessionCalls()).toBe(calls);
+
+  // Paid, and before the shopper is back the other tab adds something: that goes into a new cart, and the order stands.
+  const known = orderIds().length;
+  store.stripe.pay();
+  await stale.goto("/products/camp-mug");
+  await stale.locator("[data-add-to-cart]").click();
+  await expect(stale.locator("[data-add-to-cart-status]")).toHaveText("Added to your cart.");
+  expect(orderIds()).toHaveLength(known + 1);
+  await page.locator("[data-back]").click();
+  await expect(page.locator("[data-guest-checkout-return]")).toHaveAttribute("data-guest-checkout-return-state", "no-cart");
+  await expect(page.locator("[data-guest-checkout-return-status]")).toContainText("If you just paid, your confirmation email has your order details.");
   await context.close();
 });
 

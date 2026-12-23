@@ -59,14 +59,16 @@ if (Astro.request.method === "POST") {
     await leaveReplacedCart(cartContext, form.get("cart"));
     return Astro.redirect("/cart", 303);
   }
-  // Coupon codes were taken into the open payment, so going on with it never asks Coupons or Tax again.
-  const going = page.continuePayment || intent === "continue";
-  const read = form && !going ? readContactForm(form, page.view.needsDelivery, contactRequirements.phoneMode) : null;
+  // The open payment has its own items, address and codes. Only the shopper's own Continue goes on with it.
+  const held = page.continuePayment;
+  const read = form && !held && intent !== "continue" ? readContactForm(form, page.view.needsDelivery, contactRequirements.phoneMode) : null;
   let cartReloaded = false;
-  if (form && going) {
+  if (form && intent === "continue") {
     const next = await continueServerCheckout(cartContext);
     if (next.ok) return Astro.redirect(next.location, 303);
     error = { field: null, message: next.error.message };
+  } else if (form && held) {
+    error = { field: null, message: "Your payment is already open, for the items, address and codes it started with. What you changed since is not part of it." };
   } else if (form && typed?.applying) {
     // Remove carries a draft forward without sending it to Coupons. Apply checks the typed code.
     couponDraft = typed.draft;

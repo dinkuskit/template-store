@@ -40,13 +40,16 @@ test("the pay page posts the form token to Authorize.net alone, and the shopper 
   expect(store.posted.map(({ url, body }) => ({ url, fields: [...body] }))).toEqual([{ url: PAYMENT_PAGE, fields: [["token", token]] }]);
   expect(asked()).toBe(1);
 
+  // Paid, and no notice or return has come yet: another tab at the pay page must not offer the form again.
   store.anet.pay();
+  const other = await context.newPage();
+  await other.goto("/checkout/pay");
+  await expect(other).toHaveURL(`${SITE}/checkout/success`);
+  await expect(other.locator("[data-guest-checkout-return]")).toHaveAttribute("data-guest-checkout-return-state", "paid");
+  expect(store.posted).toHaveLength(1);
   await page.locator("[data-back]").click();
   await expect(page.locator("[data-guest-checkout-return]")).toHaveAttribute("data-guest-checkout-return-state", "paid");
   expect(orderIds()).toHaveLength(1);
-  // The paid cart has nothing left to post.
-  await page.goto("/checkout/pay");
-  await expect(page).toHaveURL(`${SITE}/checkout/success`);
   await context.close();
 });
 

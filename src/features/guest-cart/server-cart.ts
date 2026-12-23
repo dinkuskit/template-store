@@ -885,7 +885,7 @@ export function wantsJson(request: Request, url: URL): boolean {
 }
 
 /** The cart as the page script and agents read it. */
-export function cartJson(result: ServerCartResult) {
+export function cartJson(result: ServerCartResult, playground = false) {
   const cart = result.cart ?? emptyCart();
   const { attemptId = null, state = null } = result.checkout ?? {};
   const open = attemptId !== null && state !== "released-retry" && state !== "paid";
@@ -897,7 +897,7 @@ export function cartJson(result: ServerCartResult) {
         state: result.checkout.state,
         open,
         // The store's own page goes on to the payment: a provider's address may have run out by now.
-        continueUrl: open ? "/checkout" : null,
+        continueUrl: playground ? result.checkout.redirectUrl : open ? "/checkout" : null,
       },
     } : {}),
     ...(result.ok ? {} : { error: result.error }),

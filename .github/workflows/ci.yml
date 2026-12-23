@@ -205,7 +205,7 @@ jobs:
       - if: needs.plan.outputs.browser == 'true'
         uses: ./.github/actions/setup-chromium
       - if: needs.plan.outputs.browser == 'true'
-        run: pnpm prepare:sources && node scripts/verify-host-checkout.mjs
+        run: pnpm verify:host-checkout
       - name: Capture browser failure context
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

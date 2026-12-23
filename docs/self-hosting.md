@@ -11,6 +11,14 @@ nothing to switch over and no address to edit.
 | Order email | Cloudflare Email Sending from your own domain, or your SMTP server |
 | Shipping labels | DinkusKit Ship's hosted service, only if you install and connect Ship |
 
+## Steps
+
+1. Run `pnpm run deploy` and open the one-time link it shows you to make the admin account.
+2. In the admin, install Commerce and Payments, and Ship if you want its labels.
+3. Paste your Stripe or Authorize.net keys on **Store > Payment settings**.
+4. Add a product (Name, SKU, Regular price) and publish the product page, then reload the Shop to see it listed. A new
+   page starts as a draft and stays off the Shop until you publish it.
+
 ## What keeps it true
 
 - `tests/unit/self-hosted-address-audit.test.ts` fails if shipping code under `src/` names a hosted `dinkuskit.com`

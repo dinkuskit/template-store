@@ -116,6 +116,8 @@ export function deriveBypasses(routes, { checkout = "on" } = {}) {
   const bypasses = checkout === "off"
     ? []
     : publicRoutes
+      // Commerce declares it public, but the store's Worker refuses it: checkout starts on the store's own page.
+      .filter(({ path, surface = "registry" }) => surface !== "registry" || !path.endsWith("/checkout/guest/start"))
       .map(({ path, methods, surface = "registry", auth }) => ({
         path,
         methods: [...methods],

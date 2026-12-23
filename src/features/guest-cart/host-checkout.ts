@@ -1,4 +1,4 @@
-import { PAY_PAGE_PATH, type StartCheckoutResult } from "@dinkuskit/host";
+import { PAY_PAGE_PATH, type StartCheckoutInput, type StartCheckoutResult } from "@dinkuskit/host";
 import type { AddonAnswer } from "../coupons/index.js";
 import { checkoutIsOpen, storeHost } from "../store-host/index.js";
 import { isDemoStoreNoticeEnabled } from "../store-shell/checkout-copy.js";
@@ -45,6 +45,9 @@ const go = (location: string): CheckoutStep => ({ ok: true, location });
 const stop = (code: string, message = cartErrorText(code)): CheckoutStep => ({ ok: false, error: { code, message } });
 const TRY_AGAIN = "Checkout could not start just now. Try again in a minute.";
 
+/** A checkout that can't go on in this cart: its account was replaced, or it began in the hosted checkout of old. */
+export const LEFT_BEHIND: ReadonlySet<string> = new Set(["ACCOUNT_MISMATCH", "NO_LOCK"]);
+
 /** Where the shopper goes next. A checkout nobody can speak for yet goes to the return page, which asks what happened. */
 function nextStep(result: StartCheckoutResult): CheckoutStep {
   switch (result.status) {
@@ -58,10 +61,30 @@ function nextStep(result: StartCheckoutResult): CheckoutStep {
     case "unpaid": return go(PAGES.successUrl);
     case "pending":
       if (result.code === "NO_FORM" && result.orderId) return go(`${PAGES.successUrl}?${new URLSearchParams({ [FORM_ENDED]: result.orderId })}`);
-      return result.orderId ? go(PAGES.successUrl) : stop("CHECKOUT_PENDING", TRY_AGAIN);
+      return result.orderId || LEFT_BEHIND.has(result.code) ? go(PAGES.successUrl) : stop("CHECKOUT_PENDING", TRY_AGAIN);
     case "refused": return { ok: false, error: startRefusal(result) };
     case "closed": return stop("PAYMENTS_UNAVAILABLE");
   }
+}
+
+const saysNobodyPays = (locals: App.Locals) => isDemoStoreNoticeEnabled(readStorefrontProfile(), locals);
+
+/** Opens the payment page, or finds the one already open. */
+async function open(ctx: ServerCartContext, input: Pick<StartCheckoutInput, "cartKey" | "checkout">): Promise<StartCheckoutResult> {
+  const result = await storeHost.startCheckout({ ...input, ...PAGES });
+  if ((result.status !== "redirect" && result.status !== "form") || !saysNobodyPays(ctx.locals)) return result;
+  // The host just bound the account it used, so Commerce names its mode: the owner may have gone live a moment ago.
+  const admission = await acquireGuestCheckoutAdmission({ runtime: ctx.locals.emdash as never, request: ctx.request });
+  return admission?.mode === "test" ? result : { status: "closed", readiness: { state: "compatible", checkoutOpen: false, code: null } };
+}
+
+/**
+ * Takes up the checkout under way. It asks what happened first, so a shopper who has just paid, in another tab or before
+ * any notice came, is never sent to pay again.
+ */
+async function resume(ctx: ServerCartContext, cartKey: string): Promise<StartCheckoutResult> {
+  const settled = await storeHost.settleCheckout({ cartKey });
+  return settled.status === "unpaid" ? open(ctx, { cartKey }) : settled;
 }
 
 /** Starts checkout from the saved cart with the shopper's contact. */
@@ -80,41 +103,35 @@ export async function startServerCheckout(
   }
   const cartKey = readCartKey(ctx.cookies);
   if (!cartKey) return stop("NO_CART");
-  return nextStep(await storeHost.startCheckout({ cartKey, checkout: checkoutRequest(contact, news, addons), ...PAGES }));
+  return nextStep(await open(ctx, { cartKey, checkout: checkoutRequest(contact, news, addons) }));
 }
 
-/**
- * Goes on with the checkout already under way: to its payment page, or to what became of it. Nothing new is bought.
- * It asks first, so a shopper who has paid in another tab isn't sent to pay again.
- */
+/** Goes on with the checkout already under way: to its payment page, or to what became of it. Nothing new is bought. */
 export async function continueServerCheckout(ctx: ServerCartContext): Promise<CheckoutStep> {
   const cartKey = readCartKey(ctx.cookies);
-  if (!cartKey) return go("/cart");
-  const settled = await storeHost.settleCheckout({ cartKey });
-  return nextStep(settled.status === "unpaid" ? await storeHost.startCheckout({ cartKey, ...PAGES }) : settled);
+  return cartKey ? nextStep(await resume(ctx, cartKey)) : go("/cart");
 }
 
 /**
- * This browser lets go of a cart that stays held, because its checkout was for a payment account the store has since
- * replaced. `cart` is the one the shopper was shown: another tab may hold a newer cart, which is kept. The next add
+ * This browser lets go of a cart whose checkout can't go on in it (LEFT_BEHIND), and which therefore stays held. `cart` is the one the shopper was shown: another tab may hold a newer cart, which is kept. The next add
  * starts a fresh cart.
  */
 export async function leaveReplacedCart(ctx: ServerCartContext, cart: unknown): Promise<void> {
   const cartKey = readCartKey(ctx.cookies);
   if (!cartKey || cartKeyId(cartKey) !== cart) return;
   const settled = await storeHost.settleCheckout({ cartKey });
-  if (settled.status !== "pending" || settled.code !== "ACCOUNT_MISMATCH") return;
+  if (settled.status !== "pending" || !LEFT_BEHIND.has(settled.code)) return;
   ctx.cookies.delete(CART_COOKIE, { path: "/" });
   writeCartCookies(ctx, null, 0);
 }
 
 export type PayPage = Readonly<{ form: Readonly<{ action: string; origin: string; token: string }> }> | Readonly<{ location: string }>;
 
-/** Authorize.net's form for the checkout under way, asked for on every visit, or where the shopper belongs instead. */
+/** Authorize.net's form for the checkout under way, asked for again on every visit, or where the shopper belongs instead. */
 export async function loadPayPage(ctx: ServerCartContext): Promise<PayPage> {
   const cartKey = readCartKey(ctx.cookies);
   if (!cartKey || isPlayground(ctx.locals)) return { location: "/cart" };
-  const result = await storeHost.startCheckout({ cartKey, ...PAGES });
+  const result = await resume(ctx, cartKey);
   if (result.status !== "form") {
     const next = nextStep(result);
     return { location: next.ok ? next.location : PAGES.successUrl };
@@ -134,5 +151,5 @@ export async function acquireCheckoutAdmission({ locals, request }: Pick<ServerC
   const inStore = !isPlayground(locals);
   if (inStore && !await checkoutIsOpen()) return null;
   const admission = await acquireGuestCheckoutAdmission({ runtime: locals.emdash as never, request });
-  return inStore && admission?.mode === "live" && isDemoStoreNoticeEnabled(readStorefrontProfile(), locals) ? null : admission;
+  return inStore && admission?.mode === "live" && saysNobodyPays(locals) ? null : admission;
 }
