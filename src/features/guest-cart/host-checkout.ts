@@ -70,14 +70,11 @@ const saysNobodyPays = (locals: App.Locals) => isDemoStoreNoticeEnabled(readStor
 
 /** Opens the payment page, or finds the one already open. */
 async function open(ctx: ServerCartContext, input: Pick<StartCheckoutInput, "cartKey" | "checkout">): Promise<StartCheckoutResult> {
-  if (saysNobodyPays(ctx.locals)) {
-    // The owner may have gone live a moment ago. Looking binds Commerce to the account payments go to now, and Commerce
-    // then names its mode, before anything is locked or opened.
-    const { banners: _banners, warnings: _warnings, ...readiness } = await storeHost.health();
-    const admission = await acquireGuestCheckoutAdmission({ runtime: ctx.locals.emdash as never, request: ctx.request });
-    if (!readiness.checkoutOpen || admission?.mode !== "test") return { status: "closed", readiness };
-  }
-  return storeHost.startCheckout({ ...input, ...PAGES });
+  return storeHost.startCheckout({
+    ...input,
+    ...PAGES,
+    ...(saysNobodyPays(ctx.locals) ? { requiredMode: "test" as const } : {}),
+  });
 }
 
 /**

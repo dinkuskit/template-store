@@ -18,6 +18,8 @@ export interface StartCheckoutInput {
   /** Pages of this store the provider sends the shopper back to, without a `#` part. */
   successUrl: string;
   cancelUrl: string;
+  /** When set (for example on a proof/demo storefront), refuse live payment accounts and live locks before provider I/O. */
+  requiredMode?: "test";
 }
 
 export type StartCheckoutResult =
@@ -128,8 +130,8 @@ async function unlessPaid<R extends StartCheckoutResult>(runtime: HostRuntime, o
  * lock version travel with it.
  */
 export async function startCheckout(runtime: HostRuntime, input: StartCheckoutInput): Promise<StartCheckoutResult> {
-  const { cartKey, checkout = {} } = input;
-  const readiness = await ensureHostReady(runtime);
+  const { cartKey, checkout = {}, requiredMode } = input;
+  const readiness = await ensureHostReady(runtime, requiredMode ? { requiredMode } : undefined);
   const origin = readiness.checkoutOpen ? await siteOrigin(runtime) : null;
   if (!origin) return { status: "closed", readiness };
   const successUrl = storeUrl(input.successUrl, origin), cancelUrl = storeUrl(input.cancelUrl, origin);
@@ -137,6 +139,9 @@ export async function startCheckout(runtime: HostRuntime, input: StartCheckoutIn
   const locked = await lockCheckout(runtime, origin, cartKey, checkout);
   if ("result" in locked) return locked.result;
   const { lock } = locked, { orderId } = lock;
+  if (requiredMode && lock.mode !== requiredMode) {
+    return { status: "closed", readiness: { state: "incompatible", checkoutOpen: false, code: "LIVE_PAYMENTS_DISALLOWED" } };
+  }
   const pending = (code: string): StartCheckoutResult => ({ status: "pending", orderId, code });
 
   const answer = await callPlugin(runtime, "payments", "settlement/start", { body: { lock, successUrl, cancelUrl } });

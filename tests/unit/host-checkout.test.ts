@@ -158,17 +158,20 @@ describe("whether checkout is open", () => {
 });
 
 describe("a storefront that says nobody pays real money", () => {
-  it("opens no payment page once the owner's account goes live, whatever was known before", async () => {
+  it("carries requiredMode='test' into the host for both checkout start and pay-page resume", async () => {
     vi.stubEnv("DINKUS_STOREFRONT_PROFILE", "proof");
-    host.health.mockResolvedValue({ state: "compatible", checkoutOpen: true, code: null, warnings: [], banners: [] });
-    host.startCheckout.mockResolvedValue({ status: "redirect", orderId: "order:1", url: "https://checkout.stripe.com/c/pay/1" });
-    const commerce = (mode: string) => context({ locals: { emdash: { handlePublicPluginApiRoute: async () => ({ success: true, data: { schema: CHECKOUT_READINESS_SCHEMA, status: "supported", mode } }) } } }).ctx;
-    expect(await startServerCheckout(commerce("test"), CONTACT)).toMatchObject({ ok: true });
-    expect(await startServerCheckout(commerce("live"), CONTACT)).toMatchObject({ ok: false, error: { code: "PAYMENTS_UNAVAILABLE" } });
+    const liveDisallowed = { state: "incompatible", checkoutOpen: false, code: "LIVE_PAYMENTS_DISALLOWED" } as const;
+    host.startCheckout.mockResolvedValueOnce({ status: "redirect", orderId: "order:1", url: "https://checkout.stripe.com/c/pay/1" });
+    expect(await startServerCheckout(context().ctx, CONTACT)).toMatchObject({ ok: true });
+    expect(host.startCheckout).toHaveBeenLastCalledWith(expect.objectContaining({ cartKey: "cart1.secret", ...PAGES, requiredMode: "test" }));
+
+    host.startCheckout.mockResolvedValueOnce({ status: "closed", readiness: liveDisallowed });
+    expect(await startServerCheckout(context().ctx, CONTACT)).toMatchObject({ ok: false, error: { code: "PAYMENTS_UNAVAILABLE" } });
+
     host.settleCheckout.mockResolvedValue({ status: "unpaid", orderId: "order:1" });
-    expect(await loadPayPage(commerce("live"))).toEqual({ location: "/checkout?cart_error=PAYMENTS_UNAVAILABLE" });
-    // Nothing was locked or opened at the live account.
-    expect(host.startCheckout).toHaveBeenCalledTimes(1);
+    host.startCheckout.mockResolvedValueOnce({ status: "closed", readiness: liveDisallowed });
+    expect(await loadPayPage(context().ctx)).toEqual({ location: "/checkout?cart_error=PAYMENTS_UNAVAILABLE" });
+    expect(host.startCheckout).toHaveBeenLastCalledWith({ cartKey: "cart1.secret", ...PAGES, requiredMode: "test" });
     vi.unstubAllEnvs();
   });
 });
