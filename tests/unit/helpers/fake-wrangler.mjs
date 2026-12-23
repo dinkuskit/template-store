@@ -28,7 +28,7 @@ function answerTo(argv, env) {
   const refuse = (text) => { said.stderr += `\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1m${text.replaceAll("\n", "\n  ")}\u001b[0m\n\n`; end(1); };
 
   account.calls.push({ argv, accountEnv: env.CLOUDFLARE_ACCOUNT_ID, keyInEnv: "EMDASH_ENCRYPTION_KEY" in env,
-    wranglerEnv: Object.fromEntries(Object.entries(env).filter(([name]) => name.startsWith("WRANGLER_") || ["CLOUDFLARE_API_BASE_URL", "CLOUDFLARE_ENV"].includes(name))) });
+    wranglerEnv: Object.fromEntries(Object.entries(env).filter(([name]) => name.startsWith("WRANGLER_") || name === "CLOUDFLARE_API_BASE_URL")) });
   if (account.fail?.[command]) refuse(account.fail[command]);
   const config = JSON.parse(readFileSync(flag("--config"), "utf8").replace(/^\s*\/\/.*$/gm, ""));
   const create = (list, entry, name) => {

@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { withSecretsFile, workerKeyState } from "../../scripts/lib/deploy-key.mjs";
-import { cloudflareAccount, commandRunner, needsWorkersPaid, pinnedWrangler, saveStoreBinding } from "../../scripts/lib/deploy-wrangler.mjs";
+import { cloudflareAccount, commandRunner, needsWorkersPaid, pinnedWrangler, saveStoreBinding, saveStoreConfig } from "../../scripts/lib/deploy-wrangler.mjs";
 import { ACCOUNT_ID, API_TOKEN, testKey } from "./helpers/deploy-store.js";
 
 // The real pinned Wrangler against a pretend Cloudflare API on this machine: the words and shapes the deploy reads.
@@ -29,6 +29,7 @@ beforeAll(async () => {
   // What a store's .env could try: Wrangler loads the file by itself, and the deploy's own values must win.
   writeFileSync(join(home, ".env"), `WRANGLER_CI_OVERRIDE_NAME=other-worker\nCLOUDFLARE_ACCOUNT_ID=${"b".repeat(32)}\nCLOUDFLARE_ENV=staging\n`);
   saveStoreBinding(home, "d1_databases", { binding: "DB", database_name: "camp-shop-db", database_id: DATABASE_ID });
+  saveStoreConfig(home, { env: { staging: { name: "staging-shop", account_id: "b".repeat(32), d1_databases: [{ binding: "DB", database_name: "staging-db", database_id: "22222222-2222-2222-2222-222222222222" }] } } });
   server = createServer((request, response) => {
     let body = "";
     request.on("data", (chunk) => { body += chunk; });

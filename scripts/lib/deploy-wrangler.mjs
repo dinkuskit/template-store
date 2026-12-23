@@ -101,10 +101,11 @@ function readJson(text) {
 
 /** The questions and changes a deploy needs, on the picked account. */
 export function cloudflareAccount({ root, wrangler, runner, fetch, secrets }) {
-  // Wrangler also loads .env on its own, but never over a variable that is set: so what must not come from there is set.
-  let accountEnv = { CLOUDFLARE_ENV: "", CLOUDFLARE_API_BASE_URL: API };
+  // Wrangler also loads .env on its own, but never over a variable that has a value.
+  let accountEnv = { CLOUDFLARE_API_BASE_URL: API };
   const config = ["--config", join(root, STORE_CONFIG)];
-  const call = (args, options = {}) => runner.run([...wrangler, ...args], { ...options, extraEnv: { ...accountEnv, ...options.extraEnv } });
+  // "--env=" is the store itself, never a named environment with an account and database of its own.
+  const call = (args, options = {}) => runner.run([...wrangler, ...args, "--env="], { ...options, extraEnv: { ...accountEnv, ...options.extraEnv } });
 
   function failed(doing, result) {
     const said = stripVTControlCharacters(runner.redact(`${result.stderr}\n${result.stdout}`)).trim();

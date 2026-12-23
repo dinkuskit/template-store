@@ -196,7 +196,8 @@ describe("another deploy", () => {
     expect(await store.deploy(["--yes"], { env: { WRANGLER_CI_OVERRIDE_NAME: "other", CLOUDFLARE_API_BASE_URL: "https://other.example.test", WRANGLER_LOG_SANITIZE: "false" } })).toBeNull();
     const ours = { WRANGLER_SEND_METRICS: "false", WRANGLER_WRITE_LOGS: "false", WRANGLER_LOG: "log", WRANGLER_LOG_SANITIZE: "true",
       // Set, so the .env Wrangler loads by itself cannot change them.
-      CLOUDFLARE_API_BASE_URL: "https://api.cloudflare.com/client/v4", CLOUDFLARE_ENV: "" };
+      CLOUDFLARE_API_BASE_URL: "https://api.cloudflare.com/client/v4" };
+    expect(store.account().calls.every(({ argv }: { argv: string[] }) => argv.includes("--env="))).toBe(true);
     for (const { argv, wranglerEnv } of store.account().calls) expect(wranglerEnv).toEqual(argv[0] === "deploy" ? { ...ours, WRANGLER_CI_OVERRIDE_NAME: "camp-shop" } : ours);
   });
 

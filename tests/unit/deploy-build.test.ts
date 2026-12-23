@@ -19,7 +19,14 @@ it("deletes the plain-text key a real build writes, and reads the built plugins 
     }
     // The two that astro.config.mjs names by path.
     mkdirSync(join(store.root, "node_modules/@dinkuskit"), { recursive: true });
-    for (const linked of [".artifacts", "node_modules/@dinkuskit/inventory"]) symlinkSync(resolve(linked), join(store.root, linked));
+    // The preparation only reads these when the pins match, but it rewrites the packed playground plugins, so those are a copy.
+    mkdirSync(join(store.root, ".artifacts"));
+    for (const linked of [".artifacts/source-deps", ".artifacts/paired-commerce", "node_modules/@dinkuskit/inventory"]) symlinkSync(resolve(linked), join(store.root, linked));
+    cpSync(".artifacts/playground-plugins", join(store.root, ".artifacts/playground-plugins"), { recursive: true });
+    // Vite and Wrangler both load the store's .env; a named environment in it must not be built.
+    writeFileSync(join(store.root, ".env"), `EMDASH_ENCRYPTION_KEY=${testKey(1)}\nCLOUDFLARE_ENV=staging\n`);
+    const starter = join(store.root, "wrangler.jsonc");
+    writeFileSync(starter, readFileSync(starter, "utf8").replace("\"preview_urls\": false,", "\"preview_urls\": false,\n\"env\": { \"staging\": { \"name\": \"staging-shop\" } },"));
     // The adapter reads .env beside the generated config, so the key is put where the real build picks it up.
     mkdirSync(join(store.root, "runs/registry"), { recursive: true });
     writeFileSync(join(store.root, "runs/registry/.env"), `EMDASH_ENCRYPTION_KEY=${testKey(1)}\n`);

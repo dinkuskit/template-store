@@ -95,8 +95,8 @@ export function deployStore({ parent = tmpdir() } = {}) {
     setKey: (value: string) => writeFileSync(join(root, ".env"), `EMDASH_ENCRYPTION_KEY=${value}\n`),
     mount: (...ids: string[]) => writeFileSync(join(root, "mounted.json"), JSON.stringify(ids)),
     config: () => JSON.parse(readFileSync(join(root, "wrangler.jsonc"), "utf8").replace(/^\s*\/\/.*$/gm, "")),
-    /** The Wrangler commands of the latest run, without their --config. */
-    commands: () => account().calls.map(({ argv }: { argv: string[] }) => argv.filter((arg, index) => arg !== "--config" && argv[index - 1] !== "--config").join(" ")),
+    /** The Wrangler commands of the latest run, without the --config and --env= they all have. */
+    commands: () => account().calls.map(({ argv }: { argv: string[] }) => argv.filter((arg, index) => arg !== "--env=" && arg !== "--config" && argv[index - 1] !== "--config").join(" ")),
     forgetCalls() { this.changeAccount((state) => { state.calls = []; }); output.length = 0; },
     async deploy(argv: string[] = ["--yes"], options: Record<string, unknown> = {}) {
       const { env, ...rest } = options as { env?: Record<string, string> };

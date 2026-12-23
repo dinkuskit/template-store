@@ -226,7 +226,7 @@ async function build({ root, keys, runner, prepareStep, buildStep, buildConfig, 
     }
   }, async () => {
     // Only the build itself gets the store's settings: preparing the sources needs none of them.
-    for (const [step, extraEnv] of [[prepareStep, {}], [buildStep, registryBuildEnv({}, buildConfig)]]) {
+    for (const [step, extraEnv] of [[prepareStep, {}], [buildStep, { ...registryBuildEnv({}, buildConfig), CLOUDFLARE_ENV: "" }]]) {
       const { status } = await runner.run(step, { extraEnv, show: true });
       if (status !== 0) throw new DeployStop("The build failed; see the lines above. Nothing was deployed.");
     }
