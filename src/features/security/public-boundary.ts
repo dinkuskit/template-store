@@ -24,7 +24,6 @@ const EXACT_ALLOWED_PATHS = new Set([
   "/llms-full.txt",
   "/agents.md",
   "/api/guest-cart/snapshot",
-  "/api/store/health",
   "/cart.js",
   "/shipping",
   "/returns",

@@ -12,7 +12,7 @@ import {
 import { CART_COOKIE, type ServerCartContext } from "../../src/features/guest-cart/server-cart.js";
 import { loadCheckoutReturn } from "../../src/features/guest-cart/server-return.js";
 import { providerOfWebhook } from "../../src/features/store-host/webhook-paths.js";
-import { GET as readHealth } from "../../src/pages/api/store/health.js";
+import { GET as readHealth } from "../../src/features/store-host/health.js";
 import { ALL as receiveNotice } from "../../src/pages/webhooks/payments/[provider].js";
 
 // What the store's pages do with each answer of @dinkuskit/host. That the host's answers are right is proven in
@@ -92,7 +92,7 @@ describe("Authorize.net's pay page", () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     for (const hostedUrl of ["https://test.authorize.net.evil.test/payment/payment", "http://test.authorize.net/payment/payment", "https://test.authorize.net/other", "https://evil.test/"]) {
       host.startCheckout.mockResolvedValue({ ...form, hostedUrl });
-      expect(await loadPayPage(context().ctx), hostedUrl).toEqual({ location: "/checkout/success" });
+      expect(await loadPayPage(context().ctx), hostedUrl).toEqual({ location: "/checkout?cart_error=PAYMENTS_UNAVAILABLE" });
     }
     expect(JSON.stringify(log.mock.calls)).not.toContain("one-time");
     log.mockRestore();
@@ -102,7 +102,7 @@ describe("Authorize.net's pay page", () => {
     for (const [result, location] of [
       [{ status: "ended", orderId: "order:1" }, "/checkout?cart_error=NOT_PAID"], [{ status: "paid", orderId: "order:1", checkout: null }, "/checkout/success"],
       [{ status: "redirect", orderId: "order:1", url: "https://checkout.stripe.com/c/pay/1" }, "https://checkout.stripe.com/c/pay/1"],
-      [{ status: "closed", readiness }, "/checkout/success"],
+      [{ status: "closed", readiness }, "/checkout?cart_error=PAYMENTS_UNAVAILABLE"],
     ] as Array<[StartCheckoutResult, string]>) {
       host.startCheckout.mockResolvedValue(result);
       expect(await loadPayPage(context().ctx)).toEqual({ location });
@@ -159,22 +159,27 @@ describe("whether checkout is open", () => {
 describe("a storefront that says nobody pays real money", () => {
   it("opens no payment page once the owner's account goes live, whatever was known before", async () => {
     vi.stubEnv("DINKUS_STOREFRONT_PROFILE", "proof");
+    host.health.mockResolvedValue({ state: "compatible", checkoutOpen: true, code: null, warnings: [], banners: [] });
     host.startCheckout.mockResolvedValue({ status: "redirect", orderId: "order:1", url: "https://checkout.stripe.com/c/pay/1" });
     const commerce = (mode: string) => context({ locals: { emdash: { handlePublicPluginApiRoute: async () => ({ success: true, data: { schema: CHECKOUT_READINESS_SCHEMA, status: "supported", mode } }) } } }).ctx;
     expect(await startServerCheckout(commerce("test"), CONTACT)).toMatchObject({ ok: true });
     expect(await startServerCheckout(commerce("live"), CONTACT)).toMatchObject({ ok: false, error: { code: "PAYMENTS_UNAVAILABLE" } });
+    host.settleCheckout.mockResolvedValue({ status: "unpaid", orderId: "order:1" });
+    expect(await loadPayPage(commerce("live"))).toEqual({ location: "/checkout?cart_error=PAYMENTS_UNAVAILABLE" });
+    // Nothing was locked or opened at the live account.
+    expect(host.startCheckout).toHaveBeenCalledTimes(1);
     vi.unstubAllEnvs();
   });
 });
 
 describe("the store's own routes", () => {
   const call = (route: unknown, locals: object, request = new Request("https://shop.test/")) => (route as (context: object) => Promise<Response>)({ locals, request });
-  it("shows the store's health to an Administrator alone, and not in the playground", async () => {
+  it("shows the store's health to an Administrator alone", async () => {
     host.health.mockResolvedValue({ state: "compatible", checkoutOpen: true, code: null, warnings: [], banners: [] });
-    const as = (role: number) => ({ emdash: {}, user: { id: "u", role } });
-    expect([(await call(readHealth, {})).status, (await call(readHealth, as(40))).status, (await call(readHealth, { ...as(50), __playgroundDb: {} })).status]).toEqual([401, 403, 404]);
+    // EmDash has signed the person in, or refused them, before this runs.
+    for (const locals of [{}, { user: { role: 40 } }, { user: { role: "Administrator" } }]) expect((await call(readHealth, locals)).status).toBe(403);
     expect(host.health).not.toHaveBeenCalled();
-    const answer = await call(readHealth, as(50));
+    const answer = await call(readHealth, { user: { role: 50 } });
     expect([answer.status, answer.headers.get("cache-control"), await answer.json()]).toEqual([200, "no-store", { state: "compatible", checkoutOpen: true, code: null, warnings: [], banners: [] }]);
   });
 

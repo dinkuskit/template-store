@@ -7,6 +7,7 @@ import { STORE_TITLE, readStorefrontProfile } from "../../features/store-shell/i
 import { isCheckoutEnabled, SANDBOX_SESSION_NOTICE, showsSandboxCheckoutNotice } from "../../features/playground-checkout/index.js";
 import { isDemoCatalogProfile } from "../../features/playground/demo-products.js";
 import { isDemoStoreNoticeEnabled } from "../../features/store-shell/checkout-copy.js";
+import { seeOther } from "../../features/guest-cart/server-cart.js";
 import { loadCheckoutReturn } from "../../features/guest-cart/server-return.js";
 import "../../features/store-shell/global.css";
 
@@ -36,7 +37,7 @@ const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 // durable paid order confirms, and nothing in the URL is looked up or trusted (template-thank-you-server-20261113).
 const result = await loadCheckoutReturn({ locals: Astro.locals, request: Astro.request, url: Astro.url, cookies: Astro.cookies })
   .catch(() => ({ kind: "unavailable" }) as const);
-if (result.kind === "not-paid") return Astro.redirect(result.redirect, 303);
+if (result.kind === "not-paid") return seeOther(result.redirect);
 ---
 <!doctype html>
 <html lang="en">

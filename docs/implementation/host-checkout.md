@@ -15,7 +15,7 @@ step of checkout, settlement or the agents' tools calls a `dinkuskit.com` addres
 | `src/pages/checkout/pay.astro` | Authorize.net only: posts the form token from a full page |
 | `src/pages/checkout/success.astro` | Asks what happened before it shows anything |
 | `src/pages/webhooks/payments/[provider].ts` | The same notices on a Node server and in `astro dev` |
-| `src/pages/api/store/health.ts` | Whether checkout is open and what to fix |
+| `src/features/store-host/health.ts` | Whether checkout is open and what to fix |
 
 ## What the shopper sees
 
@@ -46,12 +46,15 @@ A cart is held while its payment is open. A change to a held cart first asks whe
 
 ## For the owner
 
-Signed in as an Administrator, open `/api/store/health`. `banners` says in plain words what keeps checkout closed or late,
+Signed in as an Administrator, open `/_emdash/api/dinkus/health`. `banners` says in plain words what keeps checkout closed or late,
 for example that no payment account is connected or that the one-minute timer isn't running. It names no key, account or
 shopper.
 
 **Before you update a store that took payments through DinkusKit's hosted checkout**, let its open checkouts finish; a
 payment page lasts half an hour. A payment made on an old page afterwards makes no order in the new Commerce.
+
+On a Node server nothing runs the one-minute timer. A payment whose notice got lost and whose shopper never came back is
+found only on Cloudflare.
 
 ## Proof
 

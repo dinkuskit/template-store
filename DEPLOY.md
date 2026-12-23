@@ -20,7 +20,7 @@ Puts your store live on your own Cloudflare account. Write `pnpm run deploy`: pl
 1. In the admin, install Commerce and Payments, and Ship if you use it.
 2. On **Store > Payment settings**, paste your own Stripe key or Authorize.net keys. Payments sets up the provider's
    notices at `/webhooks/payments/stripe` or `/webhooks/payments/authorize-net` on your store.
-3. Signed in, open `/api/store/health`. `checkoutOpen` should be `true`. If not, `banners` says what to fix.
+3. Signed in, open `/_emdash/api/dinkus/health`. `checkoutOpen` should be `true`. If not, `banners` says what to fix.
 
 Checkout, payments and refunds go straight to Stripe or Authorize.net. No `dinkuskit.com` address is involved. The Worker's
 one-minute cron trigger finds a payment whose notice got lost and whose shopper never came back, so keep it.

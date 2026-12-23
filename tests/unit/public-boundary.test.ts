@@ -200,11 +200,11 @@ describe("public boundary access evaluation", () => {
     }
   });
 
-  it("opens the pay page and the owner's health check for reading only", () => {
-    for (const path of ["/checkout/pay", "/api/store/health"]) {
-      expect(evaluatePublicBoundary("GET", path).allowed).toBe(true);
-      expect(evaluatePublicBoundary("POST", path).status).toBe(405);
-    }
+  it("opens the pay page for reading only, and the owner's health check only with the admin", () => {
+    expect(evaluatePublicBoundary("GET", "/checkout/pay").allowed).toBe(true);
+    expect(evaluatePublicBoundary("POST", "/checkout/pay").status).toBe(405);
+    expect(evaluatePublicBoundary("GET", "/_emdash/api/dinkus/health").allowed).toBe(false);
+    expect(evaluatePublicBoundary("GET", "/_emdash/api/dinkus/health", "", undefined, { DINKUS_EMDASH_ADMIN_ENABLED: "1" }).allowed).toBe(true);
     expect(slashlessRedirectPath("/checkout/pay/")).toBe("/checkout/pay");
   });
 

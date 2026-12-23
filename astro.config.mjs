@@ -115,6 +115,16 @@ function cloudflareSandbox() {
   return selectedRegistrySandboxRunner(process.env) ?? (pairedCommerce ? registrySandboxRunner() : sandbox());
 }
 
+/** The owner's health check, among EmDash's API routes so that EmDash's own sign-in guards it. */
+const storeHealthRoute = {
+  name: "dinkus-store-health",
+  hooks: {
+    "astro:config:setup": ({ injectRoute }) => injectRoute({
+      pattern: "/_emdash/api/dinkus/health", entrypoint: "./src/features/store-host/health.ts", prerender: false,
+    }),
+  },
+};
+
 export default defineConfig({
   output: "server",
   trailingSlash: "never",
@@ -123,6 +133,7 @@ export default defineConfig({
     : node({ mode: "standalone" }),
   integrations: [
     react(),
+    storeHealthRoute,
     emdash({
       database: isCloudflare
         ? d1({ binding: "DB" })

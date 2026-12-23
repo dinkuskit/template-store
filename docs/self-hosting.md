@@ -28,5 +28,5 @@ nothing to switch over and no address to edit.
 - The installed Commerce's identity comes from one reviewed build profile
   (`src/features/commerce-profile/profiles.mjs`), never from an address.
 
-Without Commerce the shop is empty, and without Payments checkout stays closed. `/api/store/health`, opened as an
+Without Commerce the shop is empty, and without Payments checkout stays closed. `/_emdash/api/dinkus/health`, opened as an
 Administrator, says what is missing. See [checkout through the host](implementation/host-checkout.md).

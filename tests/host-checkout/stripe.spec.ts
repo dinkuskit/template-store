@@ -18,7 +18,7 @@ test.afterAll(async () => {
   await store?.close();
 });
 
-const health = (jar?: Map<string, string>) => store.ask("GET", "/api/store/health", jar ? { jar } : {});
+const health = (jar?: Map<string, string>) => store.ask("GET", "/_emdash/api/dinkus/health", jar ? { jar } : {});
 const orderIds = () => store.orders().map(({ paidOrder }) => paidOrder.orderId);
 const sessionCalls = () => store.stripe.count("POST", "/v1/checkout/sessions");
 const lastSession = () => [...store.stripe.sessions.values()].at(-1)!;

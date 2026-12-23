@@ -73,6 +73,9 @@ export type ServerCartContext = Readonly<{
 
 type PublicDispatcher = (pluginId: string, method: string, path: string, request: Request) => Promise<unknown>;
 
+/** Sends the shopper on. A cart's or checkout's answer is never kept, whatever page it names. */
+export const seeOther = (location: string): Response => new Response(null, { status: 303, headers: { location, "Cache-Control": "no-store" } });
+
 /** Plain shop words for each refusal a shopper can meet. */
 export const CART_ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
   PRODUCT_UNAVAILABLE: "That item is sold out or no longer for sale.",
@@ -87,6 +90,7 @@ export const CART_ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
   STOP_LINK: "Nothing was stopped: this browser now holds a different cart. Open the stop link in the email again.",
   RATE_LIMITED: "Too many test checkouts from here. Try again in about 10 minutes.",
   PAYMENTS_UNAVAILABLE: "Checkout is not available yet.",
+  CHECKOUT_PENDING: "Checkout could not start just now. Try again in a minute.",
   INVENTORY_UNAVAILABLE: "An item in your cart just sold out. Check your cart and try again.",
   UNAVAILABLE: "The cart is unavailable right now. Try again in a moment.",
 });

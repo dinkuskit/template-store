@@ -58,6 +58,11 @@ export function pairedCommerceRuntimeId(env = process.env, root = projectRoot) {
   return commerceProfile(env.DINKUS_COMMERCE_PROFILE ?? pairedCommerceProfile(pairedCommercePin(root))).runtimeId;
 }
 
+/** The Registry id the playground installs its own Commerce release under. */
+export function playgroundCommerceRuntimeId(env = process.env, root = projectRoot) {
+  return commerceProfile(env.DINKUS_COMMERCE_PROFILE ?? pairedCommerceProfile(playgroundCommercePin(root))).runtimeId;
+}
+
 /** Where the pin's build lives, one directory per commit, under ignored .artifacts. */
 export function pairedCommerceDefaultDir(pin, root = projectRoot) {
   return resolve(root, ".artifacts/paired-commerce", pin.commit);

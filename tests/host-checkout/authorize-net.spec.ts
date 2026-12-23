@@ -53,6 +53,20 @@ test("the pay page posts the form token to Authorize.net alone, and the shopper 
   await context.close();
 });
 
+test("EmDash's toolbar, there for a signed-in owner, does not keep the pay page from posting", async ({}, info) => {
+  const context = await store.shopper(browser, info), page = await context.newPage();
+  await (await fillCheckout(page, "camp-mug")).click();
+  await expect(page.locator("[data-provider-page=authorize-net]")).toBeVisible();
+  await context.addCookies([...store.owner].map(([name, value]) => ({ name, value, url: SITE, secure: true, httpOnly: true })));
+  const posts = store.posted.length;
+  const answer = page.waitForResponse(`${SITE}/checkout/pay`);
+  await page.goto("/checkout/pay", { waitUntil: "commit" });
+  expect((await answer).headers()["cache-control"]).toContain("no-store");
+  await expect(page.locator("[data-provider-page=authorize-net]")).toBeVisible();
+  expect(store.posted.slice(posts).map(({ url, body }) => [url, ...body.keys()])).toEqual([[PAYMENT_PAGE, "token"]]);
+  await context.close();
+});
+
 test("with script off the shopper presses the button; every visit asks again and gets the same form", async ({}, info) => {
   const context = await store.shopper(browser, info), scripted = await context.newPage();
   await (await fillCheckout(scripted, "camp-mug")).click();

@@ -97,6 +97,8 @@ const storeRequest = defineMiddleware(async (context, next) => {
   if (
     slashlessPath &&
     (slashlessPath === "/checkout" ||
+      slashlessPath === "/checkout/success" ||
+      slashlessPath === "/checkout/pay" ||
       slashlessPath === "/account" ||
       slashlessPath === "/track-order" ||
       slashlessPath === "/review" ||

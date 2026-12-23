@@ -21,7 +21,7 @@ Shoppers pay with your own Stripe or Authorize.net account: paste its keys on
 Commerce, Payments and Ship ([`packages/host`](packages/host/README.md),
 [how checkout works](docs/implementation/host-checkout.md)). It needs releases
 of Commerce and Payments that are merged but not published yet; until then
-checkout stays closed and `/api/store/health` says why.
+checkout stays closed and `/_emdash/api/dinkus/health` says why.
 
 Org direction: [Vision](https://github.com/dinkuskit/.github/blob/main/VISION.md)
 and [Roadmap](https://github.com/dinkuskit/.github/blob/main/ROADMAP.md).

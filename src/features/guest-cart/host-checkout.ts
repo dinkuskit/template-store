@@ -42,8 +42,7 @@ export const FORM_ENDED = "form_ended";
 export type CheckoutStep = Readonly<{ ok: true; location: string }> | Readonly<{ ok: false; error: ServerCartError }>;
 
 const go = (location: string): CheckoutStep => ({ ok: true, location });
-const stop = (code: string, message = cartErrorText(code)): CheckoutStep => ({ ok: false, error: { code, message } });
-const TRY_AGAIN = "Checkout could not start just now. Try again in a minute.";
+const stop = (code: string): CheckoutStep => ({ ok: false, error: { code, message: cartErrorText(code) } });
 
 /** A checkout that can't go on in this cart: its account was replaced, or it began in the hosted checkout of old. */
 export const LEFT_BEHIND: ReadonlySet<string> = new Set(["ACCOUNT_MISMATCH", "NO_LOCK"]);
@@ -53,7 +52,7 @@ function nextStep(result: StartCheckoutResult): CheckoutStep {
   switch (result.status) {
     case "redirect": {
       const page = stripePageUrl(result.url);
-      return page ? go(page) : stop("CHECKOUT_PENDING", TRY_AGAIN);
+      return page ? go(page) : stop("CHECKOUT_PENDING");
     }
     case "form": return go(PAY_PAGE_PATH);
     case "paid": return go(PAGES.successUrl);
@@ -61,7 +60,7 @@ function nextStep(result: StartCheckoutResult): CheckoutStep {
     case "unpaid": return go(PAGES.successUrl);
     case "pending":
       if (result.code === "NO_FORM" && result.orderId) return go(`${PAGES.successUrl}?${new URLSearchParams({ [FORM_ENDED]: result.orderId })}`);
-      return result.orderId || LEFT_BEHIND.has(result.code) ? go(PAGES.successUrl) : stop("CHECKOUT_PENDING", TRY_AGAIN);
+      return result.orderId || LEFT_BEHIND.has(result.code) ? go(PAGES.successUrl) : stop("CHECKOUT_PENDING");
     case "refused": return { ok: false, error: startRefusal(result) };
     case "closed": return stop("PAYMENTS_UNAVAILABLE");
   }
@@ -71,16 +70,19 @@ const saysNobodyPays = (locals: App.Locals) => isDemoStoreNoticeEnabled(readStor
 
 /** Opens the payment page, or finds the one already open. */
 async function open(ctx: ServerCartContext, input: Pick<StartCheckoutInput, "cartKey" | "checkout">): Promise<StartCheckoutResult> {
-  const result = await storeHost.startCheckout({ ...input, ...PAGES });
-  if ((result.status !== "redirect" && result.status !== "form") || !saysNobodyPays(ctx.locals)) return result;
-  // The host just bound the account it used, so Commerce names its mode: the owner may have gone live a moment ago.
-  const admission = await acquireGuestCheckoutAdmission({ runtime: ctx.locals.emdash as never, request: ctx.request });
-  return admission?.mode === "test" ? result : { status: "closed", readiness: { state: "compatible", checkoutOpen: false, code: null } };
+  if (saysNobodyPays(ctx.locals)) {
+    // The owner may have gone live a moment ago. Looking binds Commerce to the account payments go to now, and Commerce
+    // then names its mode, before anything is locked or opened.
+    const { banners: _banners, warnings: _warnings, ...readiness } = await storeHost.health();
+    const admission = await acquireGuestCheckoutAdmission({ runtime: ctx.locals.emdash as never, request: ctx.request });
+    if (!readiness.checkoutOpen || admission?.mode !== "test") return { status: "closed", readiness };
+  }
+  return storeHost.startCheckout({ ...input, ...PAGES });
 }
 
 /**
  * Takes up the checkout under way. It asks what happened first, so a shopper who has just paid, in another tab or before
- * any notice came, is never sent to pay again.
+ * a notice came, is never sent to pay again.
  */
 async function resume(ctx: ServerCartContext, cartKey: string): Promise<StartCheckoutResult> {
   const settled = await storeHost.settleCheckout({ cartKey });
@@ -99,7 +101,7 @@ export async function startServerCheckout(
     if (!started.ok) return { ok: false, error: started.error };
     if (started.checkout.state === "paid") return go(PAGES.successUrl);
     const payment = openPaymentUrl(started);
-    return payment ? go(payment) : stop("CHECKOUT_PENDING", "Checkout could not start. Try again.");
+    return payment ? go(payment) : stop("CHECKOUT_PENDING");
   }
   const cartKey = readCartKey(ctx.cookies);
   if (!cartKey) return stop("NO_CART");
@@ -125,6 +127,9 @@ export async function leaveReplacedCart(ctx: ServerCartContext, cart: unknown): 
   writeCartCookies(ctx, null, 0);
 }
 
+/** Back to the checkout page, which says why and still offers to go on. */
+const refused = (code: string) => `/checkout?${new URLSearchParams({ cart_error: code })}`;
+
 export type PayPage = Readonly<{ form: Readonly<{ action: string; origin: string; token: string }> }> | Readonly<{ location: string }>;
 
 /** Authorize.net's form for the checkout under way, asked for again on every visit, or where the shopper belongs instead. */
@@ -134,11 +139,11 @@ export async function loadPayPage(ctx: ServerCartContext): Promise<PayPage> {
   const result = await resume(ctx, cartKey);
   if (result.status !== "form") {
     const next = nextStep(result);
-    return { location: next.ok ? next.location : PAGES.successUrl };
+    return { location: next.ok ? next.location : refused(next.error.code) };
   }
   if (!AUTHORIZE_NET_PAGES.has(result.hostedUrl)) {
     console.error("[checkout] the payment form names an address that is not Authorize.net's");
-    return { location: PAGES.successUrl };
+    return { location: refused("PAYMENTS_UNAVAILABLE") };
   }
   return { form: { action: result.hostedUrl, origin: new URL(result.hostedUrl).origin, token: result.formToken } };
 }

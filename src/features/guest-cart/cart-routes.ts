@@ -15,6 +15,7 @@ import {
   readServerCart,
   readUpdatesForm,
   sameStoreRequest,
+  seeOther,
   setServerCartQuantities,
   setServerCartQuantity,
   wantsJson,
@@ -55,10 +56,6 @@ function withQuery(path: string, name: string, value: string): string {
   return url.pathname + url.search;
 }
 
-function redirect(location: string): Response {
-  return new Response(null, { status: 303, headers: { location, ...NO_STORE } });
-}
-
 async function readBody(context: APIContext): Promise<FormData | Record<string, unknown> | null> {
   const type = context.request.headers.get("content-type") ?? "";
   if (!type.includes("application/json")) return readBoundedForm(context.request, MAX_BODY_BYTES);
@@ -89,7 +86,7 @@ function refused(context: APIContext, code: string): Response {
   const result: ServerCartResult = { ok: false, error: { code, message: "That cart change could not be made." } };
   return wantsJson(context.request, context.url)
     ? json(cartJson(result, isPlayground(context.locals)), code === "FORBIDDEN" ? 403 : 400)
-    : redirect(withQuery("/cart", "cart_error", code === "FORBIDDEN" ? "INVALID_CART" : code));
+    : seeOther(withQuery("/cart", "cart_error", code === "FORBIDDEN" ? "INVALID_CART" : code));
 }
 
 /** GET /cart.js: the cart, as the page script and agents read it (Shopify's /cart.js). */
@@ -104,8 +101,8 @@ export const postAdd: APIRoute = async (context) => {
   const result = await addToServerCart(contextOf(context), line);
   if (wantsJson(context.request, context.url)) return json(cartJson(result, isPlayground(context.locals)), statusFor(result));
   return result.ok
-    ? redirect(withQuery("/cart", "added", String(line.quantity)))
-    : redirect(withQuery("/cart", "cart_error", result.error.code));
+    ? seeOther(withQuery("/cart", "added", String(line.quantity)))
+    : seeOther(withQuery("/cart", "cart_error", result.error.code));
 };
 
 /** POST /cart/change (a plain form) and /cart/change.js: set one item's quantity; 0 removes it. */
@@ -116,7 +113,7 @@ export const postChange: APIRoute = async (context) => {
   if (!change) return refused(context, "INVALID_CART");
   const result = await setServerCartQuantity(contextOf(context), change.id, change.quantity);
   if (wantsJson(context.request, context.url)) return json(cartJson(result, isPlayground(context.locals)), statusFor(result));
-  return result.ok ? redirect("/cart") : redirect(withQuery("/cart", "cart_error", result.error.code));
+  return result.ok ? seeOther("/cart") : seeOther(withQuery("/cart", "cart_error", result.error.code));
 };
 
 /**
@@ -130,14 +127,14 @@ export const postUpdateForm: APIRoute = async (context) => {
   const read = form ? readUpdatesForm(form) : null;
   if (!read) return refused(context, "INVALID_CART");
   const current = await readServerCart(contextOf(context));
-  if (!current.ok) return redirect(current.error.code === "NO_CART" ? "/cart" : withQuery("/cart", "cart_error", current.error.code));
+  if (!current.ok) return seeOther(current.error.code === "NO_CART" ? "/cart" : withQuery("/cart", "cart_error", current.error.code));
   const changed = (current.cart?.lines ?? []).some((line) => {
     const quantity = read.updates.get(line.catalogItemId);
     return quantity !== undefined && quantity !== line.quantity;
   });
   const result = changed ? await setServerCartQuantities(contextOf(context), read.updates) : current;
-  if (!result.ok) return redirect(withQuery("/cart", "cart_error", result.error.code));
-  return redirect(read.checkout ? "/checkout" : "/cart");
+  if (!result.ok) return seeOther(withQuery("/cart", "cart_error", result.error.code));
+  return seeOther(read.checkout ? "/checkout" : "/cart");
 };
 
 function canonicalOptionSelection(
@@ -217,7 +214,7 @@ export const getPickUp: APIRoute = async (context) => {
   const id = context.params.id ?? "", key = context.url.searchParams.get("key") ?? "";
   const picked = await pickUpServerCart(contextOf(context), id, key);
   // The confirmation names the cart this link opened, so a later link in another tab cannot change its target.
-  return redirect(picked && context.url.searchParams.has("stop") ? withQuery("/cart", "stop", id) : "/cart");
+  return seeOther(picked && context.url.searchParams.has("stop") ? withQuery("/cart", "stop", id) : "/cart");
 };
 
 /** POST /cart/stop: the shopper confirmed stopping cart reminder emails. A plain form, so no script is needed. */
@@ -227,5 +224,5 @@ export const postStop: APIRoute = async (context) => {
   const cart = form?.get("cart");
   // The confirmation names a cart key's public half only, never a whole key.
   const answer = await stopCartEmails(contextOf(context), typeof cart === "string" && cartKeyId(cart) === cart ? cart : null);
-  return redirect(answer === "STOPPED" ? "/cart?stopped=1" : withQuery("/cart", "cart_error", answer));
+  return seeOther(answer === "STOPPED" ? "/cart?stopped=1" : withQuery("/cart", "cart_error", answer));
 };
