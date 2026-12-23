@@ -25,11 +25,12 @@ const logged: string[] = [];
 const sent: Sent[] = [];
 const OLD_SECRET = ["whsec", "oldaccount1"].join("_"), NEW_SECRET = ["whsec", "newaccount1"].join("_");
 
-/** Keeps each request before the stand-in answers it. */
-const recording = (provider: { fetch(url: string, init: RequestInit): Promise<Response> }, accountOf: (headers: Headers) => string) => ({
+/** Keeps each request, with whose key it carried, before the stand-in answers it. */
+const recording = (provider: { fetch(url: string, init: RequestInit): Promise<Response> }, read: (headers: Headers, body: string) => { account: string; name?: string }) => ({
   async fetch(input: string | URL | Request, init?: RequestInit) {
     const request = new Request(input, init), text = await request.text(), { pathname, search } = new URL(request.url);
-    sent.push({ account: accountOf(request.headers), call: `${request.method} ${pathname}`, text: `${pathname}${search}\n${text}` });
+    const { account, name } = read(request.headers, text);
+    sent.push({ account, call: name ?? `${request.method} ${pathname}`, text: `${pathname}${search}\n${text}` });
     return provider.fetch(request.url, { method: request.method, headers: request.headers, ...(text ? { body: text } : {}), redirect: "manual" });
   },
 });
@@ -42,8 +43,13 @@ beforeAll(async () => {
   fakes = { ...await import(/* @vite-ignore */ `${pinned.payments.dir}/tests/helpers/fake-stripe.ts`), ...anetFakes };
   stripe = (fakes as unknown as { fakeStripe(): Stripe }).fakeStripe();
   const names = new Map([[fakes.TEST_KEY, "old"], [fakes.OTHER_TEST_KEY, "new"], [fakes.LIVE_KEY, "new"]]);
-  outside.stripe = recording(stripe, (headers) => names.get(String(headers.get("authorization")).slice("Bearer ".length)) ?? "nobody") as never;
-  outside.anet = recording(anetFakes.fakeAnet(), () => "new") as never;
+  outside.stripe = recording(stripe, (headers) => ({ account: names.get(String(headers.get("authorization")).slice("Bearer ".length)) ?? "nobody" })) as never;
+  // Authorize.net's calls carry the login in the body, its webhook calls in a header.
+  outside.anet = recording(anetFakes.fakeAnet(), (headers, body) => {
+    const basic = headers.get("authorization")?.replace("Basic ", ""), [name, call] = body ? Object.entries(JSON.parse(body) as Record<string, { merchantAuthentication?: { name: string } }>)[0]! : [];
+    const login = basic ? atob(basic).split(":")[0] : call?.merchantAuthentication?.name;
+    return { account: login === fakes.LOGIN ? "new" : "nobody", ...(basic ? {} : { name }) };
+  }) as never;
   await store.product("mug");
   await store.shipping();
 }, 300_000);
@@ -111,13 +117,13 @@ describe.each([
     owed = await open();
     all = [waiting, paidLate, forged, owed];
     // One payment A took is in Payments' ledger, and Commerce missed it.
-    stripe.pay(owed.sessionId);
+    const owedPayment = stripe.pay(owed.sessionId);
     const real = store.runtime.handlePluginApiRoute;
     store.runtime.handlePluginApiRoute = async function (this: unknown, ...call: Parameters<typeof real>) {
       return call[2] === "checkout/financial-event" ? { success: false, error: { code: "ROUTE_ERROR", message: "BUSY: Try again." } } : real.apply(store.runtime, call);
     } as typeof real;
     try { expect(await notify("checkout.session.completed", stripe.sessions.get(owed.sessionId), OLD_SECRET)).toBe(200); } finally { store.runtime.handlePluginApiRoute = real; }
-    ids = all.flatMap(({ attemptId, sessionId }) => [attemptId, sessionId]);
+    ids = all.flatMap(({ attemptId, sessionId }) => [attemptId, sessionId]).concat(owedPayment);
     // The search below finds what it looks for: under A these checkouts were asked about.
     expect(since(0).named.map(({ account }) => account)).toContain("old");
 
@@ -208,7 +214,9 @@ describe.each([
     expect(named).toEqual([]);
     expect(asked.length).toBeGreaterThan(0);
     expect(new Set(asked.map(({ account }) => account))).toEqual(new Set(["new"]));
-    if (provider === "stripe") expect(new Set(asked.map(({ call }) => call))).toEqual(new Set(["GET /v1/events"]));
+    // Its own events, or its own webhook and lists. Never one session, payment or transaction.
+    expect([...new Set(asked.map(({ call }) => call))].toSorted()).toEqual(provider === "stripe" ? ["GET /v1/events"]
+      : ["GET /rest/v1/webhooks", "getSettledBatchListRequest", "getUnsettledTransactionListRequest"]);
 
     // Paid on A's evidence, which names A. The new account had no part in it.
     expect(await orderOf(owed)).toHaveLength(1);
