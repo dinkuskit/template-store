@@ -212,17 +212,17 @@ export function removeDevVars(dist) {
   if (devVars(dist).length > 0) throw new DeployStop("Could not delete .dev.vars from dist. It holds your encryption key: delete it by hand. Nothing was deployed.");
 }
 
-async function build({ root, keys, runner, prepareStep, buildStep, buildConfig, log }) {
+async function build({ root, secrets, runner, prepareStep, buildStep, buildConfig, log }) {
   const dist = join(root, "dist");
   const configPath = join(root, registryConfigPath);
   mkdirSync(dirname(configPath), { recursive: true });
   writeFileSync(configPath, `${JSON.stringify(buildConfig, null, 2)}\n`);
   log("Building the store. This takes a minute or two.");
   let leaked = false;
-  // Also after a failed or interrupted build: no key stays behind in dist.
+  // Also after a failed or interrupted build: no secret stays behind in dist.
   await withCleanup(() => {
     removeDevVars(dist);
-    if (filesIn(dist).some((path) => { const bytes = readFileSync(path); return keys.some((key) => bytes.includes(key)); })) {
+    if (filesIn(dist).some((path) => { const bytes = readFileSync(path); return [...secrets].some((secret) => bytes.includes(secret)); })) {
       leaked = true;
       rmSync(dist, { recursive: true, force: true });
     }
@@ -234,7 +234,7 @@ async function build({ root, keys, runner, prepareStep, buildStep, buildConfig, 
     }
   });
   if (leaked) {
-    throw new DeployStop(`The build output contains ${KEY_NAME}. Nothing was deployed. Remove the key from everything except .env.`);
+    throw new DeployStop(`The build output contained ${KEY_NAME} or a Cloudflare login, so it was deleted and nothing was deployed. Keep both out of the store's code.`);
   }
   assertBuiltConfig(join(dist, "server/wrangler.json"), buildConfig);
   return join(dist, "server");
@@ -267,8 +267,7 @@ export async function runDeploy({
   if (flags.help) return log(HELP);
   // Read once: the key that is checked is the key that is uploaded.
   const localKey = readLocalKey(root);
-  const { keys, logins } = localSecrets(root, env);
-  const secrets = new Set([...keys, ...logins]);
+  const secrets = new Set(localSecrets(root, env));
   const runner = commandRunner({ root, env, log, secrets, spawn });
   const cloudflare = cloudflareAccount({ root, wrangler, runner, fetch, secrets });
 
@@ -357,7 +356,7 @@ export async function runDeploy({
 
   // 4. Build, then check the live store again right before the upload: minutes have passed.
   const buildConfig = checkedBuildConfig(readStoreConfig(root));
-  const serverDir = await build({ root, keys, runner, prepareStep, buildStep, buildConfig, log });
+  const serverDir = await build({ root, secrets, runner, prepareStep, buildStep, buildConfig, log });
   await refuseDoublePlugins(cloudflare, serverDir);
   const databaseId = recordedId(buildConfig, DATABASE);
   const action = await keyAction({ localKey, cloudflare, workerKey: await readWorkerKey(cloudflare, name, databaseId), hasDatabase: true });

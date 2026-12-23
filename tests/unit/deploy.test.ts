@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { encryptPluginSetting, resolvePluginEncryptionKeys } from "emdash";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -475,7 +475,7 @@ describe("the build output", () => {
     for (const [code, problem] of [
       ["writeFileSync('dist/server/wrangler.json', JSON.stringify({ ...config, secrets: undefined }));", "does not match wrangler.jsonc"],
       ["writeFileSync('dist/server/wrangler.json', JSON.stringify({ ...config, name: 'other' }));", "does not match wrangler.jsonc"],
-      ["writeFileSync('dist/server/chunks/leak.mjs', readFileSync('.env', 'utf8'));", "contains EMDASH_ENCRYPTION_KEY"],
+      ["writeFileSync('dist/server/chunks/leak.mjs', readFileSync('.env', 'utf8'));", "contained EMDASH_ENCRYPTION_KEY"],
     ] as const) {
       writeFileSync(join(store.root, "build.mjs"), build);
       afterBuild(code);
@@ -487,7 +487,13 @@ describe("the build output", () => {
     writeFileSync(join(store.root, ".env.local"), `EMDASH_ENCRYPTION_KEY=${TWO}\n`);
     writeFileSync(join(store.root, "build.mjs"), build);
     afterBuild("writeFileSync('dist/server/chunks/leak.mjs', readFileSync('.env.local', 'utf8'));");
-    expect((await store.deploy())?.message).toContain("contains EMDASH_ENCRYPTION_KEY");
+    expect((await store.deploy())?.message).toContain("contained EMDASH_ENCRYPTION_KEY");
+    // So does a Cloudflare login. A directory that only looks like an env file is left alone.
+    mkdirSync(join(store.root, ".env.d"));
+    writeFileSync(join(store.root, ".env.local"), "CLOUDFLARE_API_TOKEN=another-synthetic-login\n");
+    const login = await store.deploy();
+    expect(login?.message).toContain("or a Cloudflare login");
+    expect(login?.message).not.toContain("another-synthetic-login");
     // A build that fails after writing the key is cleaned up as well.
     expect((await store.deploy(["--yes"], { env: { FAKE_BUILD_FAILS: "1" } }))?.message).toContain("The build failed");
     for (const path of store.projectFiles().filter((file) => file.includes("/dist/"))) expect(readFileSync(path, "utf8")).not.toContain(ONE);

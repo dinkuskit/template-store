@@ -49,12 +49,11 @@ export function readLocalKey(root) {
  * env file the build or Wrangler may load.
  */
 export function localSecrets(root, env) {
-  const files = readdirSync(root).filter((name) => /^\.(?:env|dev\.vars)(?:\.|$)/.test(name));
-  const sources = [env, ...files.map((name) => parseEnv(readFileSync(join(root, name), "utf8")))];
-  const values = (names) => [...new Set(sources.flatMap((source) => names.flatMap((name) => source[name]?.split(",") ?? []))
+  const files = readdirSync(root, { withFileTypes: true }).filter((entry) => !entry.isDirectory() && /^\.(?:env|dev\.vars)(?:\.|$)/.test(entry.name));
+  return [env, ...files.map(({ name }) => parseEnv(readFileSync(join(root, name), "utf8")))]
+    .flatMap((source) => [KEY_NAME, "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_KEY"].flatMap((name) => source[name]?.split(",") ?? []))
     // Anything shorter is no key, and hiding it would garble the output.
-    .map((value) => value.trim()).filter((value) => value.length > 15))];
-  return { keys: values([KEY_NAME]), logins: values(["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_KEY"]) };
+    .map((value) => value.trim()).filter((value) => value.length > 15);
 }
 
 /**
