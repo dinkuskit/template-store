@@ -36,8 +36,9 @@ it("deletes the plain-text key a real build writes, and reads the built plugins 
       if (process.env.MOUNT_COMMERCE) delete process.env.DINKUS_PAIRED_COMMERCE_DIR;
       const { status } = spawnSync(process.execPath, [${JSON.stringify(astro)}, "build"], { stdio: "inherit" });
       copyFileSync("dist/server/.dev.vars", "dev-vars-after-build"); process.exit(status);`);
-    // The preparation is the deploy's own command.
-    const real = { prepareStep: ["pnpm", "run", "prepare:sources"], buildStep: [process.execPath, "build-and-look.mjs"] };
+    // The preparation is the deploy's own command. This copy was never installed, so pnpm must not try to install it first.
+    const real = { prepareStep: ["pnpm", "run", "prepare:sources"], buildStep: [process.execPath, "build-and-look.mjs"],
+      env: { pnpm_config_verify_deps_before_run: "false" } };
 
     expect(await store.deploy(["--yes", "--name", "camp-shop"], real), store.output.join("\n")).toBeNull();
     expect(readFileSync(join(store.root, "dev-vars-after-build"), "utf8")).toContain(testKey(1));
