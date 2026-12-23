@@ -27,11 +27,11 @@ one-minute cron trigger finds a payment whose notice got lost and whose shopper 
 
 **Don't deploy this version yet over a store that takes payments today.** It needs releases of Commerce and Payments that
 are merged but not published. With the released ones checkout stays closed. When you do update, let open checkouts finish
-first ([why](docs/implementation/host-checkout.md#for-the-owner)).
+first ([why](implementation/host-checkout.md#for-the-owner)).
 
 ### Other ways to build
 
-[Registry builds from Git](docs/implementation/registry-git-build.md) builds a Worker whose resources you made yourself
+[Registry builds from Git](implementation/registry-git-build.md) builds a Worker whose resources you made yourself
 (`pnpm run build:registry`). Its generated config (`runs/registry/wrangler.jsonc`) keeps `workers_dev` and `preview_urls`
 off and binds `LOADER` (`worker_loaders`), which runs the installed plugins in EmDash's sandbox and needs the Workers Paid
 plan. The playground is a separate Worker (`astro.playground.config.mjs`, `wrangler.playground.jsonc`).
@@ -195,7 +195,7 @@ module determine the emitted path.
 Commerce pin until upstream issue #79 adds the missing admin declaration and
 published route manifest. This is a release prerequisite, not permission to
 interpret an undeclared route as public. The policy checker audits only the
-actual deployment-policy inputs at the repository root: `DEPLOY.md`,
+actual deployment-policy inputs: `docs/DEPLOY.md`,
 `wrangler.jsonc` and `wrangler.playground.jsonc`. It rejects concrete named-plugin wildcard paths (for
 example, a named plugin followed by `/*`); tests, proof, and source fixtures
 are outside this audit scope.
