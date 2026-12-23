@@ -121,7 +121,7 @@ export function deployStore({ parent = tmpdir() } = {}) {
 
 import { runDeploy } from ${JSON.stringify(resolve("scripts/deploy.mjs"))};
         await runDeploy({ argv: ["--yes"], root: ${JSON.stringify(root)}, wrangler: [process.execPath, ${JSON.stringify(FAKE_WRANGLER)}],
-          prepareStep: [process.execPath, "--version"], buildStep: [process.execPath, "build.mjs"], 
+          prepareStep: [process.execPath, "--version"], buildStep: [process.execPath, "build.mjs"],
           fetch: async (url) => String(url).endsWith("/subdomain")
             ? Response.json({ success: true, result: { subdomain: "camp" } })
             : Response.json({ success: false, errors: [{ code: String(url).includes("/r2/") ? 10006 : 10007 }] }) });`;
