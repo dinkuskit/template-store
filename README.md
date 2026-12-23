@@ -13,7 +13,7 @@ pnpm run deploy
 
 It puts the store on your own Cloudflare account (Workers Paid), saves what it
 creates in `wrangler.jsonc`, and shows you, only in your terminal, a one-time
-link that makes the first admin account. See [deployment](DEPLOY.md).
+link that makes the first admin account. See [deployment](docs/DEPLOY.md).
 
 Shoppers pay with your own Stripe or Authorize.net account: paste its keys on
 **Store > Payment settings**. Checkout, payments and refunds never go through a
