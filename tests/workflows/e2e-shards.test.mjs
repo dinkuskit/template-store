@@ -171,6 +171,51 @@ test("e2e-server-plan selects proof and shipping servers from CLI args", () => {
     { proof: false, shipping: true },
   );
 
+  // Wildcard project selectors resolve against configured projects instead of literal prefixes.
+  assert.deepEqual(
+    planE2EServers(["--project=*chromium-desktop"]),
+    { proof: true, shipping: true },
+  );
+  assert.deepEqual(
+    planE2EServers(["--project=*chromium-desktop", "tests/e2e/site-visibility.spec.ts"]),
+    { proof: true, shipping: true },
+  );
+  assert.deepEqual(
+    planE2EServers(["--project=*chromium-desktop", "tests/e2e/guest-cart.spec.ts"]),
+    { proof: true, shipping: false },
+  );
+  assert.deepEqual(
+    planE2EServers(["--project=shipping-*"]),
+    { proof: false, shipping: true },
+  );
+  assert.deepEqual(
+    planE2EServers(["--project=unknown-project"]),
+    { proof: true, shipping: true },
+  );
+
+  // Absolute spec paths match shipping specs (and keep guest-cart proof-only).
+  const fakeCwd = "/workspace/template-store";
+  assert.deepEqual(
+    planE2EServers([`${fakeCwd}/tests/e2e/shipping-storefront-profile.spec.ts`], { cwd: fakeCwd }),
+    { proof: false, shipping: true },
+  );
+  assert.deepEqual(
+    planE2EServers([`${fakeCwd}/tests/e2e/site-visibility.spec.ts`], { cwd: fakeCwd }),
+    { proof: true, shipping: true },
+  );
+  assert.deepEqual(
+    planE2EServers([`${fakeCwd}/tests/e2e/guest-cart.spec.ts`], { cwd: fakeCwd }),
+    { proof: true, shipping: false },
+  );
+  assert.deepEqual(
+    planE2EServers([`${fakeCwd}/tests/e2e/shipping-storefront-profile.spec.ts:12`], { cwd: fakeCwd }),
+    { proof: false, shipping: true },
+  );
+  assert.deepEqual(
+    planE2EServers(["./tests/e2e/shipping-storefront-profile.spec.ts"], { cwd: fakeCwd }),
+    { proof: false, shipping: true },
+  );
+
   // Sharded regex args matching site-visibility: needs both servers.
   assert.deepEqual(
     planE2EServers(["tests/e2e/site-visibility\\.spec\\.ts$", "tests/e2e/order-lookup\\.spec\\.ts$"]),
