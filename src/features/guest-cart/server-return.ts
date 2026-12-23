@@ -33,9 +33,11 @@ function checkNumber(url: URL): number {
 function confirming(url: URL): CheckoutReturn {
   const check = checkNumber(url);
   if (check >= CONFIRMING_MAX_CHECKS) return { kind: "slow" };
+  const next = new URLSearchParams({ check: String(check + 1) }), ended = url.searchParams.get(FORM_ENDED);
+  if (ended) next.set(FORM_ENDED, ended);
   return {
     kind: "confirming",
-    refreshUrl: `/checkout/success?check=${check + 1}`,
+    refreshUrl: `/checkout/success?${next}`,
     refreshSeconds: CONFIRMING_REFRESH_SECONDS,
   };
 }

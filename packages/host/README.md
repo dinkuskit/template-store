@@ -44,9 +44,11 @@ What a checkout call answers:
 | `refused` | Show `message` |
 | `closed` | New checkouts are closed; `readiness.code` says why |
 
-Two `pending` codes last longer. `NO_FORM`: Authorize.net's form ran out after a declined card, and the checkout ends by
+Three `pending` codes last longer. `NO_FORM`: Authorize.net's form ran out after a declined card, and the checkout ends by
 itself within about half an hour. `ACCOUNT_MISMATCH`: the cart was locked to a payment account the store has replaced.
-Payments can't promise that no page was opened there, so the cart stays locked; give the shopper a new cart.
+Payments can't promise that no page was opened there, so the cart stays locked; give the shopper a new cart. Do the same
+for `NO_LOCK`: a checkout opened before the store used this host. Its page may still take money, but Commerce makes no
+order of that, so the host sends nobody there. Let open checkouts finish before you update such a store.
 
 After such a change the new account's key never takes up or settles the old account's checkouts, and its payments never
 pay their orders. What the old account took before the change, and Payments had recorded, still reaches

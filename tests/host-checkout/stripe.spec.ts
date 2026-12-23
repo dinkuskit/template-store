@@ -74,8 +74,10 @@ test("a shopper pays on Stripe's page and comes back to the receipt", async ({},
 });
 
 test("another tab never turns an open or finished payment into something else", async ({}, info) => {
-  const context = await store.shopper(browser, info), page = await context.newPage(), stale = await context.newPage();
+  const context = await store.shopper(browser, info), page = await context.newPage(), stale = await context.newPage(), oldest = await context.newPage();
   await fillCheckout(stale, "camp-mug");
+  await oldest.goto("/checkout");
+  const pay = await fillContact(oldest);
   await page.goto("/checkout");
   await (await fillContact(page)).click();
   await expect(page.locator("[data-provider-page=stripe]")).toBeVisible();
@@ -93,6 +95,10 @@ test("another tab never turns an open or finished payment into something else", 
   await stale.locator("[data-add-to-cart]").click();
   await expect(stale.locator("[data-add-to-cart-status]")).toHaveText("Added to your cart.");
   expect(orderIds()).toHaveLength(known + 1);
+  // A form still open for the paid cart never buys the new one.
+  await pay.click();
+  await expect(oldest.locator("[data-checkout-validation-summary]")).toContainText("Your cart changed in another tab.");
+  expect(sessionCalls()).toBe(calls);
   await page.locator("[data-back]").click();
   await expect(page.locator("[data-guest-checkout-return]")).toHaveAttribute("data-guest-checkout-return-state", "no-cart");
   await expect(page.locator("[data-guest-checkout-return-status]")).toContainText("If you just paid, your confirmation email has your order details.");

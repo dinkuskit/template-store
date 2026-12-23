@@ -31,6 +31,8 @@ export type ServerCartPage = Readonly<{
   openPayment: string | null;
   notice: string | null;
   error: string | null;
+  /** The cart key's public half, which names the cart a form was drawn for. */
+  cartId: string | null;
   /** Arrived from the abandoned cart email's stop link: the cart it opened, which the confirmation names. */
   askStop: string | null;
 }>;
@@ -79,6 +81,7 @@ function buildServerCartPage(
     result,
     view,
     snapshots,
+    cartId: cartKeyId(readCartKey(ctx.cookies)),
     paymentHeld: paymentHoldsCart(result),
     continuePayment: paymentHoldsCart(result) && !isPlayground(ctx.locals),
     openPayment: isPlayground(ctx.locals) ? openPaymentUrl(result) : null,

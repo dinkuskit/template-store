@@ -170,6 +170,8 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
         <p class="guest-checkout-vault__eyebrow">Secure Checkout Vault</p>
         <h2>Contact &amp; Delivery</h2>
       </div>
+      {/* The cart this form is about: another tab may have started a newer one since. */}
+      {page.cartId && <input type="hidden" name="cart" value={page.cartId} />}
       <fieldset class="guest-cart-contact" data-guest-cart-contact disabled={!canStart}>
         <legend>Checkout contact</legend>
         <p>Commerce uses your email for checkout. Every order needs a billing address; a delivery address is required only when the basket contains a physical item.</p>

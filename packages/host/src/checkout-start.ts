@@ -41,7 +41,7 @@ export type StartCheckoutResult =
   /** The store can't take payments now. `readiness.code` says why, for the owner. */
   | { status: "closed"; readiness: HostReadiness };
 
-type Settled = Exclude<StartCheckoutResult, { status: "form" | "closed" }>;
+type Settled = Exclude<StartCheckoutResult, { status: "redirect" | "form" | "closed" }>;
 type Locked = { lock: CheckoutLock } | { result: Settled };
 
 /** Locks the cart, or gives back the lock it has. */
@@ -63,10 +63,10 @@ async function lockCheckout(runtime: HostRuntime, origin: string, cartKey: strin
     return read ? { lock: read } : { result: { status: "pending", orderId: null, code: "UNEXPECTED_ANSWER" } };
   }
   // No lock: there was nothing to pay, or it is paid, or it has ended.
-  const { state, order, redirectUrl, attemptId } = isRecord(projection) ? projection : {};
+  const { state, order } = isRecord(projection) ? projection : {};
   if (state === "paid") return { result: { status: "paid", orderId: isRecord(order) && isText(order.orderId) ? order.orderId : null, checkout: projection } };
-  // Opened by a Commerce from before the lock, through the old relay: its page works until it runs out.
-  if (state === "pending" && isText(redirectUrl, 4096) && isText(attemptId)) return { result: { status: "redirect", orderId: `order:${attemptId}`, url: redirectUrl } };
+  // One opened by a Commerce from before the lock, through the old relay, is `NO_LOCK` as well: its page may still take
+  // money, but Commerce makes no order of that, so nobody is sent there.
   return { result: state === "released-retry" ? { status: "ended", orderId: null } : { status: "pending", orderId: null, code: "NO_LOCK" } };
 }
 
@@ -104,7 +104,8 @@ async function afterPayment(runtime: HostRuntime, origin: string, cartKey: strin
   }
   const after = await lockCheckout(runtime, origin, cartKey, {});
   // Locked but never opened, after a crash in between, is as unpaid as an open page.
-  if ("lock" in after && (attempt?.outcome === "open" || code === "UNKNOWN_ATTEMPT")) return { status: "unpaid", orderId };
+  // When Payments could not read everything, the payment may be in what it didn't see.
+  if ("lock" in after && (attempt?.outcome === "open" && attempt.reason !== "lookup_incomplete" || code === "UNKNOWN_ATTEMPT")) return { status: "unpaid", orderId };
   return "result" in after ? after.result : { status: "pending", orderId, code: code ?? refused[0] ?? unsettled(attempt?.outcome) };
 }
 
@@ -161,7 +162,7 @@ export async function startCheckout(runtime: HostRuntime, input: StartCheckoutIn
 }
 
 /** Never a redirect: someone who came back is asked before they leave again. */
-export type SettleCheckoutResult = Exclude<Settled, { status: "redirect" }>;
+export type SettleCheckoutResult = Settled;
 
 /**
  * For the page a shopper comes back to: finds the cart's checkout, asks Payments what happened and records it. It opens
@@ -172,7 +173,5 @@ export async function settleCheckout(runtime: HostRuntime, { cartKey }: Pick<Sta
   if (!origin) return { status: "pending", orderId: null, code: "SITE_URL_MISSING" };
   await syncHostProofKey(runtime).catch(() => null);
   const locked = await lockCheckout(runtime, origin, cartKey, {});
-  const result = "lock" in locked ? await afterPayment(runtime, origin, cartKey, locked.lock) : locked.result;
-  // A page opened before the lock (see lockCheckout) can still be paid on.
-  return result.status === "redirect" ? { status: "unpaid", orderId: result.orderId } : result;
+  return "lock" in locked ? afterPayment(runtime, origin, cartKey, locked.lock) : locked.result;
 }

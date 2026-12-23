@@ -170,6 +170,8 @@ describe("coming back", () => {
     for (const answer of [() => attempt(), () => refuse("UNKNOWN_ATTEMPT: the request was refused.")]) {
       expect(await settleCheckout(store({ "payments settlement/verify": answer }).runtime, input)).toEqual({ status: "unpaid", orderId: "order:1" });
     }
+    // Payments read only part of what there is: the payment may be in the rest.
+    expect(await settleCheckout(store({ "payments settlement/verify": () => attempt({ reason: "lookup_incomplete" }) }).runtime, input)).toEqual({ status: "pending", orderId: "order:1", code: "PAYMENT_UNKNOWN" });
     expect(await settleCheckout(store({ "payments settlement/verify": () => refuse("STRIPE_UNAVAILABLE: x") }).runtime, input)).toEqual({ status: "pending", orderId: "order:1", code: "STRIPE_UNAVAILABLE" });
   });
 

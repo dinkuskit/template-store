@@ -11,7 +11,7 @@ import { isDemoCatalogProfile } from "../../features/playground/demo-products.js
 import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../../features/playground/flat-rate-shipping.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { loadGuestCheckoutSsrData, loadServerCartPage } from "../../features/guest-cart/server-view.js";
-import { checkoutStartError, readBoundedForm, readContactForm, sameStoreRequest, seeOther, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
+import { cartErrorText, checkoutStartError, readBoundedForm, readContactForm, sameStoreRequest, seeOther, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
 import { COUPONS_OFF, blockCouponPay, checkCoupons, couponBoxOn, redrawCouponsAfterStop, type CouponBox } from "../../features/coupons/checkout.js";
 import { readCouponForm } from "../../features/coupons/index.js";
 import { TAX_UNAVAILABLE, checkTax } from "../../features/tax/index.js";
@@ -61,12 +61,15 @@ if (Astro.request.method === "POST") {
   }
   // The open payment has its own items, address and codes. Only the shopper's own Continue goes on with it.
   const held = page.continuePayment;
-  const read = form && !held && intent !== "continue" ? readContactForm(form, page.view.needsDelivery, contactRequirements.phoneMode) : null;
+  const otherCart = form?.has("cart") && form.get("cart") !== page.cartId;
+  const read = form && !held && !otherCart && intent !== "continue" ? readContactForm(form, page.view.needsDelivery, contactRequirements.phoneMode) : null;
   let cartReloaded = false;
   if (form && intent === "continue") {
     const next = await continueServerCheckout(cartContext);
     if (next.ok) return seeOther(next.location);
     error = { field: null, message: next.error.message };
+  } else if (otherCart) {
+    error = { field: null, message: cartErrorText("CONTENTION") };
   } else if (form && held) {
     error = { field: null, message: "Your payment is already open, for the items, address and codes it started with. What you changed since is not part of it." };
   } else if (form && typed?.applying) {

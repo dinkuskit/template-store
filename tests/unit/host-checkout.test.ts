@@ -124,6 +124,7 @@ describe("coming back", () => {
     ["", { status: "pending", orderId: null, code: "NO_LOCK" }, { kind: "account-changed", cart: "cart1" }],
     ["", { status: "pending", orderId: "order:1", code: "ACCOUNT_MISMATCH" }, { kind: "account-changed", cart: "cart1" }],
     ["", { status: "pending", orderId: "order:1", code: "PAYMENT_REVIEW" }, { kind: "confirming", refreshUrl: "/checkout/success?check=1", refreshSeconds: 3 }],
+    ["?check=2&form_ended=order%3A1", { status: "pending", orderId: "order:1", code: "AUTHORIZE_NET_UNAVAILABLE" }, { kind: "confirming", refreshUrl: "/checkout/success?check=3&form_ended=order%3A1", refreshSeconds: 3 }],
     ["?check=10", { status: "pending", orderId: null, code: "STORE_UNAVAILABLE" }, { kind: "slow" }],
     ["", { status: "ended", orderId: "order:1" }, { kind: "not-paid", redirect: "/checkout?cart_error=NOT_PAID" }],
   ];
