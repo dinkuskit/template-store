@@ -110,7 +110,14 @@ through SMTP (`tests/workflows/store-email-upgrade.test.mjs`).
    the adapter's IMAGES binding, PluginBridge and the minutely scheduler.
 5. Protect admin/setup on the intended hostname before routing traffic and
    enabling admin. Workers.dev and preview URLs remain disabled.
-6. Use normal EmDash authentication, then install the actual signed Registry
+6. On a new store with EmDash's own passkey sign-in, the Worker refuses the admin
+   and setup until it has a `DINKUS_BOOTSTRAP_TOKEN` runtime secret of at least 32
+   characters (use 64 random hexadecimal ones). Set it through the approved secret
+   process, then paste `https://<store>/_emdash/admin?setup=<token>` into a browser's
+   address bar and make the admin account within the hour. Once the store has a user
+   the token does nothing and can be deleted. Stores that already have a user, and
+   stores with Cloudflare Access authentication, need no token.
+7. Use normal EmDash authentication, then install the actual signed Registry
    plugins. Check installed identities and manifests before adding exact public
    endpoint exceptions. Never use a broad plugin/API bypass.
 
