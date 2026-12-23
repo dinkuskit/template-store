@@ -6,7 +6,7 @@ nothing to switch over and no address to edit.
 
 | Part | Where it runs |
 | --- | --- |
-| Shop, cart, checkout, admin | Your Worker and your D1 database ([`pnpm run deploy`](../DEPLOY.md)) |
+| Shop, cart, checkout, admin | Your Worker and your D1 database ([`pnpm run deploy`](DEPLOY.md)) |
 | Payments | Your Stripe or Authorize.net account, with keys you paste on **Store > Payment settings** |
 | Order email | Cloudflare Email Sending from your own domain, or your SMTP server |
 | Shipping labels | DinkusKit Ship's hosted service, only if you install and connect Ship |

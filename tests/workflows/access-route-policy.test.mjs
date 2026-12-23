@@ -113,7 +113,8 @@ test("check mode fails closed when an upstream route is undeclared", async () =>
 test("wildcard audit checks only deployment policy inputs and catches named-plugin wildcards", async () => {
   const dir = await mkdtemp(join(tmpdir(), "access-routes-policy-"));
   try {
-    await writeFile(join(dir, "DEPLOY.md"), [
+    await mkdir(join(dir, "docs"), { recursive: true });
+    await writeFile(join(dir, "docs/DEPLOY.md"), [
       "Exact route: /_emdash/api/plugins/dinkus-commerce/catalog/public",
       "Wildcard route: /_emdash/api/plugins/dinkus-commerce/*",
     ].join("\n"));
@@ -150,7 +151,7 @@ test("wildcard audit checks only deployment policy inputs and catches named-plug
         "/_emdash/api/plugins/{plugin}/*",
         "/_emdash/api/plugins/dinkus-commerce/*",
       ]) {
-        await writeFile(join(dir, "DEPLOY.md"), path);
+        await writeFile(join(dir, "docs/DEPLOY.md"), path);
         await assert.rejects(
           execFileAsync(process.execPath, ["scripts/verify-access-routes.mjs", "--check"], {
             cwd: root, encoding: "utf8", env,
@@ -159,7 +160,7 @@ test("wildcard audit checks only deployment policy inputs and catches named-plug
         );
       }
 
-      await writeFile(join(dir, "DEPLOY.md"), [
+      await writeFile(join(dir, "docs/DEPLOY.md"), [
         "Exact route: /_emdash/api/plugins/dinkus-commerce/catalog/public",
         "Exact route: /_emdash/api/plugins/dinkus-commerce/catalog/public/item",
       ].join("\n"));
