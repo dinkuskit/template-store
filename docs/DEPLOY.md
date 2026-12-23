@@ -27,11 +27,11 @@ Checkout, payments and refunds go straight to Stripe or Authorize.net. No `dinku
 one-minute cron trigger finds a payment whose notice got lost and whose shopper never came back, so keep it.
 
 **Before you deploy this version over a store that takes payments today**, let its open checkouts finish
-([why](docs/implementation/host-checkout.md#for-the-owner)). It runs pre-releases of Commerce and Payments.
+([why](implementation/host-checkout.md#for-the-owner)). It runs pre-releases of Commerce and Payments.
 
 ### Other ways to build
 
-[Registry builds from Git](docs/implementation/registry-git-build.md) builds a Worker whose resources you made yourself
+[Registry builds from Git](implementation/registry-git-build.md) builds a Worker whose resources you made yourself
 (`pnpm run build:registry`). Its generated config (`runs/registry/wrangler.jsonc`) keeps `workers_dev` and `preview_urls`
 off and binds `LOADER` (`worker_loaders`), which runs the installed plugins in EmDash's sandbox and needs the Workers Paid
 plan. The playground is a separate Worker (`astro.playground.config.mjs`, `wrangler.playground.jsonc`).
@@ -195,7 +195,7 @@ module determine the emitted path.
 
 `verify:access-routes` fails closed when the package has no route manifest, or
 one that does not match its bytes. The policy checker audits only the
-actual deployment-policy inputs at the repository root: `DEPLOY.md`,
+actual deployment-policy inputs: `docs/DEPLOY.md`,
 `wrangler.jsonc` and `wrangler.playground.jsonc`. It rejects concrete named-plugin wildcard paths (for
 example, a named plugin followed by `/*`); tests, proof, and source fixtures
 are outside this audit scope.

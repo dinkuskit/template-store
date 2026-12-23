@@ -1,7 +1,7 @@
 # Registry builds from Git
 
 Most stores need none of this: `pnpm run deploy` makes the resources, builds and
-deploys from the committed `wrangler.jsonc` ([deployment](../../DEPLOY.md)). Use
+deploys from the committed `wrangler.jsonc` ([deployment](../DEPLOY.md)). Use
 this page for a Worker that Cloudflare builds from Git, with resources you made
 yourself.
 
