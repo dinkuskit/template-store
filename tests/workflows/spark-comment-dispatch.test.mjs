@@ -13,13 +13,13 @@ const head = "b".repeat(40);
 
 // Exercise the actual workflow binder against an isolated GitHub API fixture.
 // No credential, network access, or GitHub mutation is needed.
-function bind({ command = "re-run", actor = "author", association = "CONTRIBUTOR", type = "User", kind = "issue_comment", draft = false, defaultHead = base } = {}) {
+function bind({ command = "re-run", actor = "author", association = "CONTRIBUTOR", type = "User", kind = "issue_comment", draft = false, defaultHead = base, headRepoId = 1306882668 } = {}) {
 	const root = mkdtempSync(join(tmpdir(), "store-spark-bind-"));
 	try {
 		writeFileSync(join(root, "event.json"), JSON.stringify({ action: "created", issue: { pull_request: { url: "https://api.github.com/repos/dinkuskit/template-store/pulls/19" } }, comment: { body: `@clawsweeper ${command}`, author_association: association, user: { login: actor, type } } }));
 		writeFileSync(join(root, "api.json"), JSON.stringify({
 			"repos/dinkuskit/template-store": { id: 1306882668, default_branch: "main" },
-			"repos/dinkuskit/template-store/pulls/19": { state: "open", draft, user: { login: "author" }, base: { repo: { id: 1306882668 }, ref: "main", sha: base }, head: { sha: head } },
+			"repos/dinkuskit/template-store/pulls/19": { state: "open", draft, user: { login: "author" }, base: { repo: { id: 1306882668 }, ref: "main", sha: base }, head: { sha: head, repo: { id: headRepoId } } },
 			"repos/dinkuskit/template-store/git/ref/heads/main": { object: { sha: defaultHead } },
 		}));
 		writeFileSync(join(root, "gh"), "#!/usr/bin/env python3\nimport json,os,sys\nprint(json.dumps(json.load(open(os.environ['API_FIXTURE']))[sys.argv[2]]))\n", { mode: 0o700 });
@@ -63,4 +63,14 @@ test("manual Spark admission remains nonpublishing and binds pull.base.sha when 
 	assert.equal(r.outputs.requested, "true");
 	assert.equal(r.outputs.base_sha, base);
 	assert.equal(r.outputs.head_sha, head);
+});
+
+test("pull_request binder admits same-repo PRs and skips fork PRs", () => {
+	const same = bind({ kind: "pull_request", headRepoId: 1306882668 });
+	assert.equal(same.status, 0, same.stderr);
+	assert.equal(same.outputs.requested, "true");
+	assert.equal(same.outputs.publish, "true");
+	const fork = bind({ kind: "pull_request", headRepoId: 999999999 });
+	assert.equal(fork.status, 0, fork.stderr);
+	assert.deepEqual(fork.outputs, { requested: "false" });
 });

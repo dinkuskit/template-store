@@ -9,7 +9,7 @@ The final release instructions must identify both artifacts exactly. You should 
 need to wire separate Inventory workers or repositories.
 
 `pnpm run deploy` puts the store on your own Cloudflare account and shows you a
-one-time link for the first admin account ([deployment](../DEPLOY.md)). Then install
+one-time link for the first admin account ([deployment](DEPLOY.md)). Then install
 Commerce and Payments in the admin and paste your own Stripe or Authorize.net keys
 on **Store > Payment settings**. No released pair with this checkout is published
 yet: until then the shop works and checkout stays closed.
