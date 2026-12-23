@@ -19,7 +19,7 @@ const base = `/accounts/${ACCOUNT_ID}`;
 const home = mkdtempSync(join(tmpdir(), "deploy-wrangler-"));
 type Answer = { result?: unknown; error?: { code: number; message: string }; status?: number };
 let answers: Record<string, Answer>;
-let requests: { method: string; path: string; body: string }[];
+let requests: { method: string; path: string; body: string; headers: object }[];
 let server: Server;
 let api: string;
 const notFound = { error: { code: 10007, message: "This Worker does not exist on your account." }, status: 404 };
@@ -35,7 +35,7 @@ beforeAll(async () => {
     request.on("data", (chunk) => { body += chunk; });
     request.on("end", () => {
       const path = decodeURIComponent(request.url!.split("?")[0]!);
-      requests.push({ method: request.method!, path, body });
+      requests.push({ method: request.method!, path, body, headers: request.headers });
       const answer = answers[`${request.method} ${path}`] ?? { error: { code: 9999, message: `unexpected ${request.method} ${path}` }, status: 404 };
       response.writeHead(answer.status ?? 200, { "Content-Type": "application/json" });
       const laterPage = Number(new URL(request.url!, api).searchParams.get("page") ?? 1) > 1;
@@ -47,11 +47,11 @@ beforeAll(async () => {
 });
 afterAll(() => { server.close(); rmSync(home, { recursive: true, force: true }); });
 
-function account({ token = API_TOKEN as string | null, log = (_line: string) => {} } = {}) {
+function account({ token = API_TOKEN as string | null, login = {}, log = (_line: string) => {} } = {}) {
   requests = [];
   const secrets = new Set<string>([testKey(1)]);
   const [node, wrangler] = pinnedWrangler(resolve(".")) as [string, string];
-  const runner = commandRunner({ root: home, log, secrets, spawn, env: { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: home, ...(token ? { CLOUDFLARE_API_TOKEN: token } : {}) } });
+  const runner = commandRunner({ root: home, log, secrets, spawn, env: { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: home, ...(token ? { CLOUDFLARE_API_TOKEN: token } : {}), ...login } });
   const cloudflare = cloudflareAccount({
     root: home, runner, secrets,
     // The deploy pins Cloudflare's own API address, so it is changed only inside the test's Wrangler.
@@ -101,6 +101,9 @@ describe("the pinned Wrangler", () => {
     expect(await cloudflare.taken("r2", "first-page")).toBeTruthy();
     expect(await cloudflare.taken("r2", "second-page")).toBeTruthy();
     expect(await cloudflare.taken("r2", "free")).toBeFalsy();
+    // A new account has no buckets at all.
+    answers[`GET ${base}/r2/buckets`] = { result: { buckets: [] } };
+    expect(await cloudflare.taken("r2", "free")).toBeFalsy();
 
     answers = {
       [`POST ${base}/d1/database`]: { result: { name: "camp-shop-db", uuid: DATABASE_ID } },
@@ -134,6 +137,9 @@ describe("the pinned Wrangler", () => {
     expect(await cloudflare.subdomain()).toBe("camp");
     expect(await cloudflare.workerBindings("camp-shop")).toEqual([{ type: "d1", name: "DB", id: DATABASE_ID }]);
     expect(await cloudflare.workerBindings("missing")).toBeNull();
+    // An API key and email work as well as a token.
+    expect(await account({ token: null, login: { CLOUDFLARE_API_KEY: "synthetic-key-for-tests", CLOUDFLARE_EMAIL: "owner@example.test" } }).subdomain()).toBe("camp");
+    expect(requests.at(-1)?.headers).toMatchObject({ "x-auth-key": "synthetic-key-for-tests", "x-auth-email": "owner@example.test" });
     answers = { [`GET ${base}/workers/subdomain`]: { error: { code: 10000, message: `Authentication error for ${API_TOKEN}` }, status: 403 } };
     await expect(cloudflare.subdomain()).rejects.toThrow("Authentication error for [hidden]");
   });

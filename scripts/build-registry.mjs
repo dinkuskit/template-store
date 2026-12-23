@@ -119,8 +119,8 @@ export function registryConfig(env, { starter = false } = {}) {
  * cannot run without, and its paths are rewritten for registryConfigPath.
  */
 export function starterBuildConfig(store) {
-  const bound = (key, binding) => store[key]?.find?.((entry) => entry.binding === binding) ?? {};
-  const limiter = store.ratelimits?.find?.(({ name }) => name === "RATE_LIMITER");
+  const bound = (key, binding) => store[key]?.find?.((entry) => entry?.binding === binding) ?? {};
+  const limiter = store.ratelimits?.find?.((entry) => entry?.name === "RATE_LIMITER");
   const checked = registryConfig({
     ...store.vars,
     CLOUDFLARE_ACCOUNT_ID: store.account_id,
@@ -141,7 +141,10 @@ export function starterBuildConfig(store) {
     [store.worker_loaders?.some(({ binding }) => binding === "LOADER"), "worker_loaders LOADER"],
     [store.send_email?.some(({ name }) => name === "EMAIL"), "send_email EMAIL"],
     [store.triggers?.crons?.includes("* * * * *"), "the one-minute cron trigger"],
-    [typeof store.main === "string", "main"],
+    [store.main && typeof store.main === "string", "main"],
+    [store.compatibility_flags?.includes("nodejs_compat"), "the nodejs_compat compatibility flag"],
+    [store.compatibility_date >= checked.compatibility_date, `compatibility_date ${checked.compatibility_date} or later`],
+    [limiter.simple?.limit > 0 && [10, 60].includes(limiter.simple.period), "a RATE_LIMITER with simple.limit and a simple.period of 10 or 60"],
     [store.assets?.binding === "ASSETS" && store.assets.directory && store.assets.run_worker_first === true, "assets with binding ASSETS, a directory and run_worker_first"],
   ]) if (!kept) throw new Error(`The store needs ${what}`);
   const fromConfigPath = (path) => posix.join("../..", path);

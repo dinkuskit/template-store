@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import ts from "typescript";
 import { registryBuildEnv, starterBuildConfig } from "./build-registry.mjs";
 import { registryConfigPath } from "./registry-access.mjs";
-import { decideKeyAction, DeployStop, holdSignals, KEY_NAME, readLocalKey, withCleanup, withSecretsFile, workerKeyState } from "./lib/deploy-key.mjs";
+import { decideKeyAction, DeployStop, holdSignals, KEY_NAME, localSecrets, readLocalKey, withCleanup, withSecretsFile, workerKeyState } from "./lib/deploy-key.mjs";
 import { cloudflareAccount, commandRunner, needsWorkersPaid, pinnedWrangler, readStoreConfig, saveStoreBinding, saveStoreConfig, STORE_CONFIG } from "./lib/deploy-wrangler.mjs";
 
 export const HELP = `Usage: pnpm run deploy [options]
@@ -43,6 +43,8 @@ const PLUGINS = {
   r_ehdlg5cxkb3ffqvr: "DinkusKit Ship",
   r_mzfpqg3qrtx5yhul: "DinkusKit Tax",
   r_7cua2iofljiwi4na: "DinkusKit Coupons",
+  r_t7rmn7qidmbmuyge: "DinkusKit Reviews",
+  r_fjzjvld3ssb4j63o: "DinkusKit Commerce (beta)",
 };
 /** What a store keeps on Cloudflare: where wrangler.jsonc records it, and the name a new one gets. */
 const RESOURCES = [
@@ -187,7 +189,7 @@ export function mountedPluginIds(serverDir) {
 async function refuseDoublePlugins(cloudflare, serverDir) {
   const builtIn = mountedPluginIds(serverDir);
   if (!(await hasTable(cloudflare, "_plugin_state"))) return;
-  const installed = await cloudflare.query("SELECT plugin_id FROM _plugin_state WHERE source = 'registry'");
+  const installed = await cloudflare.query("SELECT plugin_id FROM _plugin_state WHERE source IN ('registry', 'marketplace')");
   if (!installed.every(({ plugin_id }) => typeof plugin_id === "string")) throw new DeployStop("Could not read which plugins are installed, so nothing was deployed.");
   const rows = installed.filter(({ plugin_id }) => builtIn.has(plugin_id));
   if (rows.length === 0) return;
@@ -265,8 +267,8 @@ export async function runDeploy({
   if (flags.help) return log(HELP);
   // Read once: the key that is checked is the key that is uploaded.
   const localKey = readLocalKey(root);
-  const keys = [localKey, env[KEY_NAME]].flatMap((value) => value?.split(",") ?? []).map((key) => key.trim()).filter((key) => key.length > 15);
-  const secrets = new Set([...keys, env.CLOUDFLARE_API_TOKEN, env.CLOUDFLARE_API_KEY].filter(Boolean));
+  const { keys, logins } = localSecrets(root, env);
+  const secrets = new Set([...keys, ...logins]);
   const runner = commandRunner({ root, env, log, secrets, spawn });
   const cloudflare = cloudflareAccount({ root, wrangler, runner, fetch, secrets });
 
@@ -275,6 +277,11 @@ export async function runDeploy({
 
   // 1. Who and where.
   const config = readStoreConfig(root);
+  for (const { key } of [...RESOURCES, { key: "ratelimits" }]) {
+    if (config[key] !== undefined && !(Array.isArray(config[key]) && config[key].every((entry) => entry && typeof entry === "object"))) {
+      throw new DeployStop(`"${key}" in ${STORE_CONFIG} must be a list of bindings.`);
+    }
+  }
   const user = await cloudflare.whoami();
   if (!user) throw new DeployStop("You are not logged in to Cloudflare. Run `pnpm exec wrangler login`, then run this command again.");
   const recorded = RESOURCES.some((resource) => recordedId(config, resource));
@@ -316,12 +323,12 @@ export async function runDeploy({
   const limiter = { name: "RATE_LIMITER", namespace_id: rateLimitNamespace(name), simple: { limit: 120, period: 60 } };
   const limited = config.ratelimits?.some((limit) => limit.name === limiter.name);
   // A mistake in wrangler.jsonc shows here, before anything exists, with stand-ins for what is not made yet.
-  checkedBuildConfig({
+  siteUrl = checkedBuildConfig({
     ...config, name, account_id: accountId, vars: { ...config.vars, EMDASH_SITE_URL: siteUrl },
     ...(limited ? {} : { ratelimits: [...(config.ratelimits ?? []), limiter] }),
     ...Object.fromEntries(missing.map((resource) => [resource.key, [
       ...(config[resource.key] ?? []).filter(({ binding }) => binding !== resource.binding), bindingEntry(resource, resource.unmade)]])),
-  });
+  }).vars.EMDASH_SITE_URL;
 
   log(`\nAccount  ${accountId}\nWorker   ${name}\nAddress  ${siteUrl}`);
   for (const resource of RESOURCES) {
@@ -365,16 +372,17 @@ export async function runDeploy({
   if (!/Current Version ID: [0-9a-f-]{36}/.test(deployed.stdout)) {
     throw new DeployStop("Wrangler ended without naming a new version, so the store was probably not updated. Read its lines above.");
   }
-  if ((await readWorkerKey(cloudflare, name)) !== "present") {
-    throw new DeployStop(`The store was deployed, but Cloudflare does not list ${KEY_NAME} on the Worker. Run this command again before saving any payment or email settings.`);
+  const backup = action === "upload"
+    ? `Back up ${KEY_NAME} from .env somewhere safe. It is your recovery key: without it, saved payment and email settings cannot be read.`
+    : `The Worker's ${KEY_NAME} was not changed. Keep your saved recovery key safe.`;
+  if (workerKeyState(await cloudflare.secretList(name), name) !== "present") {
+    throw new DeployStop(`The store was deployed to ${siteUrl}, but Cloudflare did not confirm that the Worker has ${KEY_NAME}. Run this command again before saving any payment or email settings.\n${backup}`);
   }
 
   log(`\nYour store is live: ${siteUrl}`);
   log(`First time? Create your admin account now, before anyone else does: ${siteUrl}/_emdash/admin`);
   log(`Commit ${STORE_CONFIG}, so the next deploy finds this store's data.`);
-  log(action === "upload"
-    ? `Back up ${KEY_NAME} from .env somewhere safe. It is your recovery key: without it, saved payment and email settings cannot be read.`
-    : `The Worker's ${KEY_NAME} was not changed. Keep your saved recovery key safe.`);
+  log(backup);
 }
 
 function checkedBuildConfig(config) {

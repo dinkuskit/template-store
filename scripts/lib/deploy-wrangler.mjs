@@ -154,6 +154,13 @@ export function cloudflareAccount({ root, wrangler, runner, fetch, secrets }) {
       return [...text.matchAll(/^name:\s+(\S+)\s*$/gm)].map(([, name]) => ({ name, id: name }));
     },
   };
+  /** The resource that already has this name, if there is one. */
+  async function taken(kind, name) {
+    const listed = (await lists[kind]()).find((entry) => entry.name === name);
+    if (listed || kind !== "r2") return listed;
+    // 10006: no such bucket.
+    return (await api(`look for the R2 bucket ${name}`, `r2/buckets/${name}`, 10006)) && { name, id: name };
+  }
   const creates = {
     d1: { args: ["d1", "create"], what: "D1 database", id: (out) => out.match(/"database_id":\s*"([^"]+)"/)?.[1], valid: D1_ID },
     kv: { args: ["kv", "namespace", "create"], what: "KV namespace", id: (out) => out.match(/"id":\s*"([^"]+)"/)?.[1], valid: KV_ID },
@@ -178,7 +185,7 @@ export function cloudflareAccount({ root, wrangler, runner, fetch, secrets }) {
       const result = await call([...args, name, ...config]);
       if (result.status !== 0) throw failed(`create the ${what} ${name}`, result);
       const created = id(stripVTControlCharacters(result.stdout), name)
-        ?? (await lists[kind]()).find((entry) => entry.name === name)?.id;
+        ?? (await taken(kind, name))?.id;
       if (!created || !valid.test(created)) {
         throw new DeployStop(`Cloudflare created the ${what} ${name}, but its ID could not be read. Look it up in the Cloudflare dashboard and add it to ${STORE_CONFIG}.`);
       }
@@ -195,13 +202,7 @@ export function cloudflareAccount({ root, wrangler, runner, fetch, secrets }) {
       return answer[0].results;
     },
 
-    /** The resource that already has this name, if there is one. */
-    async taken(kind, name) {
-      const listed = (await lists[kind]()).find((entry) => entry.name === name);
-      if (listed || kind !== "r2") return listed;
-      // 10006: no such bucket.
-      return (await api(`look for the R2 bucket ${name}`, `r2/buckets/${name}`, 10006)) && { name, id: name };
-    },
+    taken,
 
     /** The bindings the Worker runs with now, or null when it does not exist. */
     async workerBindings(worker) {

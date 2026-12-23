@@ -60,6 +60,7 @@ function answerTo(argv, env) {
     answer(`Creating bucket '${last}'...\n✅ Created bucket '${last}' with default storage class of Standard.`);
   }
   if (command === "secret list") {
+    if (account.afterDeploy && account.calls.some(({ argv: [first] }) => first === "deploy")) account.afterDeploy === "absent" ? answer([]) : refuse("fetch failed");
     const worker = account.workers[flag("--name")];
     if (!worker) refuse(`Worker "${flag("--name")}" not found.\n\nIf this is a new Worker, run \`wrangler deploy\` first to create it.\nOtherwise, check that the Worker name is correct and you're logged into the right account.`);
     answer(Object.keys(worker.secrets).map((name) => ({ name, type: "secret_text" })));

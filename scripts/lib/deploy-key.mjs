@@ -2,7 +2,7 @@
 // login) is encrypted with. Losing or replacing it makes those secrets unreadable for good, so anything unclear stops
 // the deploy. Nothing here prints the key or puts it in an error.
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseEnv, stripVTControlCharacters } from "node:util";
@@ -42,6 +42,19 @@ export function readLocalKey(root) {
   const path = join(root, ".env");
   const value = existsSync(path) ? parseEnv(readFileSync(path, "utf8"))[KEY_NAME]?.trim() : "";
   return value?.replace(/[\s,]/g, "") ? value : null;
+}
+
+/**
+ * Values that must never be shown or built in: keys and Cloudflare logins from the environment and from every local
+ * env file the build or Wrangler may load.
+ */
+export function localSecrets(root, env) {
+  const files = readdirSync(root).filter((name) => /^\.(?:env|dev\.vars)(?:\.|$)/.test(name));
+  const sources = [env, ...files.map((name) => parseEnv(readFileSync(join(root, name), "utf8")))];
+  const values = (names) => [...new Set(sources.flatMap((source) => names.flatMap((name) => source[name]?.split(",") ?? []))
+    // Anything shorter is no key, and hiding it would garble the output.
+    .map((value) => value.trim()).filter((value) => value.length > 15))];
+  return { keys: values([KEY_NAME]), logins: values(["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_KEY"]) };
 }
 
 /**

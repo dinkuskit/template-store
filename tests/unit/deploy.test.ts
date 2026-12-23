@@ -105,6 +105,10 @@ describe("a first deploy", () => {
       ["\"DINKUS_EMDASH_ADMIN_ENABLED\": \"1\"", `"EMDASH_ENCRYPTION_KEY": "${ONE}"`, "must not be in vars"],
       ["[\"EMDASH_ENCRYPTION_KEY\"]", "[]", "secrets.required"],
       ["\"LOADER\"", "\"OTHER\"", "LOADER"],
+      ["[\"nodejs_compat\"]", "[]", "nodejs_compat"],
+      ["\"2026-10-07\"", "\"2024-01-01\"", "compatibility_date"],
+      ["\"preview_urls\": false,", "\"d1_databases\": {},", "must be a list of bindings"],
+      ["\"preview_urls\": false,", "\"ratelimits\": [{ \"name\": \"RATE_LIMITER\", \"namespace_id\": \"1\" }],", "RATE_LIMITER"],
     ] as const) {
       writeFileSync(join(store.root, "wrangler.jsonc"), good.replace(from, to));
       const stop = await store.deploy();
@@ -122,9 +126,9 @@ describe("a first deploy", () => {
     expect((await store.deploy(["--yes"], subdomain(10000)))?.message).toContain("Could not read your workers.dev subdomain. Cloudflare said: No subdomain [code: 10000]");
     expect(created()).toEqual([]);
     const path = join(store.root, "wrangler.jsonc");
-    writeFileSync(path, readFileSync(path, "utf8").replace("\"vars\": {", "\"vars\": {\n\"EMDASH_SITE_URL\": \"https://shop.example.test\","));
+    writeFileSync(path, readFileSync(path, "utf8").replace("\"vars\": {", "\"vars\": {\n\"EMDASH_SITE_URL\": \"https://shop.example.test/\","));
     expect(await store.deploy(["--yes"], none)).toBeNull();
-    expect(said()).toContain("Your store is live: https://shop.example.test");
+    expect(said()).toContain("https://shop.example.test/_emdash/admin");
   });
 });
 
@@ -190,6 +194,25 @@ describe("another deploy", () => {
     store.changeAccount((state) => { state.silentDeploy = true; });
     expect((await store.deploy())?.message).toContain("without naming a new version");
     expect(said()).not.toContain("Your store is live");
+    for (const afterDeploy of ["absent", "unclear"]) {
+      lose("camp-shop");
+      store.forgetCalls();
+      store.changeAccount((state) => { state.silentDeploy = false; state.afterDeploy = afterDeploy; });
+      const stop = await store.deploy();
+      expect(stop?.message).toContain("The store was deployed to https://camp-shop.camp.workers.dev, but Cloudflare did not confirm");
+      expect(stop?.message).toContain("Back up EMDASH_ENCRYPTION_KEY");
+      expect(stop?.message).not.toContain("nothing was deployed");
+    }
+  });
+
+  it("names a store after its package, or asks for a name", async () => {
+    writeFileSync(join(store.root, "package.json"), JSON.stringify({ name: "@camp/My_Shop.v2" }));
+    await store.deploy(["--dry-run"]);
+    expect(said()).toContain("Worker   my-shop-v2");
+    for (const name of [undefined, "___"]) {
+      writeFileSync(join(store.root, "package.json"), JSON.stringify({ name }));
+      expect((await store.deploy(["--dry-run"]))?.message).toContain("Pass --name");
+    }
   });
 
   it("ignores Wrangler settings that would send the deploy somewhere else", async () => {
@@ -417,6 +440,8 @@ describe("a plugin installed from the Registry and also built in", () => {
     const stop = await store.deploy();
     expect(stop?.message).toContain(`DinkusKit Commerce (${COMMERCE})`);
     expect(stop?.message).toContain("KEEPING ITS DATA");
+    install(COMMERCE, "marketplace");
+    expect((await store.deploy())?.message).toContain("KEEPING ITS DATA");
     expect(deploys()).toEqual([]);
     // Uninstalled in the admin, the store's own copy takes over with a config row.
     install(COMMERCE, "config");
@@ -458,6 +483,11 @@ describe("the build output", () => {
       expect(stop?.message).toContain(problem);
     }
     expect(existsSync(join(store.root, "dist"))).toBe(false);
+    // A key in another env file the build loads counts too.
+    writeFileSync(join(store.root, ".env.local"), `EMDASH_ENCRYPTION_KEY=${TWO}\n`);
+    writeFileSync(join(store.root, "build.mjs"), build);
+    afterBuild("writeFileSync('dist/server/chunks/leak.mjs', readFileSync('.env.local', 'utf8'));");
+    expect((await store.deploy())?.message).toContain("contains EMDASH_ENCRYPTION_KEY");
     // A build that fails after writing the key is cleaned up as well.
     expect((await store.deploy(["--yes"], { env: { FAKE_BUILD_FAILS: "1" } }))?.message).toContain("The build failed");
     for (const path of store.projectFiles().filter((file) => file.includes("/dist/"))) expect(readFileSync(path, "utf8")).not.toContain(ONE);
