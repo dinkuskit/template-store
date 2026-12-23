@@ -32,7 +32,11 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["tests/unit/**/*.test.ts"],
+    projects: [
+      { extends: true, test: { name: "store", include: ["tests/unit/**/*.test.ts"] } },
+      // After the store's own tests: the first run builds real plugins, which would slow those past their time limits.
+      { extends: true, test: { name: "host", include: ["packages/host/tests/**/*.test.ts"], sequence: { groupOrder: 1 } } },
+    ],
     server: {
       deps: {
         inline: ["@astrojs/cloudflare", "@emdash-cms/cloudflare", "@dinkuskit/courier"],
