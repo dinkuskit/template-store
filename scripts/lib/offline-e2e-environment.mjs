@@ -55,8 +55,8 @@ export function validateOfflineE2EOptions({ root, profile, port }) {
 /**
  * The proof store mounts the paired Commerce Registry build (template-one-build-registry-20261031); the
  * shipping store mounts no Commerce at all and must fail closed. `resolve` finds the build: the inherited
- * DINKUS_PAIRED_COMMERCE_DIR (a checkout being developed), else the pin's prepared build, else none, which
- * the proof store refuses to start on.
+ * DINKUS_PAIRED_COMMERCE_DIR (a checkout being developed), else the installed npm release. Set empty it means
+ * none, which the proof store refuses to start on.
  */
 export function buildOfflineE2EEnvironment(inherited, options, resolve = resolvePairedCommerceDir, resolveReviews = resolvePairedReviewsDir) {
   const validated = validateOfflineE2EOptions(options);
@@ -70,7 +70,7 @@ export function buildOfflineE2EEnvironment(inherited, options, resolve = resolve
   if (validated.profile === "proof") {
     pairedCommerce = resolve({ [PAIRED_COMMERCE_DIR_ENV]: inherited?.[PAIRED_COMMERCE_DIR_ENV] }, validated.root) ?? "";
     if (!pairedCommerce) {
-      throw new Error("offline e2e proof store needs the paired Commerce Registry build; run pnpm prepare:commerce (or set DINKUS_PAIRED_COMMERCE_DIR)");
+      throw new Error("offline e2e proof store needs Commerce; unset DINKUS_PAIRED_COMMERCE_DIR or name a built checkout in it");
     }
   }
   // The proof store also mounts the pinned DinkusKit Reviews when it is built (pnpm prepare:reviews), for the

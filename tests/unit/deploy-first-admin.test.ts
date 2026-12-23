@@ -195,7 +195,9 @@ it("another deploy of that store keeps its data, its key and its readable settin
   expect(saved.status, saved.text).toBe(200);
   await running!.stop();
   const encrypted = () => rows("SELECT value FROM options WHERE value LIKE '%\"plugin-setting\"%'").map(({ value }) => JSON.parse(String(value)).kid);
-  expect(encrypted()).toEqual([sha256Kid(KEY)]);
+  // The mail password, and the proof key the store's own code gives the Commerce and Payments built into it.
+  expect(encrypted().length).toBeGreaterThan(0);
+  expect([...new Set(encrypted())]).toEqual([sha256Kid(KEY)]);
   expect(JSON.stringify(rows("SELECT value FROM options"))).not.toContain("synthetic-password");
   const content = () => rows("SELECT (SELECT count(*) FROM users) AS users, (SELECT count(*) FROM options) AS options, (SELECT count(*) FROM ec_products) AS products");
   const before = { config: readFileSync(join(checkout.store.root, "wrangler.jsonc"), "utf8"), worker: checkout.store.account().workers["camp-shop"], content: content() };

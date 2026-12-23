@@ -12,7 +12,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { commerceProfile } from "../../src/features/commerce-profile/profiles.mjs";
 import { PLAYGROUND_INSTALLED_PLUGIN_IDS } from "../../src/features/playground-plugins/registry-plugins.mjs";
-import { pairedCommerceDefaultDir, pairedCommercePin, pairedCommerceRuntimeId } from "./paired-commerce.mjs";
+import { pairedCommerceRuntimeId } from "./paired-commerce.mjs";
+import { publishedPluginDir } from "./store-plugins.mjs";
 
 export const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 // Probes are read-only. POST may be declared on a public route, but it is never sent.
@@ -292,26 +293,21 @@ function identityProblems(manifest, pinVersion, backend) {
   return problems;
 }
 
+/** The installed Commerce's own route manifest and code: the npm package, or a folder ACCESS_ROUTES_INSTALLED_ROOT names. */
 export function readInstalledCommerce(root, env = process.env) {
-  const pin = pairedCommercePin(root);
-  const runtimeId = pairedCommerceRuntimeId(env, root);
   const override = env.ACCESS_ROUTES_INSTALLED_ROOT;
-  const manifestPath = override
-    ? resolve(override, "route-manifest.json")
-    : resolve(pairedCommerceDefaultDir(pin, root), "dist/sandbox/route-manifest.json");
-  // The pin's own build; the playground's Commerce is another release.
-  const backendPath = override
-    ? resolve(override, "backend.js")
-    : [".tmp/registry-bundle/extracted/backend.js", "dist/sandbox/plugin.mjs"]
-      .map((file) => resolve(pairedCommerceDefaultDir(pin, root), file)).find((candidate) => existsSync(candidate));
-  if (!backendPath || !existsSync(manifestPath) || !existsSync(backendPath)) return null;
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const dir = override ? resolve(override) : publishedPluginDir("commerce", root);
+  const manifestPath = resolve(dir, "route-manifest.json");
+  const backendPath = resolve(dir, override ? "backend.js" : "plugin.mjs");
+  if (!existsSync(manifestPath) || !existsSync(backendPath)) return null;
   return {
-    manifest,
+    manifest: JSON.parse(readFileSync(manifestPath, "utf8")),
+    // What EmDash is told of the plugin's routes when the store mounts the package: the ones it really answers.
+    ...(override ? {} : { declared: JSON.parse(readFileSync(resolve(dir, "manifest.json"), "utf8")).routes }),
     backend: readFileSync(backendPath),
-    runtimeId,
-    // A pin no release has yet still builds as the version its own manifest names.
-    version: pin.tag?.slice(1) ?? manifest.artifact?.version,
+    runtimeId: pairedCommerceRuntimeId(env),
+    // The release the store pins, whatever the manifest itself says.
+    version: JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")).dependencies[COMMERCE_PACKAGE],
   };
 }
 
@@ -342,7 +338,7 @@ export function installedCommerceProbeRoutes(root, env = process.env) {
 
 export function pinnedCommerceDiscovery(root, env = process.env) {
   try {
-    const runtimeId = pairedCommerceRuntimeId(env, root);
+    const runtimeId = pairedCommerceRuntimeId(env);
     const ids = new Set([runtimeId]);
     for (const name of ["stable", "beta"]) {
       try {
@@ -389,11 +385,18 @@ export function pinnedPaymentsProbeRoutes() {
   return pinnedPaymentsDiscovery().routes;
 }
 
+/** Each route's name, methods and whether it is public, in one comparable text. An undeclared `public` stays undeclared. */
+const routeFacts = (routes) => JSON.stringify((Array.isArray(routes) ? routes : [])
+  .map((route) => [route?.name, [...(route?.methods ?? [])].sort(), route?.public ?? null]).sort(([left], [right]) => (String(left) < String(right) ? -1 : 1)));
+
 export function assessSuppliedCommerceManifest(supplied, installed) {
   const problems = [];
   if (!installed) problems.push("installed Commerce artifact is not available");
   if (!supplied?.artifact) problems.push("manifest has no artifact identity");
   if (Array.isArray(supplied?.routes) && supplied.routes.length === 0) problems.push("empty routes are not deployment authority");
+  if (installed?.declared && routeFacts(installed.manifest.routes) !== routeFacts(installed.declared)) {
+    problems.push("route manifest does not match the routes the installed Commerce declares");
+  }
   if (installed) {
     problems.push(...identityProblems(installed.manifest, installed.version, installed.backend));
     if (canonicalManifest(supplied) !== canonicalManifest(installed.manifest)) {

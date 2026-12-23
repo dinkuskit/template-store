@@ -221,7 +221,7 @@ export function removeDevVars(dist) {
   if (devVars(dist).length > 0) throw new DeployStop("Could not delete .dev.vars from dist. It holds your encryption key: delete it by hand. Nothing was deployed.");
 }
 
-async function build({ root, secrets, runner, prepareStep, buildStep, buildConfig, log }) {
+async function build({ root, secrets, runner, buildStep, buildConfig, log }) {
   const dist = join(root, "dist");
   const configPath = join(root, registryConfigPath);
   mkdirSync(dirname(configPath), { recursive: true });
@@ -236,11 +236,8 @@ async function build({ root, secrets, runner, prepareStep, buildStep, buildConfi
       rmSync(dist, { recursive: true, force: true });
     }
   }, async () => {
-    // Only the build itself gets the store's settings: preparing the sources needs none of them.
-    for (const [step, extraEnv] of [[prepareStep, {}], [buildStep, { ...registryBuildEnv({}, buildConfig), CLOUDFLARE_ENV: "" }]]) {
-      const { status } = await runner.run(step, { extraEnv, show: true });
-      if (status !== 0) throw new DeployStop("The build failed; see the lines above. Nothing was deployed.");
-    }
+    const { status } = await runner.run(buildStep, { extraEnv: { ...registryBuildEnv({}, buildConfig, { starter: true }), CLOUDFLARE_ENV: "" }, show: true });
+    if (status !== 0) throw new DeployStop("The build failed; see the lines above. Nothing was deployed.");
   });
   if (leaked) {
     throw new DeployStop(`The build output contained ${KEY_NAME} or a Cloudflare login, so it was deleted and nothing was deployed. Keep both out of the store's code.`);
@@ -273,7 +270,7 @@ const ownTerminal = (env) => (process.stdin.isTTY && process.stdout.isTTY && !en
 export async function runDeploy({
   argv, root, env = process.env, log = console.log, ask = askInTerminal, showSecret = ownTerminal(env), fetch = globalThis.fetch, spawn = spawnChild,
   wrangler = pinnedWrangler(root),
-  prepareStep = ["pnpm", "run", "prepare:sources"], buildStep = ["pnpm", "exec", "astro", "build"],
+  buildStep = ["pnpm", "exec", "astro", "build"],
 }) {
   const flags = options(argv);
   if (flags.help) return log(HELP);
@@ -370,7 +367,7 @@ export async function runDeploy({
 
   // 4. Build, then check the live store again right before the upload: minutes have passed.
   const buildConfig = checkedBuildConfig(readStoreConfig(root));
-  const serverDir = await build({ root, secrets, runner, prepareStep, buildStep, buildConfig, log });
+  const serverDir = await build({ root, secrets, runner, buildStep, buildConfig, log });
   await refuseDoublePlugins(cloudflare, serverDir);
   const databaseId = recordedId(buildConfig, DATABASE);
   const action = await keyAction({ localKey, cloudflare, workerKey: await readWorkerKey(cloudflare, name, databaseId), hasDatabase: true });

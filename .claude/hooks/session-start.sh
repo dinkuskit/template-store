@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepares a Claude Code cloud session for Template Store work: the .nvmrc
 # Node and packageManager pnpm, the sqlite3 CLI, a frozen lockfile install,
-# the pinned Commerce source, the pinned agent skills, and the Chromium build
+# the playground's Commerce source, the pinned agent skills, and the Chromium build
 # the locked Playwright expects. Local sessions are left alone. Every step is idempotent
 # and a failed step is reported, not fatal, so the session still starts and
 # can say what is missing.
@@ -92,12 +92,12 @@ else
   status+=("pnpm install --frozen-lockfile failed; see the hook output. Do not regenerate the lockfile to fix it.${github_deps:+ A 403 from codeload.github.com means the repository of a github: dependency is not attached to this session; start the session with ${github_deps} selected too.}")
 fi
 
-# The exact Commerce commit package.json pins, under ignored .artifacts/. Run
-# the script itself: pnpm would first re-check the install above.
+# The playground's Commerce release, for its tests, under ignored .artifacts/. The
+# store's own plugins are npm packages. Run the script itself: pnpm would first re-check the install above.
 if node scripts/prepare-source-deps.mjs >&2; then
-  status+=("Commerce source prepared at the package.json pin")
+  status+=("The playground's Commerce source prepared at the package.json pin")
 else
-  status+=("pnpm prepare:sources failed; typecheck, tests and builds need it")
+  status+=("pnpm prepare:sources failed; typecheck and the playground's tests need it")
 fi
 
 # Pinned GrillTrack and EmDash skills into the ignored .cursor/skills/.

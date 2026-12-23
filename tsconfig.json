@@ -3,24 +3,6 @@
   "compilerOptions": {
     "baseUrl": ".",
     "paths": {
-      "@dinkuskit/commerce": [
-        "./.artifacts/source-deps/commerce/src/index.ts"
-      ],
-      "@dinkuskit/commerce/features/checkout": [
-        "./.artifacts/source-deps/commerce/src/features/checkout/index.ts"
-      ],
-      "@dinkuskit/commerce/features/structured-data": [
-        "./.artifacts/source-deps/commerce/src/features/structured-data/index.ts"
-      ],
-      "@dinkuskit/commerce/features/feeds": [
-        "./.artifacts/source-deps/commerce/src/features/feeds/index.ts"
-      ],
-      "@dinkuskit/commerce/features/store-policies": [
-        "./.artifacts/source-deps/commerce/src/features/store-policies/index.ts"
-      ],
-      "@dinkuskit/commerce/features/orders": [
-        "./.artifacts/source-deps/commerce/src/features/orders/index.ts"
-      ],
       "@dinkuskit/playground-commerce": [
         "./.artifacts/source-deps/playground-commerce/src/index.ts"
       ],

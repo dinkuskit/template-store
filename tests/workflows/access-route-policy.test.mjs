@@ -7,13 +7,13 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { pairedCommercePin, pairedCommerceProfile, pairedCommerceRuntimeId } from "../../scripts/lib/paired-commerce.mjs";
+import { assessSuppliedCommerceManifest, readInstalledCommerce } from "../../scripts/lib/access-policy.mjs";
+import { pairedCommerceRuntimeId } from "../../scripts/lib/paired-commerce.mjs";
 
 const execFileAsync = promisify(execFile);
 const root = new URL("../..", import.meta.url);
 const repo = fileURLToPath(root);
-// A pin no release has yet has no version of its own; the installed artifact's manifest names one.
-const COMMERCE_VERSION = pairedCommercePin(repo).tag?.slice(1) ?? "0.9.0";
+const COMMERCE_VERSION = JSON.parse(await readFile(join(repo, "package.json"), "utf8")).dependencies["@dinkuskit/commerce"];
 
 function boundCommerceRoutes() {
   return [
@@ -47,10 +47,8 @@ async function writeInstalledCommerce(dir, { version, sha256, routes = boundComm
 }
 
 function installedCommerceEnv(dir) {
-  const pin = pairedCommercePin(repo);
   return {
     ...process.env,
-    DINKUS_COMMERCE_PROFILE: pairedCommerceProfile(pin),
     ACCESS_ROUTES_INSTALLED_ROOT: dir,
   };
 }
@@ -61,9 +59,10 @@ test("generated Access policy has no plugin wildcard and exposes only declared p
     encoding: "utf8",
   });
   const policy = JSON.parse(result.stdout);
-  assert.equal(policy.authority.kind, "source-pin");
-  assert.equal(policy.authority.deploymentReady, false);
-  assert.match(policy.authority.commerceSourceCommit, /^[0-9a-f]{40}$/u);
+  // The npm package the store runs, bound to its own bytes.
+  assert.equal(policy.authority.kind, "installed-manifest");
+  assert.equal(policy.authority.deploymentReady, true);
+  assert.equal(policy.authority.version, COMMERCE_VERSION);
   assert.equal(policy.wildcardPluginBypass, false);
   assert.deepEqual(policy.checkoutDisabled.bypasses, []);
   assert.deepEqual(policy.commerce.publicRoutes, [
@@ -77,6 +76,24 @@ test("generated Access policy has no plugin wildcard and exposes only declared p
   ]);
   assert.deepEqual(policy.payments.publicRoutes, []);
   assert.deepEqual(policy.undeclaredRoutes, []);
+});
+
+test("the npm Commerce's route manifest counts only while it says what the plugin itself declares", () => {
+  const installed = readInstalledCommerce(repo, {});
+  const problems = (change) => {
+    const manifest = structuredClone(installed.manifest);
+    change(manifest.routes);
+    const decision = assessSuppliedCommerceManifest(manifest, { ...installed, manifest });
+    assert.equal(decision.deploymentReady, decision.problems.length === 0);
+    return decision.problems;
+  };
+  assert.deepEqual(problems(() => {}), []);
+  const mismatch = ["route manifest does not match the routes the installed Commerce declares"];
+  const admin = (routes) => routes.find(({ name }) => name === "admin");
+  for (const change of [
+    (routes) => { routes.pop(); }, (routes) => { admin(routes).public = true; }, (routes) => { delete admin(routes).public; },
+    (routes) => { admin(routes).methods = ["GET"]; }, (routes) => { routes.push({ name: "extra", path: "/_emdash/api/plugins/dinkus-commerce/extra", methods: ["GET"], public: true }); },
+  ]) assert.deepEqual(problems(change), mismatch);
 });
 
 test("check mode fails closed when an upstream route is undeclared", async () => {
@@ -726,7 +743,7 @@ test("a commerce manifest is deployment authority only when it matches the insta
     const installed = join(dir, "installed");
     await writeInstalledCommerce(installed);
     const env = installedCommerceEnv(installed);
-    const runtimeId = pairedCommerceRuntimeId(env, repo);
+    const runtimeId = pairedCommerceRuntimeId(env);
     const manifestPath = join(installed, "route-manifest.json");
     const matched = await execFileAsync(process.execPath, [
       "scripts/verify-access-routes.mjs",

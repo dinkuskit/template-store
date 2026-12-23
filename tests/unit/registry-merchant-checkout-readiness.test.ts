@@ -341,14 +341,14 @@ describe("acquireGuestCheckoutAdmission end-to-end admission gate", () => {
     expect(admission).toBeNull();
   });
 
-  it("stays closed when plugin settings schema is absent (unconfigured)", async () => {
+  it("lets Commerce's own routes decide when it has no Registry manifest, as when the store's config mounts it", async () => {
     const request = new Request(`${SITE}/cart`);
-    const runtime = createValidRuntime({
-      getRuntimePluginSettingsSchema: () => null,
-    });
+    const mounted = createValidRuntime({ getRuntimePluginSettingsSchema: () => null });
+    expect((await acquireGuestCheckoutAdmission({ runtime: mounted, request }))?.pluginId).toBe(COMMERCE_REGISTRY_RUNTIME_ID);
 
-    const admission = await acquireGuestCheckoutAdmission({ runtime, request });
-    expect(admission).toBeNull();
+    // Without routes to look at, a missing manifest still means there is no Commerce.
+    const { getPluginRouteMeta: _routes, ...unknown } = mounted;
+    expect(await acquireGuestCheckoutAdmission({ runtime: unknown, request })).toBeNull();
   });
 
   it("stays closed when any checkout POST route is missing from runtime metadata", async () => {

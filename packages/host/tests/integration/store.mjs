@@ -1,9 +1,9 @@
 /*
- * One real store: EmDash 1.7.1's runtime on Node's SQLite with the merged Commerce, Payments and Ship plugins, built as
- * the Registry ships them, in EmDash's workerd sandbox. HTTP requests pass EmDash's own auth middleware and routes. The
+ * One real store: EmDash 1.7.1's runtime on Node's SQLite with the Commerce and Payments npm releases a store runs, and
+ * Ship built as the Registry ships it, in EmDash's workerd sandbox. HTTP requests pass EmDash's own auth middleware and routes. The
  * host reaches the store through the real `withEmDashRuntime`, fed the modules an Astro build would make.
  *
- * Stand-ins, and only these: Stripe and Authorize.net (Payments' own test doubles, from the pinned commit), hosted Ship
+ * Stand-ins, and only these: Stripe and Authorize.net (Payments' own test doubles, from its release), hosted Ship
  * and its passes, public DNS and Astro's session store. Any other address fails the call and is kept in `elsewhere`.
  */
 import { randomBytes } from "node:crypto";

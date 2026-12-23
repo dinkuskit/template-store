@@ -12,12 +12,13 @@ Puts your store live on your own Cloudflare account. Write `pnpm run deploy`: pl
 4. On a store without an account it prints a one-time link, only in your terminal. Paste it into your browser's address
    bar to make the first admin account. Until then the Worker answers 403 for the admin, setup and sign-in addresses
    (`DINKUS_BOOTSTRAP_TOKEN`).
-5. A plugin built into the Worker must not also be installed from the Registry. The deploy stops and says which one to
-   uninstall, keeping its data.
+5. It builds Commerce, Payments and Email into the Worker from the npm versions `package.json` pins. A plugin built in
+   must not also be installed from the Registry: the deploy stops and says which one to uninstall, keeping its data. The
+   built-in one then uses that data, because it has the same id.
 
 ### Take payments
 
-1. In the admin, install Commerce and Payments, and Ship if you use it.
+1. Commerce and Payments are already there. If you use Ship, install it in the admin.
 2. On **Store > Payment settings**, paste your own Stripe key or Authorize.net keys. Payments sets up the provider's
    notices at `/webhooks/payments/stripe` or `/webhooks/payments/authorize-net` on your store.
 3. Signed in, open `/_emdash/api/dinkus/health`. `checkoutOpen` should be `true`. If not, `banners` says what to fix.
@@ -25,9 +26,8 @@ Puts your store live on your own Cloudflare account. Write `pnpm run deploy`: pl
 Checkout, payments and refunds go straight to Stripe or Authorize.net. No `dinkuskit.com` address is involved. The Worker's
 one-minute cron trigger finds a payment whose notice got lost and whose shopper never came back, so keep it.
 
-**Don't deploy this version yet over a store that takes payments today.** It needs releases of Commerce and Payments that
-are merged but not published. With the released ones checkout stays closed. When you do update, let open checkouts finish
-first ([why](docs/implementation/host-checkout.md#for-the-owner)).
+**Before you deploy this version over a store that takes payments today**, let its open checkouts finish
+([why](docs/implementation/host-checkout.md#for-the-owner)). It runs pre-releases of Commerce and Payments.
 
 ### Other ways to build
 
@@ -41,7 +41,9 @@ This repository does not change a store's live Cloudflare Access applications.
 ## Rule
 
 These rules are for a store that keeps `/_emdash*` behind Cloudflare Access. If Access covers the whole hostname, the two
-payment notice addresses above need an exact `POST` bypass each, or Stripe and Authorize.net can't reach the store.
+payment notice addresses above need an exact `POST` bypass each, or Stripe and Authorize.net can't reach the store. If your
+order emails show a logo, `/_emdash/api/plugins/r_u4r5iuhb2q7onxac/logo` needs an exact `GET` bypass too: a customer's mail
+app fetches it. The checklist below covers Commerce and Payments, not Email.
 
 1. With `PAYMENTS_UNAVAILABLE=1` (the shipping default), keep all of
    `/_emdash*` behind Access. There are no exceptions, and nothing needs to be
@@ -119,25 +121,20 @@ fragments are rejected before any request. `DELETE`, `PUT`, and `PATCH` are
 refused. A route declared as `POST` is probed with `GET`, so the verifier
 stays read-only.
 
-## Source preview (not deployment authority)
+## The built-in Commerce
 
 ```sh
 pnpm verify:access-routes
 node scripts/verify-access-routes.mjs --format=markdown
 ```
 
-The checker reads Commerce's pinned source checkout
-(`.artifacts/source-deps/commerce`, prepared from `package.json`
-`dinkuskit.sourcePins.commerce`), not the Commerce artifact a store has
-installed. Its output is a review preview: it reports
-`authority.kind: "source-pin"`, the exact source commit, and
-`authority.deploymentReady: false`. A source pin can differ from what a store
-runs, so this output must not be applied as live Access rules. Checkout-on
-Access exceptions wait for the installed Commerce route manifest with an
-immutable artifact identity and digest (dinkuskit/commerce#79), matched to the
-store's installed release.
+Without `--commerce-manifest` the checker reads the route manifest of the
+installed `@dinkuskit/commerce` package, which is the Commerce a deployed store
+runs, and binds it to that package's version, bytes and digest. It reports
+`authority.kind: "installed-manifest"`. A store that installs another Commerce
+from the Registry needs that one's manifest instead.
 
-Preview from the current pin (review only):
+Routes of the current release:
 
    - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public` (`GET`)
    - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public/item` (`GET`)
@@ -149,9 +146,8 @@ Preview from the current pin (review only):
    Commerce also declares `checkout/guest/start` public. The store's Worker
    refuses it, so it needs no bypass: checkout starts only on `/checkout`.
 
-   These are generated from `src/plugin.ts` and its route-id exports; the list
-   above is only a review snapshot. The script fails if the source exposes a
-   route without an explicit public/admin declaration.
+   The list above is only a review snapshot. The script fails if the package
+   declares a route without saying whether it is public.
 Payments publishes no public plugin route. Its provider notices arrive at the
 store's own `/webhooks/payments/stripe` and `/webhooks/payments/authorize-net`,
 outside `/_emdash`. A route manifest for them can go through the same checker:
@@ -173,7 +169,13 @@ service's `/webhooks/stripe` and `/webhooks/authorize-net/<site-id>`. Every
 public Payments route must declare exactly `auth: "provider-signature"`.
 Anything else is listed as refused and fails `--check`.
 
-Commerce route ids and declarations are read with the pinned TypeScript
+### Previewing a Commerce checkout (not deployment authority)
+
+`ACCESS_ROUTES_COMMERCE_ROOT` names a Commerce source checkout to preview
+instead. The output says `authority.kind: "source-pin"` and
+`authority.deploymentReady: false`, and must not be applied as live Access rules.
+
+Its route ids and declarations are read with the pinned TypeScript
 parser, not regular expressions or source evaluation. The supported subset is
 the top-level `plugin` object default-exported from `src/plugin.ts`, with
 identifier or quoted route keys, computed keys from named imported string
@@ -191,10 +193,8 @@ content, and never executes source or implements general JavaScript semantics.
 Ambiguous or unsupported bindings fail closed rather than letting an unrelated
 module determine the emitted path.
 
-`verify:access-routes` is intentionally fail-closed against the current
-Commerce pin until upstream issue #79 adds the missing admin declaration and
-published route manifest. This is a release prerequisite, not permission to
-interpret an undeclared route as public. The policy checker audits only the
+`verify:access-routes` fails closed when the package has no route manifest, or
+one that does not match its bytes. The policy checker audits only the
 actual deployment-policy inputs at the repository root: `DEPLOY.md`,
 `wrangler.jsonc` and `wrangler.playground.jsonc`. It rejects concrete named-plugin wildcard paths (for
 example, a named plugin followed by `/*`); tests, proof, and source fixtures

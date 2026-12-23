@@ -50,16 +50,19 @@ outputs must be original and public-safe.
   a paired clean install; source aliases prove only development integration.
 - Commerce runs one build here, the Registry (sandboxed) one, everywhere
   (GrillTrack `template-one-build-registry-20261031`): local dev, the hosted
-  demo and the browser tests mount the pinned Commerce's Registry bundle through
-  EmDash's `sandboxed: [...]` (`scripts/lib/paired-commerce.mjs`,
-  `DINKUS_PAIRED_COMMERCE_DIR`). Commerce's native copy and
+  demo and the browser tests mount it through EmDash's `sandboxed: [...]`.
+  Commerce, Payments and Email are the exact npm releases `package.json` pins,
+  mounted by default on Node and Cloudflare under their Registry ids
+  (`scripts/lib/store-plugins.mjs`); a store's dev, build and deploy fetch no
+  plugin source from GitHub. `DINKUS_PAIRED_COMMERCE_DIR` names a developer's own
+  build, and set empty it mounts none, as `build:registry` does. Commerce's native copy and
   `DINKUS_CATALOG_PROFILE=native-development` are retired.
 - Browser identity/quantity persistence is untrusted intent/cache, never a
   price, stock, checkout or order backend.
 - EmDash owns human-authored composition and merchandising content. Commerce
   owns catalog identity, managed-stock state, and unmanaged manual availability.
   Inventory owns stock identity, quantities, locations, mutations, and receipts.
-- Pre-release Dinkus dependencies stay pinned to exact commits. Source-entry
+- Pre-release Dinkus dependencies stay pinned to exact npm versions or commits. Source-entry
   aliases are temporary dogfood mechanics, not release compatibility claims.
 - The local proof adapter supplies disposable storage mechanics only. It is not
   a production stock ledger, Cloudflare adapter, or fallback inventory system.
@@ -109,7 +112,8 @@ Registry rule.
   runs beside. One failing never stops the next.
 - The playground is the exception. It runs released plugins
   (`dinkuskit.playgroundPlugins`) in each visitor's store and pays through the
-  hosted Payments service. The store's pins are `dinkuskit.sourcePins`; moving
+  hosted Payments service. The store's pins are its npm dependencies;
+  `dinkuskit.sourcePins` is only the source its tests take stand-ins from; moving
   one never moves the other.
 
 See [checkout through the host](docs/implementation/host-checkout.md).
@@ -147,7 +151,7 @@ once before closeout after targeted checks pass. A change to checkout, the host,
 the Worker or the public boundary also needs `pnpm verify:host-checkout`: the
 built Worker with Commerce, Payments and Ship in real workerd on D1. Browser proof
 must exercise desktop Chromium and a mobile viewport. The proof store runs the pinned Commerce's Registry
-build (`pnpm prepare:commerce` first; `bin/verify-web` does it): its product
+build, the npm release: its product
 checks go through Commerce's own routes (the product panel, the private
 `catalog` route, `catalog-items/set-on-sale`, the public reads). The explicit
 development integration profile observes the managed `8 -> 5 -> 8` Inventory
@@ -191,7 +195,7 @@ nvm's Node ahead of `/exec-daemon` on `PATH` with
 `export PATH="$HOME/.nvm/versions/node/v24.22.0/bin:$PATH"`. In Claude Code
 cloud sessions the environment supplies that Node and pnpm, and
 `.claude/hooks/session-start.sh` installs dependencies from the lockfile, the
-pinned Commerce source, the pinned agent skills and the Playwright browser,
+playground's Commerce source, the pinned agent skills and the Playwright browser,
 then reports anything missing; read that report before running project
 scripts. A checkout last installed under Node 22 needs `pnpm rebuild` after switching
 to Node 24, because `pnpm install --frozen-lockfile` leaves better-sqlite3 built

@@ -94,8 +94,8 @@ jobs:
           node-version-file: '.nvmrc'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The built site mounts the pinned Commerce's Registry build; its fetch and build are
-      # kept per Commerce commit, so only a pin change rebuilds it.
+      # The store's plugins are npm packages. The playground's Commerce release, which its tests run, and Reviews
+      # are fetched and built once per pin, so only a change to package.json rebuilds them.
       - if: needs.plan.outputs.browser == 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
@@ -149,15 +149,12 @@ jobs:
         run: pnpm install --frozen-lockfile
       - if: needs.plan.outputs.browser == 'true'
         uses: ./.github/actions/setup-chromium
-      # The browser tests' proof store runs the pinned Commerce's Registry build; its fetch and build are
-      # kept per Commerce commit, so only a pin change rebuilds it.
+      # The proof store's Commerce, Payments and Email are npm packages; only Reviews is fetched and built, once per pin.
       - if: needs.plan.outputs.browser == 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
-          path: |
-            .artifacts/paired-commerce
-            .artifacts/paired-reviews
-          key: paired-plugins-${{ hashFiles('package.json') }}-${{ runner.os }}
+          path: .artifacts/paired-reviews
+          key: paired-reviews-${{ hashFiles('package.json') }}-${{ runner.os }}
       - if: needs.plan.outputs.browser == 'true'
         run: bin/verify-web browser
         env:
@@ -173,8 +170,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
-  # Checkout on the store as Cloudflare runs it: the real Worker build with the pinned Commerce, Payments and Ship, in
-  # workerd on D1, paid through stand-ins for Stripe and Authorize.net, on desktop and phone (tests/host-checkout).
+  # Checkout on the store as Cloudflare runs it: the real Worker build with the npm Commerce, Payments and Email and
+  # the pinned Ship, in workerd on D1, paid through stand-ins for Stripe and Authorize.net, on desktop and phone (tests/host-checkout).
   # Nothing is deployed and no account is used.
   host-checkout:
     name: Host checkout

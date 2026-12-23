@@ -19,9 +19,10 @@ Shoppers pay with your own Stripe or Authorize.net account: paste its keys on
 **Store > Payment settings**. Checkout, payments and refunds never go through a
 `dinkuskit.com` address. The store's own code carries the messages between
 Commerce, Payments and Ship ([`packages/host`](packages/host/README.md),
-[how checkout works](docs/implementation/host-checkout.md)). It needs releases
-of Commerce and Payments that are merged but not published yet; until then
-checkout stays closed and `/_emdash/api/dinkus/health` says why.
+[how checkout works](docs/implementation/host-checkout.md)). Commerce, Payments
+and Email come with the store, as the exact npm releases `package.json` pins.
+Checkout stays closed until your keys are saved; `/_emdash/api/dinkus/health`
+says why.
 
 Org direction: [Vision](https://github.com/dinkuskit/.github/blob/main/VISION.md)
 and [Roadmap](https://github.com/dinkuskit/.github/blob/main/ROADMAP.md).
@@ -161,36 +162,43 @@ pnpm verify
 pnpm dev
 ```
 
-Commerce runs one build here, the Registry (sandboxed) one, as every store
-installs it (GrillTrack `template-one-build-registry-20261031`). `pnpm dev`
-mounts the pinned Commerce's Registry bundle through EmDash's `sandboxed: [...]`
-and its workerd runner (`astro dev` hands it to Miniflare), once
-`pnpm prepare:commerce` has fetched and built that pin under
-`.artifacts/paired-commerce/<commit>` (about two minutes, once per pin). This
-is EmDash's documented plugin loop: build the plugin, run the site. To work on
-Commerce itself, build it in its own checkout (`npm run build`) and point the
-store at it:
+Commerce runs one build here, the Registry (sandboxed) one (GrillTrack
+`template-one-build-registry-20261031`). `pnpm dev`, `pnpm run deploy` and the
+tests mount Commerce, Payments and Email from their npm packages through
+EmDash's `sandboxed: [...]`; `astro dev` hands them to Miniflare. Nothing is
+cloned or built for them. To update one, change its version in `package.json`
+and deploy again, never the Registry button in the admin.
+
+`pnpm dev` keeps the store in `.artifacts/dev` between runs. Only
+`pnpm dev:reset` deletes it.
+
+`.env` may hold `DINKUS_STOREFRONT_PROFILE`, `EMDASH_SITE_URL` and
+`DINKUS_EMAIL_FROM` beside `EMDASH_ENCRYPTION_KEY`. A value already set in the
+shell wins, and `pnpm run deploy` takes these from `wrangler.jsonc` instead.
+
+To work on Commerce itself, build it in its own checkout (`npm run build`) and
+point the store at it:
 
 ```bash
 DINKUS_PAIRED_COMMERCE_DIR=../commerce pnpm dev
 ```
 
-`pnpm dev` mounts Commerce alone, so its checkout stays closed. To try payments,
-also name a folder with the plugin CLI's build of Payments (and of Ship) in
-`DINKUS_PAIRED_PAYMENTS_DIR` and `DINKUS_PAIRED_SHIP_DIR`.
+`DINKUS_PAIRED_PAYMENTS_DIR` does the same with a folder holding the plugin CLI's
+build of Payments. `DINKUS_PAIRED_SHIP_DIR` adds such a build of Ship, which a
+store otherwise installs from the Registry.
 `pnpm verify:host-checkout` proves the whole checkout on the built Worker with
 stand-ins for Stripe and Authorize.net.
 
-For a disposable local demo on a fresh database, run:
+For a local demo store, run:
 
 ```bash
+pnpm dev:reset   # only for a new one: deletes .artifacts/dev
 pnpm dev:fresh
 ```
 
-This removes `.artifacts/dev`, prepares the pinned sources and the Commerce
-Registry bundle, and starts `astro dev` on the proof storefront profile, which
-seeds the demo catalog through the installed Commerce's own routes on the first
-signed-in request: open `/_emdash/admin` once and the shop fills.
+`dev:fresh` starts `astro dev` on the proof storefront profile, which seeds the
+demo catalog through Commerce's own routes on the first signed-in request: open
+`/_emdash/admin` once and the shop fills. It deletes nothing itself.
 `DINKUS_CATALOG_PROFILE=native-development`, the retired native copy, is
 refused.
 
@@ -282,10 +290,9 @@ is approved. Wrangler deploys the build's generated
 `dist/server/wrangler.json` (from `wrangler.playground.jsonc`, whose `main`
 stays `src/playground-worker.ts` so the Astro build can resolve it).
 
-The Dinkus packages are pre-release exact Git pins. `pnpm dev`, `pnpm build:registry`,
-and the verifiers prepare Commerce's exact source in an ignored checkout, then
-resolve Commerce and Inventory through their package-root source entries because
-neither has an installable release yet. See
+Commerce, Payments, Email and Courier are exact npm versions, resolved through
+their packages. Inventory, off in every store, is still an exact Git pin resolved
+through its source entry because it has no installable release yet. See
 [`docs/implementation/managed-product-availability.md`](docs/implementation/managed-product-availability.md)
 and
 [`docs/implementation/unmanaged-product-sellability.md`](docs/implementation/unmanaged-product-sellability.md).

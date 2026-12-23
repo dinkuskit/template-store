@@ -8,7 +8,7 @@
  * that visitor's cookie. Pass --no-build to reuse this checkout's current playground build.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   buildPlaygroundWorker,
@@ -16,7 +16,8 @@ import {
   startPlaygroundVisitor,
   startPlaygroundWorker,
 } from "./lib/playground-worker-proof.mjs";
-import { pairedCommerceRuntimeId, playgroundCommerceRuntimeId } from "./lib/paired-commerce.mjs";
+import { commerceProfile } from "../src/features/commerce-profile/profiles.mjs";
+import { pairedCommercePin, pairedCommerceProfile, playgroundCommercePin, playgroundCommerceRuntimeId } from "./lib/paired-commerce.mjs";
 
 // This checkout's playground installs Commerce under the pin's package (or DINKUS_COMMERCE_PROFILE); the earlier
 // build keeps its own native id below.
@@ -47,8 +48,11 @@ try {
   if (!existsSync(join(worktree, "dist/server/wrangler.json"))) throw new Error("the earlier playground did not build");
 
   const beforeUsesRegistryCommerce = existsSync(join(worktree, ".artifacts/playground-plugins/commerce/package/manifest.json"));
+  // Until the playground had a pin of its own, it ran the store's.
+  const { dinkuskit: beforePins } = JSON.parse(readFileSync(join(worktree, "package.json"), "utf8"));
+  const beforePin = beforePins.playgroundPlugins?.commerce ? playgroundCommercePin : pairedCommercePin;
   const beforeCommerceId = beforeUsesRegistryCommerce
-    ? pairedCommerceRuntimeId({}, worktree)
+    ? commerceProfile(pairedCommerceProfile(beforePin(worktree))).runtimeId
     : "dinkus-commerce";
   let server = await startPlaygroundWorker({ name: "cutover-before", port, persistTo, vars: {}, buildDir: join(worktree, "dist/server") });
   const before = await startPlaygroundVisitor(server.base, "203.0.113.70", server.output);

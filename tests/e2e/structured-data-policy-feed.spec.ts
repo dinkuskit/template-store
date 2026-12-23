@@ -5,7 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 import {
   buildProductJsonLd,
   buildProductPreviewJsonLd,
-} from "../../.artifacts/source-deps/commerce/src/features/structured-data/index.ts";
+} from "@dinkuskit/commerce/features/structured-data";
 import { COMMERCE_API, catalogOp, listCatalog, openProductsList, setStockStatus } from "./helpers/product-page";
 
 const HOSTILE = "</script><script>alert(1)</script>";

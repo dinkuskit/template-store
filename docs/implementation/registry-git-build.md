@@ -42,7 +42,7 @@ printed. A subsequent source change deliberately fails until the expected full
 SHA is updated after review. Local builds outside Workers CI retain their
 existing behavior and do not acquire a new Git requirement.
 
-`build:registry` prepares the pinned source dependency, validates the inputs
+`build:registry` fetches no plugin source: it validates the inputs
 below, writes ignored `runs/registry/wrangler.jsonc`, and builds with that exact
 config. It forces the shipping profile, Inventory/proof mode off, LOADER on,
 and a shared build/runtime site origin. Missing inputs fail before a build;

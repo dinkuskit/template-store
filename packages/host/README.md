@@ -4,7 +4,7 @@ The store Worker's own code between the DinkusKit plugins on an EmDash store. Co
 each other; this package carries every message between them, over private plugin routes that refuse anyone signed in.
 
 **Status:** not published. This repository's store uses it ([how](../../docs/implementation/host-checkout.md)). Tested
-against real EmDash 1.7.1 with the merged Commerce, Payments and Ship plugins, on SQLite and, as the built store, on D1
+against real EmDash 1.7.1 with the npm Commerce and Payments and the pinned Ship, on SQLite and, as the built store, on D1
 in local workerd. Stripe, Authorize.net and hosted Ship are stand-ins. Not run on a deployed Worker or production D1.
 
 ## Use it

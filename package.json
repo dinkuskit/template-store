@@ -15,11 +15,13 @@
     "sourcePins": {
       "commerce": {
         "repository": "https://github.com/dinkuskit/commerce.git",
-        "commit": "7a012546f3042decc49a98f2d2cc3f4beae3934d"
+        "tag": "v0.10.0-beta.2",
+        "commit": "1931550d668d7ee5a2822bdea075ec6f311e89fb"
       },
       "payments": {
         "repository": "https://github.com/dinkuskit/payments.git",
-        "commit": "129108c3a11de7db22a1ab82faa609c6e535f71e"
+        "tag": "v0.7.0-beta.2",
+        "commit": "2a7c246a27508a984b49286b3165efa5599b6083"
       },
       "ship": {
         "repository": "https://github.com/dinkuskit/ship.git",
@@ -50,19 +52,17 @@
   },
   "scripts": {
     "prepare:sources": "node scripts/prepare-source-deps.mjs && node scripts/prepare-playground-plugins.mjs",
-    "prepare:commerce": "node scripts/prepare-paired-commerce.mjs",
     "prepare:reviews": "node scripts/prepare-paired-reviews.mjs",
-    "predev": "pnpm prepare:sources && pnpm prepare:commerce",
     "dev": "astro dev",
     "dev:fresh": "bash scripts/dev-fresh.sh",
     "dev:reset": "rm -rf .artifacts/dev",
     "deploy": "node scripts/deploy.mjs",
-    "build:registry": "pnpm prepare:sources && node scripts/build-registry.mjs",
-    "pretypecheck": "pnpm prepare:sources",
+    "build:registry": "node scripts/build-registry.mjs",
+    "pretypecheck": "node scripts/prepare-source-deps.mjs",
     "typecheck": "astro check",
     "pretest": "pnpm prepare:sources",
     "test": "vitest run",
-    "pretest:e2e": "pnpm prepare:sources",
+    "pretest:e2e": "pnpm prepare:reviews",
     "test:e2e": "playwright test",
     "audit:features": "node scripts/check-features.mjs",
     "verify:media-mapping": "node scripts/verify-media-mapping.mjs",
@@ -74,17 +74,20 @@
     "verify:full": "bin/verify-web full",
     "verify": "bin/verify-web full",
     "verify:paired-product-on-sale": "node scripts/verify-paired-product-on-sale.mjs",
-    "verify:access-routes": "pnpm prepare:sources && node scripts/verify-access-routes.mjs --check",
+    "verify:access-routes": "node scripts/verify-access-routes.mjs --check",
     "access:bypasses": "node scripts/verify-access-routes.mjs --format=checklist",
-    "verify:host-checkout": "pnpm prepare:sources && node scripts/verify-host-checkout.mjs"
+    "verify:host-checkout": "node scripts/verify-host-checkout.mjs"
   },
   "dependencies": {
     "@astrojs/cloudflare": "14.1.7",
     "@astrojs/node": "11.0.2",
     "@astrojs/react": "6.0.1",
-    "@dinkuskit/courier": "github:dinkuskit/courier#f0920819b2bc32d2d57ca4a034f8d643153accef",
+    "@dinkuskit/commerce": "0.10.0-beta.2",
+    "@dinkuskit/courier": "0.2.1",
+    "@dinkuskit/email": "0.2.1",
     "@dinkuskit/host": "workspace:*",
     "@dinkuskit/inventory": "github:dinkuskit/inventory#5889c7d59398376da51ac400d5c1f1214aba2c6b",
+    "@dinkuskit/payments": "0.7.0-beta.2",
     "@emdash-cms/cloudflare": "1.7.1",
     "astro": "7.1.3",
     "emdash": "1.7.1",

@@ -75,7 +75,7 @@ test("pins proof to its own disposable database and upload root, on the paired C
   assert.equal(env.DINKUS_PAIRED_COMMERCE_DIR, "/workspace/commerce-build");
   // A developer's own Commerce checkout is honored; a missing build stops the proof store before it starts.
   assert.equal(buildOfflineE2EEnvironment({ DINKUS_PAIRED_COMMERCE_DIR: "/workspace/my-commerce" }, { root, profile: "proof", port: 4637 }, pairedCommerce, pairedReviews).DINKUS_PAIRED_COMMERCE_DIR, "/workspace/my-commerce");
-  assert.throws(() => buildOfflineE2EEnvironment({}, { root, profile: "proof", port: 4637 }, () => null, pairedReviews), /pnpm prepare:commerce/);
+  assert.throws(() => buildOfflineE2EEnvironment({}, { root, profile: "proof", port: 4637 }, () => null, pairedReviews), /needs Commerce/);
   // The proof store runs the paired Reviews when it is built, a developer's own build when named, and none
   // otherwise: a store that has not installed Reviews.
   assert.equal(env.DINKUS_PAIRED_REVIEWS_DIR, "/workspace/reviews-build");

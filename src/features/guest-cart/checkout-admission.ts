@@ -183,7 +183,7 @@ export function resolveGuestCheckoutAdmission(input: {
   ) {
     return null;
   }
-  if (!hasInstalledGuestCheckoutRoutes(input.runtime, false)) return null;
+  if (!hasInstalledGuestCheckoutRoutes(input.runtime)) return null;
   return {
     pluginId: COMMERCE_REGISTRY_RUNTIME_ID,
     routes: SUPPORTED_GUEST_CHECKOUT_ROUTES,
@@ -191,23 +191,22 @@ export function resolveGuestCheckoutAdmission(input: {
   };
 }
 
-function hasInstalledGuestCheckoutRoutes(runtime: RuntimeGuestCheckoutMetadata, inStore: boolean): boolean {
-  // A Registry install has a Registry manifest; the playground installs Commerce's Registry build in the
-  // visitor's store under the same id (template-one-build-registry-20261031), without one.
-  if (
-    !inStore &&
-    typeof runtime.getRuntimePluginSettingsSchema === "function" &&
-    runtime.getRuntimePluginSettingsSchema(COMMERCE_REGISTRY_RUNTIME_ID) === null
-  ) {
-    return false;
-  }
+/**
+ * Whether the store has Commerce's guest checkout routes, as far as this request's runtime can tell. A signed-in
+ * person's runtime knows every plugin's routes, however it got into the store (its config, the Registry or the
+ * playground), so those alone decide: each must be public and take POST. The settings schema can't: EmDash has one only
+ * for a Registry install and answers null for a plugin the config mounts. An anonymous visitor's runtime carries neither,
+ * and its public dispatcher checks each route itself.
+ */
+function hasInstalledGuestCheckoutRoutes(runtime: RuntimeGuestCheckoutMetadata): boolean {
   if (typeof runtime.getPluginRouteMeta === "function") {
-    for (const route of SUPPORTED_GUEST_CHECKOUT_ROUTES) {
-      const metadata = runtime.getPluginRouteMeta(COMMERCE_REGISTRY_RUNTIME_ID, route);
-      if (!metadata?.public || !metadata.methods?.some((method) => method.toUpperCase() === "POST")) return false;
-    }
+    return SUPPORTED_GUEST_CHECKOUT_ROUTES.every((route) => {
+      const metadata = runtime.getPluginRouteMeta!(COMMERCE_REGISTRY_RUNTIME_ID, route);
+      return metadata?.public === true && metadata.methods?.some((method) => method.toUpperCase() === "POST") === true;
+    });
   }
-  return true;
+  return typeof runtime.getRuntimePluginSettingsSchema !== "function" ||
+    runtime.getRuntimePluginSettingsSchema(COMMERCE_REGISTRY_RUNTIME_ID) !== null;
 }
 
 /** Existing capabilities reach Commerce's fresh start/status validation without
@@ -215,11 +214,14 @@ function hasInstalledGuestCheckoutRoutes(runtime: RuntimeGuestCheckoutMetadata, 
  * Commerce still validates the capability, configuration, binding and attempt. */
 export function canDispatchInstalledGuestCheckout(
   context: InstalledCheckoutReadinessContext,
-  { inStore = false }: { inStore?: boolean } = {},
 ): boolean {
-  return Boolean(context.runtime &&
-    typeof context.runtime.handlePublicPluginApiRoute === "function" &&
-    hasInstalledGuestCheckoutRoutes(context.runtime, inStore));
+  try {
+    return Boolean(context.runtime &&
+      typeof context.runtime.handlePublicPluginApiRoute === "function" &&
+      hasInstalledGuestCheckoutRoutes(context.runtime));
+  } catch {
+    return false;
+  }
 }
 
 /**

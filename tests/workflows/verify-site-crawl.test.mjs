@@ -1,31 +1,21 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
-import { registerHooks } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
-import { pairedCommercePin, pairedCommerceProfile, pairedCommerceRuntimeId } from "../../scripts/lib/paired-commerce.mjs";
+import { buildGoogleMerchantFeed, buildMetaCatalogFeed } from "@dinkuskit/commerce/features/feeds";
+import { pairedCommerceRuntimeId } from "../../scripts/lib/paired-commerce.mjs";
 
 const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const verifySite = resolve(root, "bin/verify-site");
 
-// Exercise the exact prepared Commerce builders, whose source imports use .js.
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier.endsWith(".js") && context.parentURL?.includes("/.artifacts/source-deps/commerce/")) {
-      return nextResolve(specifier.replace(/\.js$/u, ".ts"), context);
-    }
-    return nextResolve(specifier, context);
-  },
-});
-const { buildGoogleMerchantFeed, buildMetaCatalogFeed } = await import("../../.artifacts/source-deps/commerce/src/features/feeds/builder.ts");
 
 function html(links) {
   return `<!doctype html><html><head><title>fixture</title></head><body>${links
@@ -588,6 +578,8 @@ for (const leakedStatus of [200, 404]) {
   });
 }
 
+const { dependencies } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+
 function boundRoutes() {
   return [
     { name: "catalog/public", path: "/_emdash/api/plugins/dinkus-commerce/catalog/public", public: true, methods: ["GET"], surface: "registry", auth: "public" },
@@ -605,7 +597,7 @@ async function writeBoundManifest(dir) {
     plugin: "dinkus-commerce",
     artifact: {
       package: "@dinkuskit/commerce",
-      version: pairedCommercePin(root).tag?.slice(1) ?? "0.9.0",
+      version: dependencies["@dinkuskit/commerce"],
       file: "backend.js",
       bytes: bytes.length,
       sha256: createHash("sha256").update(bytes).digest("hex"),
@@ -618,13 +610,7 @@ async function writeBoundManifest(dir) {
   await writeFile(join(dir, "route-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-function installedEnv(dir) {
-  const pin = pairedCommercePin(root);
-  return {
-    DINKUS_COMMERCE_PROFILE: pairedCommerceProfile(pin),
-    ACCESS_ROUTES_INSTALLED_ROOT: dir,
-  };
-}
+const installedEnv = (dir) => ({ ACCESS_ROUTES_INSTALLED_ROOT: dir });
 
 test("matched installed manifest is deployment authority and its public routes are probed read-only", async () => {
   const dir = await mkdtemp(join(tmpdir(), "verify-site-bound-"));
@@ -633,7 +619,7 @@ test("matched installed manifest is deployment authority and its public routes a
     const installed = join(dir, "installed");
     await writeBoundManifest(installed);
     const env = installedEnv(installed);
-    const runtimeId = pairedCommerceRuntimeId({ ...process.env, ...env }, root);
+    const runtimeId = pairedCommerceRuntimeId({ ...process.env, ...env });
     const generated = await execFileAsync(process.execPath, [
       "scripts/verify-access-routes.mjs",
       `--commerce-manifest=${join(installed, "route-manifest.json")}`,
@@ -674,7 +660,7 @@ test("checkout-off probes an installed plugin wildcard that leaves the sentinel 
     const installed = join(dir, "installed");
     await writeBoundManifest(installed);
     const env = installedEnv(installed);
-    const runtimeId = pairedCommerceRuntimeId({ ...process.env, ...env }, root);
+    const runtimeId = pairedCommerceRuntimeId({ ...process.env, ...env });
     const prefix = `/_emdash/api/plugins/${runtimeId}/`;
     const { server, origin } = await listen((req, res) => {
       const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
@@ -752,7 +738,7 @@ test("checkout-off without installed manifest probes pinned routes and catches w
   const emptyInstalled = join(dir, "installed-missing");
   await mkdir(emptyInstalled, { recursive: true });
   const env = { ACCESS_ROUTES_INSTALLED_ROOT: emptyInstalled };
-  const betaId = pairedCommerceRuntimeId({ ...process.env, DINKUS_COMMERCE_PROFILE: "beta", ...env }, root);
+  const betaId = pairedCommerceRuntimeId({ ...process.env, DINKUS_COMMERCE_PROFILE: "beta", ...env });
   const stableId = "r_gshdrqaldna3r7sn";
   const seen = [];
   const leakedServer = await listen((req, res) => {
@@ -791,7 +777,7 @@ test("mixed installed beta plus stable policy probes both plugin ids and catches
   const installed = join(dir, "installed");
   await writeBoundManifest(installed);
   const env = installedEnv(installed);
-  const betaId = pairedCommerceRuntimeId({ ...process.env, ...env }, root);
+  const betaId = pairedCommerceRuntimeId({ ...process.env, ...env });
   const stableId = "r_gshdrqaldna3r7sn";
   const stablePublic = `/_emdash/api/plugins/${stableId}/catalog/public`;
   const policyFile = join(dir, "policy.json");

@@ -58,10 +58,11 @@ found only on Cloudflare.
 
 ## Proof
 
-`node scripts/verify-host-checkout.mjs` builds the store for Cloudflare with the Commerce, Payments and Ship commits
-`package.json` pins (`dinkuskit.sourcePins`), runs it in workerd on a D1 database and drives it with a browser, on desktop
+`node scripts/verify-host-checkout.mjs` builds the store for Cloudflare as `pnpm run deploy` does, with the npm Commerce,
+Payments and Email, adds the Ship commit `package.json` pins (`dinkuskit.sourcePins`), runs it in workerd on a D1 database and drives it with a browser, on desktop
 and phone (`tests/host-checkout`). Stripe and Authorize.net are Payments' own test doubles, and any other address fails
-the run. CI runs it as `Host checkout`.
+the run. Checkout is proved for a shopper and for someone signed in to the store, and Commerce's order news has to reach
+Email. CI runs it as `Host checkout`.
 
 It does not prove a deployed Worker, production D1, or real Stripe and Authorize.net accounts.
 
