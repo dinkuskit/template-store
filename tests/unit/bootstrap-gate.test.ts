@@ -162,7 +162,10 @@ describe("where the gate does not apply", () => {
   });
 
   it("knows a first-admin path however it is written", () => {
-    for (const path of ["/_emdash/administrator", "/_emdash/api/authors", "/_emdash/api/%", `/_emdash/api/${"%25".repeat(1)}${"25".repeat(9)}73etup`]) expect(isFirstAdminPath(path), path).toBe(true);
-    for (const path of ["/", "/setup", "/admin", "/_emdash/api/media/file/a%20b.png", "/_emdash/api/plugins/x/checkout/guest/cart", "/products/100%25"]) expect(isFirstAdminPath(path), path).toBe(false);
+    for (const path of [
+      "/_emdash/administrator", "/_emdash/api/authors", "/_emdash/api/%", `/_emdash/api/${"%25".repeat(1)}${"25".repeat(9)}73etup`,
+      "/%5femdash/api/setup/admin", "/%5Femdash/admin", "/%255femdash/api/setup/admin", "//_emdash/admin", "/_emdash//api/setup/admin", "/a/%2e%2e/_emdash/api/setup/admin", "/%2f_emdash/admin",
+    ]) expect(isFirstAdminPath(path), path).toBe(true);
+    for (const path of ["/", "/setup", "/admin", "/_emdash/api/media/file/a%20b.png", "/_emdash/api/plugins/x/checkout/guest/cart", "/products/100%25", "/products/hello%20world", "/products/bad%ZZ"]) expect(isFirstAdminPath(path), path).toBe(false);
   });
 });

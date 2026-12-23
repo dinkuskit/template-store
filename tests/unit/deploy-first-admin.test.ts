@@ -110,6 +110,41 @@ it("with the deploy's token, a stranger and a wrong token are refused and no use
   expect([wrong.status, wrong.headers.get("set-cookie"), users()]).toEqual([403, null, 0]);
 });
 
+it("replacing the setup token during unfinished setup revokes the old link and cookie before any user is made", async () => {
+  const stale = new Map<string, string>();
+  const oldLink = new URL(checkout.store.shown[0]!.trim());
+  const claimed = await ask("GET", oldLink.pathname + oldLink.search, { browser: stale });
+  expect(claimed.status).toBe(303);
+  expect((await ask("GET", "/_emdash/api/setup/status", { browser: stale })).json.data.needsSetup).toBe(true);
+  expect(users()).toBe(0);
+
+  // Before any admin is persisted, redeploying rotates DINKUS_BOOTSTRAP_TOKEN while keeping the encryption key.
+  await running!.stop();
+  const oldToken = token;
+  checkout.store.changeAccount((account) => { account.database = databaseFile(); });
+  checkout.store.shown.length = 0;
+  checkout.store.forgetCalls();
+  expect(await checkout.store.deploy([], checkout.real), checkout.store.output.join("\n")).toBeNull();
+  token = new URL(checkout.store.shown[0]!.trim()).searchParams.get("setup")!;
+  expect(token).not.toBe(oldToken);
+  expect(checkout.store.account().workers["camp-shop"].secrets).toEqual({
+    EMDASH_ENCRYPTION_KEY: sha256(KEY),
+    DINKUS_BOOTSTRAP_TOKEN: sha256(token),
+  });
+
+  await serve("token-replaced", { vars: { DINKUS_BOOTSTRAP_TOKEN: token } });
+  const replayLink = await ask("GET", `/_emdash/admin?setup=${oldToken}`);
+  expect([replayLink.status, replayLink.headers.get("set-cookie"), users()]).toEqual([403, null, 0]);
+  for (const [method, path, body] of [
+    ["GET", "/_emdash/admin"], ["GET", "/_emdash/api/setup/status"],
+    ["POST", "/_emdash/api/setup/admin", ADMIN], ["POST", "/_emdash/api/setup/admin/verify", {}],
+  ] as const) {
+    const answer = await ask(method, path, { body, browser: stale });
+    expect([path, answer.status, answer.json?.error]).toEqual([path, 403, expect.stringContaining("Bootstrap setup is locked")]);
+  }
+  expect(users()).toBe(0);
+});
+
 it("the owner's link opens setup, and finishing it makes the one admin", async () => {
   const link = new URL(checkout.store.shown[0]!.trim());
   expect(link.origin).toBe(SITE);

@@ -16,19 +16,24 @@ interface UsersDatabase {
 
 /** Whether a path can lead to the first admin account, however it is encoded: Astro decodes it before it routes. */
 export function isFirstAdminPath(pathname: string): boolean {
-  if (!pathname.startsWith("/_emdash/")) return false;
   let path = pathname;
   try {
     for (let pass = 0; path.includes("%"); pass += 1) {
       const next = decodeURIComponent(path);
-      if (next === path || pass === 5) return true;
+      if (next === path || pass === 5) return /^\/+(?:_|%)|emdash|\.\./i.test(path);
       path = next;
     }
   } catch {
-    return true;
+    return /^\/+(?:_|%)|emdash|\.\./i.test(path);
   }
-  path = path.toLowerCase();
-  return FIRST_ADMIN_PATHS.some((prefix) => path.startsWith(prefix));
+  const parts: string[] = [];
+  for (const segment of path.split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") parts.pop();
+    else parts.push(segment);
+  }
+  const normalized = `/${parts.join("/")}`.toLowerCase();
+  return FIRST_ADMIN_PATHS.some((prefix) => normalized.startsWith(prefix));
 }
 
 /** Throws unless the answer is clear, so a database problem never reads as "no gate needed". */
