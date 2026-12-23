@@ -5,10 +5,14 @@ Status: source-pilot preparation; the matching released pair is pending.
 ## For a shop owner
 
 Use the approved TemplateStore release and its matching Commerce release together.
-The final release instructions must identify both artifacts exactly. A host should
-install that pair and open EmDash setup for you; you should not need to wire
-separate Inventory workers or repositories. No released install command or hosted
-installer is available in this candidate.
+The final release instructions must identify both artifacts exactly. You should not
+need to wire separate Inventory workers or repositories.
+
+`pnpm run deploy` puts the store on your own Cloudflare account and shows you a
+one-time link for the first admin account ([deployment](../DEPLOY.md)). Then install
+Commerce and Payments in the admin and paste your own Stripe or Authorize.net keys
+on **Store > Payment settings**. No released pair with this checkout is published
+yet: until then the shop works and checkout stays closed.
 
 In EmDash setup, choose your site identity and administrator. Open Products, add
 Name and SKU, then set Regular and publish the product page to list the
@@ -23,12 +27,10 @@ with the final Commerce artifact. These are current onboarding gaps.
 Inventory is off for shipping v1. There is no quantity, stock ledger, Inventory
 service, or provider setup to complete. Existing managed products stay managed
 and fail closed without their provider; the template never converts their data.
-Purchasing, orders, payment and shipping require the release gates in
+Purchasing, orders, payment and shipping still wait for the release gates in
 [v1-pairing.md](v1-pairing.md). A working catalog does not mean a working store.
 
-A self-hosted store follows these same steps with two choices outside this
-template: install Commerce (self-hosted) instead of Commerce, and point
-Commerce's Connect at your own sign-in address. See
+Every store already runs without DinkusKit's own services: see
 [self-hosting](self-hosting.md).
 
 ## Current local developer pilot

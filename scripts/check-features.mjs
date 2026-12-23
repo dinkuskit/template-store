@@ -19,21 +19,30 @@ for (const feature of [
   "dinkus.order-lookup",
   "dinkus.review-form",
   "dinkus.product-reviews",
-  "dinkus.test-checkout-host",
-  "dinkus.paired-checkout-consumer",
+  "dinkus.store-host",
 ]) {
   if (!featureMap.includes(`\`${feature}\``)) {
     failures.push(`FEATURE_MAP.md is missing ${feature}`);
   }
 }
-if (
-  manifest.dinkuskit?.sourcePins?.commerce?.repository !==
-    "https://github.com/dinkuskit/commerce.git" ||
-  !/^[0-9a-f]{40}$/u.test(manifest.dinkuskit?.sourcePins?.commerce?.commit ?? "") ||
-  // A beta tag is allowed while the template needs a Commerce no stable release has yet (template-no-commerce-box-20261029).
-  !/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u.test(manifest.dinkuskit?.sourcePins?.commerce?.tag ?? "")
-) {
-  failures.push("Commerce source preparation must retain its exact repository, release or beta tag and commit");
+for (const [group, tagged] of [["sourcePins", false], ["playgroundPlugins", true]]) {
+  const pin = manifest.dinkuskit?.[group]?.commerce;
+  if (
+    pin?.repository !== "https://github.com/dinkuskit/commerce.git" ||
+    !/^[0-9a-f]{40}$/u.test(pin.commit ?? "") ||
+    // The store may pin a commit no release has yet, or a beta (template-no-commerce-box-20261029); it then names no tag, or the beta's.
+    !(pin.tag === undefined ? !tagged : /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u.test(pin.tag))
+  ) {
+    failures.push(`${group} must pin Commerce by its exact repository, commit and release tag, if it has one`);
+  }
+}
+// One courier in the store: the host brings its own, and two copies would each keep their place in the news.
+const { dependencies: hostDependencies } = JSON.parse(readFileSync(resolve(root, "packages/host/package.json"), "utf8"));
+if (manifest.dependencies?.["@dinkuskit/courier"] !== hostDependencies?.["@dinkuskit/courier"]) {
+  failures.push("the store and @dinkuskit/host must pin the same @dinkuskit/courier commit");
+}
+if (manifest.dependencies?.["@dinkuskit/host"] !== "workspace:*") {
+  failures.push("the store must use the @dinkuskit/host in packages/host");
 }
 
 const managedProductRuntime = readFileSync(
@@ -108,10 +117,12 @@ for (const path of [
   "src/features/product-reviews/index.ts",
   "src/features/product-reviews/ui.ts",
   "src/pages/account.astro",
-  "src/features/test-checkout-host/index.ts",
-  "src/features/paired-checkout/index.ts",
-  "scripts/verify-checkout-package.mjs",
-  "scripts/verify-registry-checkout.mjs",
+  "src/features/store-host/index.ts",
+  "src/features/guest-cart/host-checkout.ts",
+  "src/pages/checkout/pay.astro",
+  "src/pages/webhooks/payments/[provider].ts",
+  "packages/host/README.md",
+  "scripts/verify-host-checkout.mjs",
   "bin/verify-web",
   "scripts/check-worktree-text.mjs",
   "skills/managed-product-verification/SKILL.md",

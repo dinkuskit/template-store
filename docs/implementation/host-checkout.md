@@ -1,0 +1,71 @@
+# Checkout through `@dinkuskit/host`
+
+The store takes payments with the owner's own Stripe or Authorize.net keys. Commerce, Payments and Ship never call each
+other: the store's own Worker carries every message between them ([`packages/host`](../../packages/host/README.md)). No
+step of checkout, settlement or the agents' tools calls a `dinkuskit.com` address.
+
+## What the store adds to the host
+
+| Where | What it does |
+| --- | --- |
+| `src/worker.ts` | Answers payment notices, and runs the one-minute timer: EmDash's own work beside, then late payments, Ship and the courier |
+| `src/features/store-host/` | The host as pages use it, and whether checkout is open (looked up at most once a minute per server) |
+| `src/features/guest-cart/host-checkout.ts` | Turns each answer of the host into the shopper's next page |
+| `src/pages/checkout/index.astro` | Starts checkout from the form. `Continue to payment` goes on with the one under way |
+| `src/pages/checkout/pay.astro` | Authorize.net only: posts the form token from a full page |
+| `src/pages/checkout/success.astro` | Asks what happened before it shows anything |
+| `src/pages/webhooks/payments/[provider].ts` | The same notices on a Node server and in `astro dev` |
+| `src/features/store-host/health.ts` | Whether checkout is open and what to fix |
+
+## What the shopper sees
+
+| Host says | Page |
+| --- | --- |
+| `redirect` | Stripe's page. Only `https://checkout.stripe.com` is ever opened |
+| `form` | `/checkout/pay`, which posts to `https://test.authorize.net/payment/payment` or `https://accept.authorize.net/payment/payment` |
+| `paid` | The receipt, drawn from the order Commerce made |
+| `unpaid` | "Your payment isn't finished", with **Continue to payment** |
+| `pending` | "Confirming your payment", which checks again by itself |
+| `pending`, `NO_FORM` | "The payment form can't be used again": the cart frees itself within about half an hour |
+| `pending`, `ACCOUNT_MISMATCH` | "This payment can't be finished here", with **Start a new cart** |
+| `ended` | The checkout form again. Nothing was charged |
+| `closed` | "Checkout is not available yet." |
+
+A cart is held while its payment is open. A change to a held cart first asks whether that payment is over.
+
+## Safety
+
+- **The pay page** may post its form to one Authorize.net origin and nowhere else (`form-action`), runs one script it
+  names itself, opens no frame, and is never cached. No other page gets that rule. Without script the shopper presses the
+  button.
+- **Notices** pass the public boundary only as `POST` at `/webhooks/payments/stripe` and
+  `/webhooks/payments/authorize-net`. They have a rate limit apart from shoppers', 256 KiB at most, and Payments checks
+  the signature.
+- **Commerce's public `checkout/guest/start`** is refused. It can't tell whether the store can take payments.
+- **A demo or proof storefront** says that nobody pays real money, so a live account keeps its checkout closed.
+
+## For the owner
+
+Signed in as an Administrator, open `/_emdash/api/dinkus/health`. `banners` says in plain words what keeps checkout closed or late,
+for example that no payment account is connected or that the one-minute timer isn't running. It names no key, account or
+shopper.
+
+**Before you update a store that took payments through DinkusKit's hosted checkout**, let its open checkouts finish; a
+payment page lasts half an hour. A payment made on an old page afterwards makes no order in the new Commerce.
+
+On a Node server nothing runs the one-minute timer. A payment whose notice got lost and whose shopper never came back is
+found only on Cloudflare.
+
+## Proof
+
+`node scripts/verify-host-checkout.mjs` builds the store for Cloudflare with the Commerce, Payments and Ship commits
+`package.json` pins (`dinkuskit.sourcePins`), runs it in workerd on a D1 database and drives it with a browser, on desktop
+and phone (`tests/host-checkout`). Stripe and Authorize.net are Payments' own test doubles, and any other address fails
+the run. CI runs it as `Host checkout`.
+
+It does not prove a deployed Worker, production D1, or real Stripe and Authorize.net accounts.
+
+## The playground
+
+The playground keeps its own released Commerce, Payments and Ship (`dinkuskit.playgroundPlugins`) and pays through the
+hosted service with Stripe test cards. The host's pages, notices and health check don't answer there.

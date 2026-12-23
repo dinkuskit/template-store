@@ -71,6 +71,8 @@ export interface Attempt {
   orderId: string;
   lockVersion: number;
   outcome: Outcome;
+  /** Payments' word for why, when it has one. */
+  reason: string | null;
   session: Record<string, unknown> | null;
   more: boolean;
   events: unknown;
@@ -79,8 +81,8 @@ export interface Attempt {
 /** What `settlement/start`, `verify` and a handled webhook answer about one checkout. Null when it isn't readable. */
 export function readAttempt(value: unknown): Attempt | null {
   if (!isRecord(value) || !isText(value.attemptId) || !isText(value.orderId) || !Number.isSafeInteger(value.lockVersion) || !OUTCOMES.has(value.outcome)) return null;
-  const { attemptId, orderId, lockVersion, outcome, session, more, events } = value;
-  return { attemptId, orderId, lockVersion: lockVersion as number, outcome: outcome as Outcome, session: isRecord(session) ? session : null, more: more === true, events };
+  const { attemptId, orderId, lockVersion, outcome, reason, session, more, events } = value;
+  return { attemptId, orderId, lockVersion: lockVersion as number, outcome: outcome as Outcome, reason: isText(reason) ? reason : null, session: isRecord(session) ? session : null, more: more === true, events };
 }
 
 /** Over and unpaid. `unknown` and `review` never are. */

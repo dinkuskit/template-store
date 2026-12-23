@@ -82,17 +82,25 @@ test("verification and build jobs remain available to labeled PRs", () => {
   assert.match(jobBody("verify"), /^    if: \$\{\{ !cancelled\(\) && github.event.action != 'closed' \}\}$/mu);
 });
 
-test("Store verification requires the checks, every browser shard and the Registry build", () => {
+test("Store verification requires the checks, every browser shard, the checkout proof and the Registry build", () => {
   const body = jobBody("verify");
   assert.match(body, /^    name: Store verification$/mu);
-  assert.match(body, /^    needs: \[checks, browser, build-registry\]$/mu);
+  assert.match(body, /^    needs: \[checks, browser, host-checkout, build-registry\]$/mu);
   assert.match(body, /CHECKS: \$\{\{ needs\.checks\.result \}\}/u);
   assert.match(body, /test "\$CHECKS" = success/u);
   // A matrix job's result is success only when every shard succeeded.
   assert.match(body, /BROWSER: \$\{\{ needs\.browser\.result \}\}/u);
   assert.match(body, /test "\$BROWSER" = success/u);
+  assert.match(body, /HOST_CHECKOUT: \$\{\{ needs\.host-checkout\.result \}\}/u);
+  assert.match(body, /test "\$HOST_CHECKOUT" = success/u);
   assert.match(body, /REGISTRY: \$\{\{ needs\.build-registry\.result \}\}/u);
   assert.match(body, /test "\$REGISTRY" = success/u);
+});
+
+test("the checkout proof runs on every change the browser tests run on, without credentials", () => {
+  const body = jobBody("host-checkout");
+  assert.match(body, /if: needs\.plan\.outputs\.browser == 'true'\n {8}run: pnpm verify:host-checkout$/mu);
+  assert.doesNotMatch(body, /secrets\.|continue-on-error/u);
 });
 
 test("the browser shards together run every browser test, desktop and phone", () => {

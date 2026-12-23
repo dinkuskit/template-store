@@ -21,6 +21,12 @@
       "@dinkuskit/commerce/features/orders": [
         "./.artifacts/source-deps/commerce/src/features/orders/index.ts"
       ],
+      "@dinkuskit/playground-commerce": [
+        "./.artifacts/source-deps/playground-commerce/src/index.ts"
+      ],
+      "@dinkuskit/playground-commerce/features/checkout": [
+        "./.artifacts/source-deps/playground-commerce/src/features/checkout/index.ts"
+      ],
       "@dinkuskit/inventory": [
         "./node_modules/@dinkuskit/inventory/src/index.ts"
       ],

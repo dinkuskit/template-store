@@ -23,7 +23,7 @@ import {
   startPlaygroundVisitor,
   startPlaygroundWorker,
 } from "./lib/playground-worker-proof.mjs";
-import { pairedCommerceRuntimeId } from "./lib/paired-commerce.mjs";
+import { playgroundCommerceRuntimeId } from "./lib/paired-commerce.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const artifact = resolve(root, ".artifacts/playground-http-proof");
@@ -31,7 +31,7 @@ rmSync(artifact, { recursive: true, force: true });
 mkdirSync(artifact, { recursive: true });
 const persistTo = join(artifact, "state");
 // The id the playground build installs the pinned Commerce under (a beta pin is the beta listing).
-const COMMERCE = `/_emdash/api/plugins/${pairedCommerceRuntimeId()}`;
+const COMMERCE = `/_emdash/api/plugins/${playgroundCommerceRuntimeId()}`;
 const trace = [];
 const calls = [];
 

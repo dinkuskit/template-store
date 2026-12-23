@@ -12,6 +12,8 @@ import { pairedCommercePin, pairedCommerceProfile, pairedCommerceRuntimeId } fro
 const execFileAsync = promisify(execFile);
 const root = new URL("../..", import.meta.url);
 const repo = fileURLToPath(root);
+// A pin no release has yet has no version of its own; the installed artifact's manifest names one.
+const COMMERCE_VERSION = pairedCommercePin(repo).tag?.slice(1) ?? "0.9.0";
 
 function boundCommerceRoutes() {
   return [
@@ -30,7 +32,7 @@ async function writeInstalledCommerce(dir, { version, sha256, routes = boundComm
     plugin: "dinkus-commerce",
     artifact: {
       package: "@dinkuskit/commerce",
-      version: version ?? pairedCommercePin(repo).tag.slice(1),
+      version: version ?? COMMERCE_VERSION,
       file: "backend.js",
       bytes: bytes.length,
       sha256: sha256 ?? createHash("sha256").update(bytes).digest("hex"),
@@ -67,7 +69,6 @@ test("generated Access policy has no plugin wildcard and exposes only declared p
   assert.deepEqual(policy.commerce.publicRoutes, [
     "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public",
     "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public/item",
-    "/_emdash/api/plugins/r_gshdrqaldna3r7sn/store-proof",
     "/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/prepare",
     "/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/start",
     "/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/cart",
@@ -282,6 +283,8 @@ test("Payments manifest routes become bypasses only when exact and authenticated
         { path: "/_emdash/api/plugins/dinkus-commerce/admin", public: true, method: "POST", surface: "registry", auth: "provider-signature" },
         { path: "/webhooks/authorize-net/{siteId}", public: true, method: "POST", surface: "hosted", auth: "provider-signature" },
         { path: "/webhooks/stripe", public: true, method: "POST", surface: "hosted", auth: "provider-signature" },
+        { path: "/webhooks/payments/stripe", public: true, method: "POST", surface: "hosted", auth: "provider-signature" },
+        { path: "/webhooks/payments/paypal", public: true, method: "POST", surface: "hosted", auth: "provider-signature" },
         { path: "/webhooks/not-a-provider", public: true, method: "POST", surface: "hosted", auth: "provider-signature" },
         { path: "/_emdash/api/plugins/dinkus-payments", public: true, method: "POST" },
         { path: "/_emdash/api/plugins/dinkus-payments/admin", public: false, method: "POST" },
@@ -290,12 +293,13 @@ test("Payments manifest routes become bypasses only when exact and authenticated
     const args = ["scripts/verify-access-routes.mjs", `--payments-manifest=${manifest}`];
     const result = await execFileAsync(process.execPath, args, { cwd: root, encoding: "utf8" });
     const policy = JSON.parse(result.stdout);
-    assert.deepEqual(policy.payments.publicRoutes, ["/webhooks/authorize-net/site-1", "/webhooks/stripe"]);
+    assert.deepEqual(policy.payments.publicRoutes, ["/webhooks/authorize-net/site-1", "/webhooks/stripe", "/webhooks/payments/stripe"]);
     assert.deepEqual(policy.invalidPublicRoutes.map(({ path }) => path), [
       pluginWide,
       "/_emdash/api/plugins/dinkus-payments/*",
       "/_emdash/api/plugins/dinkus-commerce/admin",
       "/webhooks/authorize-net/{siteId}",
+      "/webhooks/payments/paypal",
       "/webhooks/not-a-provider",
       "/_emdash/api/plugins/dinkus-payments",
     ]);
@@ -733,7 +737,7 @@ test("a commerce manifest is deployment authority only when it matches the insta
     const ready = JSON.parse(matched.stdout);
     assert.equal(ready.authority.deploymentReady, true);
     assert.equal(ready.authority.kind, "installed-manifest");
-    assert.equal(ready.authority.version, pairedCommercePin(repo).tag.slice(1));
+    assert.equal(ready.authority.version, COMMERCE_VERSION);
     assert.equal(ready.authority.runtimeId, runtimeId);
     assert.deepEqual(ready.bypasses.map(({ path, methods }) => ({ path, methods })), [
       { path: `/_emdash/api/plugins/${runtimeId}/catalog/public`, methods: ["GET"] },

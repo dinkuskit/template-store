@@ -1,8 +1,8 @@
 name: Update playground plugins
 
 # Press "Run workflow" on main after a plugin release is promoted. It moves the
-# playground's Payments and Ship pins (package.json dinkuskit.playgroundPlugins)
-# and the Commerce source pin (dinkuskit.sourcePins.commerce) to each plugin's
+# playground's Commerce, Payments and Ship pins (package.json
+# dinkuskit.playgroundPlugins, never the store's own) to each plugin's
 # latest stable release and opens a PR, so the bump gets its own pr-N
 # playground preview and review before it merges. Merging does not deploy by
 # itself: the next Deploy playground run (every four hours, or press its "Run

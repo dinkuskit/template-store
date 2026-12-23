@@ -2,11 +2,15 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-// Moves each playground plugin pin in package.json, and the Commerce source
-// pin, to that repository's latest stable GitHub release (prereleases are
-// never picked), by exact tag and commit. A pin on a beta of a newer version
-// than that release stays until a stable release reaches it, so the template
-// never goes back to a Commerce it cannot run (template-no-commerce-box-20261029).
+// Moves each playground plugin pin in package.json, Commerce's included, to
+// that repository's latest stable GitHub release (prereleases are never
+// picked), by exact tag and commit. The store's own pins
+// (dinkuskit.sourcePins) are never moved here. The playground still pays
+// through the hosted Payments service, which only its Commerce and Payments
+// release lines do, so those two take patch releases only. A pin on a beta of
+// a newer version than that release stays until a stable release reaches it, so
+// the playground never goes back to a Commerce it cannot run
+// (template-no-commerce-box-20261029).
 // The "Update playground plugins" workflow opens the result as a PR, so every
 // bump gets its own preview and review before it goes live.
 
@@ -14,19 +18,21 @@ const root = resolve(import.meta.dirname, "..");
 const manifestPath = resolve(root, "package.json");
 const source = readFileSync(manifestPath, "utf8");
 const manifest = JSON.parse(source);
-const pins = { ...manifest.dinkuskit?.playgroundPlugins };
-if (manifest.dinkuskit?.sourcePins?.commerce?.tag) pins.commerce = manifest.dinkuskit.sourcePins.commerce;
+const pins = Object.entries(manifest.dinkuskit?.playgroundPlugins ?? {});
 
-async function latestStableTag(name) {
+const HOSTED_CHECKOUT = new Set(["commerce", "payments"]);
+const parts = (tag) => tag.slice(1).split(".").map(Number);
+
+/** The newest stable release, or the newest patch of the pinned release line for a plugin that has to stay on it. */
+async function latestStableTag(name, pinned) {
   const headers = { accept: "application/vnd.github+json", "user-agent": "dinkuskit-template-store" };
   if (process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  const response = await fetch(`https://api.github.com/repos/dinkuskit/${name}/releases/latest`, { headers });
-  if (!response.ok) throw new Error(`Could not read the latest ${name} release (HTTP ${response.status}).`);
-  const release = await response.json();
-  if (release.prerelease || release.draft || !/^v\d+\.\d+\.\d+$/u.test(release.tag_name)) {
-    throw new Error(`The latest ${name} release ${release.tag_name} is not a stable vX.Y.Z release.`);
-  }
-  return release.tag_name;
+  const response = await fetch(`https://api.github.com/repos/dinkuskit/${name}/releases?per_page=100`, { headers });
+  if (!response.ok) throw new Error(`Could not read the ${name} releases (HTTP ${response.status}).`);
+  const line = HOSTED_CHECKOUT.has(name) ? `${pinned.split(".").slice(0, 2).join(".")}.` : "v";
+  const tags = (await response.json()).filter(({ prerelease, draft, tag_name: tag }) => !prerelease && !draft && /^v\d+\.\d+\.\d+$/u.test(tag) && tag.startsWith(line)).map(({ tag_name: tag }) => tag);
+  if (tags.length === 0) throw new Error(`${name} has no stable ${line}* release.`);
+  return tags.sort((a, b) => parts(b).map((part, index) => part - parts(a)[index]).find((differs) => differs !== 0) ?? 0)[0];
 }
 
 function tagCommit(repository, tag) {
@@ -50,8 +56,8 @@ function beforeBeta(stable, pinned) {
 }
 
 const changes = [];
-for (const [name, pin] of Object.entries(pins)) {
-  const tag = await latestStableTag(name);
+for (const [name, pin] of pins) {
+  const tag = await latestStableTag(name, pin.tag);
   if (tag === pin.tag || beforeBeta(tag, pin.tag)) {
     console.log(`playground plugins: ${name} stays at ${pin.tag}`);
     continue;

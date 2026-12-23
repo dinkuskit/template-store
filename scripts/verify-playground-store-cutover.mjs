@@ -16,11 +16,11 @@ import {
   startPlaygroundVisitor,
   startPlaygroundWorker,
 } from "./lib/playground-worker-proof.mjs";
-import { pairedCommerceRuntimeId } from "./lib/paired-commerce.mjs";
+import { pairedCommerceRuntimeId, playgroundCommerceRuntimeId } from "./lib/paired-commerce.mjs";
 
 // This checkout's playground installs Commerce under the pin's package (or DINKUS_COMMERCE_PROFILE); the earlier
 // build keeps its own native id below.
-const COMMERCE_ID = pairedCommerceRuntimeId();
+const COMMERCE_ID = playgroundCommerceRuntimeId();
 
 const root = resolve(import.meta.dirname, "..");
 const from = process.env.DINKUS_PLAYGROUND_CUTOVER_FROM ?? "74a31c25e64080d84af84397069a919511d222c5";

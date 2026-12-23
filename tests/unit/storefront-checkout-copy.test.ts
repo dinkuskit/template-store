@@ -55,7 +55,7 @@ describe("storefront checkout wording", () => {
   it("every storefront page reads checkout admission and gates its demo banner", () => {
     for (const path of STOREFRONT_PAGES) {
       const page = readFileSync(path, "utf8");
-      expect(page, path).toContain("acquireGuestCheckoutAdmission");
+      expect(page, path).toContain("acquireCheckoutAdmission(");
       expect(page, path).toContain("playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)))");
       expect(page, path).toMatch(/\{showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available=\{String\(/);
       expect(page, path).toContain("{storeBannerText(");

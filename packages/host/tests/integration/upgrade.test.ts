@@ -117,16 +117,14 @@ test("Ship is offered the two old orders it never had as they are now, once", as
   expect(await paidCopies()).toEqual(history);
 });
 
-test("an old checkout keeps its page, an old order stays paid, and an old cart buys order 1007", async () => {
+test("an old checkout is not paid for any more, an old order stays paid, and an old cart buys order 1007", async () => {
   await store.savePaymentKeys("save_stripe_key", { stripeKey: fakes.TEST_KEY });
   await store.setting("commerce", "shippingRate", { configurationId: "store-rate", revision: 1, mode: "free", name: "Shipping" });
   const host = hostOf(store), asked = stripe.sessions.size, { paying, processing, browsing } = old.shoppers as Record<string, string>;
-  // Opened through the old relay: Payments never had it, so it is neither asked about nor opened a second time.
-  const [{ attemptId }] = (JSON.parse(installed.rows.find(({ id }) => id === old.carts.paying)!.data) as { attempts: [{ attemptId: string }] }).attempts;
-  const orderId = `order:${attemptId}`;
-  expect(await host.startCheckout({ cartKey: paying!, ...urls })).toEqual({ status: "redirect", orderId, url: "https://pay.example.test/synthetic" });
-  // Someone who came back from that page is not sent off to it again unasked.
-  expect(await host.settleCheckout({ cartKey: paying! })).toEqual({ status: "unpaid", orderId });
+  // Opened through the old relay: Payments never had it, and Commerce would make no order of a payment on its page. So
+  // nobody is sent there, and nothing is asked about it or opened for it.
+  expect(await host.startCheckout({ cartKey: paying!, ...urls })).toEqual({ status: "pending", orderId: null, code: "NO_LOCK" });
+  expect(await host.settleCheckout({ cartKey: paying! })).toEqual({ status: "pending", orderId: null, code: "NO_LOCK" });
   expect(await host.settleCheckout({ cartKey: processing! })).toMatchObject({ status: "paid", orderId: old.orders.processing });
   expect(stripe.sessions.size).toBe(asked);
 

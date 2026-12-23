@@ -3,7 +3,7 @@ import {
   COMMERCE_PLUGIN_ID,
   createCatalogItem,
   setCatalogItemRegularPrice,
-} from "@dinkuskit/commerce";
+} from "@dinkuskit/playground-commerce";
 import {
   NATIVE_GUEST_CHECKOUT_STORAGE,
   bindGuestCheckoutRuntime,
@@ -12,7 +12,7 @@ import {
   prepareGuestCheckout,
   startGuestCheckout,
   type GuestCheckoutRuntime,
-} from "@dinkuskit/commerce/features/checkout";
+} from "@dinkuskit/playground-commerce/features/checkout";
 import { PluginStorageRepository } from "emdash";
 import { runMigrations } from "emdash/db";
 import { createDialect } from "emdash/db/sqlite";
@@ -29,7 +29,7 @@ import {
   CART_COOKIE,
   addToServerCart,
   readServerCart,
-  startServerCheckout,
+  startPlaygroundCheckout,
   type ServerCartContext,
 } from "../../src/features/guest-cart/server-cart.js";
 import { loadCheckoutReturn } from "../../src/features/guest-cart/server-return.js";
@@ -454,7 +454,7 @@ describe("Real @dinkuskit/commerce Playground zero-dollar authority chain", () =
     expect(cartKey).toBeTruthy();
 
     // Visitor A starts checkout through real Commerce without hitting Payments.
-    const started = await startServerCheckout(
+    const started = await startPlaygroundCheckout(
       makePlaygroundContext({ sessionId: "visitor-a", cartKey, bindings: storeA, dispatch: harness.dispatch }),
       contact,
     );
@@ -486,7 +486,7 @@ describe("Real @dinkuskit/commerce Playground zero-dollar authority chain", () =
     }
 
     // Visitor A's idempotent start replay still succeeds cleanly.
-    const replayA = await startServerCheckout(
+    const replayA = await startPlaygroundCheckout(
       makePlaygroundContext({ sessionId: "visitor-a", cartKey, bindings: storeA, dispatch: harness.dispatch }),
       contact,
     );
@@ -510,7 +510,7 @@ describe("Real @dinkuskit/commerce Playground zero-dollar authority chain", () =
       ),
     ).toEqual({ kind: "unavailable" });
     expect(
-      await startServerCheckout(
+      await startPlaygroundCheckout(
         makePlaygroundContext({ sessionId: "visitor-b", cartKey, bindings: storeB, dispatch: harness.dispatch }),
         contact,
       ),
@@ -531,13 +531,13 @@ describe("Real @dinkuskit/commerce Playground zero-dollar authority chain", () =
       ),
     ).toEqual({ kind: "unavailable" });
     expect(
-      await startServerCheckout(
+      await startPlaygroundCheckout(
         makePlaygroundContext({ sessionId: "visitor-b", cartKey, bindings: storeB, dispatch: harness.dispatch }),
         contact,
       ),
     ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
     expect(
-      await startServerCheckout(
+      await startPlaygroundCheckout(
         makePlaygroundContext({ sessionId: "visitor-a", cartKey, bindings: storeA, dispatch: harness.dispatch }),
         contact,
       ),
@@ -564,8 +564,8 @@ describe("Real @dinkuskit/commerce Playground zero-dollar authority chain", () =
     const unboundAttemptId = completed.checkout.attemptId!;
     expect(await storeA.get(unboundAttemptId)).toBeNull();
 
-    // Visitor B replaying startServerCheckout MUST NOT claim the already-completed unbound attempt.
-    const hijackStart = await startServerCheckout(
+    // Visitor B replaying startPlaygroundCheckout MUST NOT claim the already-completed unbound attempt.
+    const hijackStart = await startPlaygroundCheckout(
       makePlaygroundContext({ sessionId: "visitor-b", cartKey, bindings: storeB, dispatch: harness.dispatch }),
       contact,
     );
@@ -682,7 +682,7 @@ describe("Real @dinkuskit/commerce Playground zero-dollar authority chain", () =
     const heldLease = await storeA.reserve(playgroundCartStartLockKey(cartId), "visitor-a", nowMs);
     expect(heldLease).not.toBeNull();
 
-    const loserServerStart = await startServerCheckout(
+    const loserServerStart = await startPlaygroundCheckout(
       makePlaygroundContext({ sessionId: "visitor-b", cartKey, bindings: storeB, dispatch: trackedDispatch }),
       contact,
     );
@@ -752,7 +752,7 @@ describe("Real @dinkuskit/commerce Playground zero-dollar authority chain", () =
     // Server-cart: every probe failure mode stops BEFORE calling Commerce start.
     for (const mode of ["throw", "refuse", "malformed"] as const) {
       probeMode = mode;
-      const failed = await startServerCheckout(
+      const failed = await startPlaygroundCheckout(
         makePlaygroundContext({ sessionId: "visitor-a", cartKey, bindings: storeA, dispatch: flakyProbeDispatch }),
         contact,
       );
@@ -800,7 +800,7 @@ describe("Real @dinkuskit/commerce Playground zero-dollar authority chain", () =
 
     // Once the transient probe issue clears, the cart is still fresh and Visitor A's retry succeeds with a receipt.
     probeMode = "ok";
-    const recovered = await startServerCheckout(
+    const recovered = await startPlaygroundCheckout(
       makePlaygroundContext({ sessionId: "visitor-a", cartKey, bindings: storeA, dispatch: flakyProbeDispatch }),
       contact,
     );
@@ -854,7 +854,7 @@ describe("Real @dinkuskit/commerce Playground zero-dollar authority chain", () =
     );
     const cartKey = jarA.jar.get(CART_COOKIE)!;
 
-    const started = await startServerCheckout(
+    const started = await startPlaygroundCheckout(
       makePlaygroundContext({ sessionId: "visitor-a", cartKey, bindings: storeA, dispatch: harness.dispatch }),
       contact,
     );
@@ -940,7 +940,7 @@ describe("Playground 100%-off coupon addons start door", () => {
       lines: [{ item: "item_hat", price: "1500", qty: 1, off: "1500" }],
     };
 
-    const started = await startServerCheckout(
+    const started = await startPlaygroundCheckout(
       makePlaygroundContext({ sessionId: "visitor-a", cartKey: "cap2.secret", bindings: storeA, dispatch }),
       { email: "a@example.test" },
       false,

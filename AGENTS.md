@@ -48,22 +48,14 @@ outputs must be original and public-safe.
 - TemplateStore ships alongside its matching exact Commerce release/artifact.
   Require the owner's immutable artifact identity and digest before claiming
   a paired clean install; source aliases prove only development integration.
-- All DinkusKit plugins must be registry-enabled. Shipping template defaults
-  consume actual registry-installed Commerce through supported public surfaces;
-  native registration or direct storage access is not equivalent without proof
-  of matching plugin identity, storage and route authority.
 - Commerce runs one build here, the Registry (sandboxed) one, everywhere
   (GrillTrack `template-one-build-registry-20261031`): local dev, the hosted
   demo and the browser tests mount the pinned Commerce's Registry bundle through
   EmDash's `sandboxed: [...]` (`scripts/lib/paired-commerce.mjs`,
   `DINKUS_PAIRED_COMMERCE_DIR`). Commerce's native copy and
-  `DINKUS_CATALOG_PROFILE=native-development` are retired. The playground runs
-  the same Registry build in each visitor's store, as it runs Payments and Ship
-  (`playground-commerce-in-store-20261031`).
-- The authorized guest-cart extension consumes Commerce authority. Browser
-  identity/quantity persistence is untrusted intent/cache, never a price, stock,
-  checkout or order backend. Guest checkout and return states depend on the
-  exact supported Commerce public mount/artifact.
+  `DINKUS_CATALOG_PROFILE=native-development` are retired.
+- Browser identity/quantity persistence is untrusted intent/cache, never a
+  price, stock, checkout or order backend.
 - EmDash owns human-authored composition and merchandising content. Commerce
   owns catalog identity, managed-stock state, and unmanaged manual availability.
   Inventory owns stock identity, quantities, locations, mutations, and receipts.
@@ -75,11 +67,69 @@ outputs must be original and public-safe.
   configuration, credentials, databases, private rationale, or unrelated
   history.
 
+## Plugins and host code
+
+Two kinds of code run in a store. Keep them apart.
+
+| | DinkusKit product plugins | `@dinkuskit/host` (`packages/host`) |
+| --- | --- | --- |
+| Which | Commerce, Payments, Ship, Email, Reviews, Tax, Coupons | The store Worker's own code, with the agent-tool adapters `dinkus-host-catalog` and `dinkus-host-orders` |
+| Rule | **Must** be sandboxed, Registry-enabled plugins. Native registration or direct storage access is not equivalent without proof of matching plugin identity, storage and route authority | Built into the Worker. Not a Registry plugin and not required to be one |
+| Holds | The store's data and rules | No store data of its own beyond small bookkeeping options |
+
+The two adapters sit under `plugins` in `astro.config.mjs` only because EmDash
+1.7.1 has no other way to add a tool to its MCP endpoint, `/_emdash/api/mcp`.
+They are read-only, off until an Administrator turns each on, granted apart
+(`mcp:tools:dinkus-host-catalog`, `mcp:tools:dinkus-host-orders`), and answer no
+name, email, phone, address or payment detail. They add nothing to Commerce and
+call no `dinkuskit.com` address. Their presence there is not a breach of the
+Registry rule.
+
+## Checkout and payments
+
+- Plugins never call each other. `@dinkuskit/host` carries every message between
+  Commerce, Payments, Ship and Courier over private plugin routes that refuse
+  anyone signed in. Only the routes listed in `packages/host/src/contract.ts`
+  may be called.
+- Shoppers pay with the owner's own Stripe or Authorize.net keys. Checkout,
+  settlement and the agent tools make **no `dinkuskit.com` call**; keep it so.
+- Commerce and Payments prove payments to each other with `host_proof_key`,
+  which the host derives (HKDF) from `EMDASH_ENCRYPTION_KEY`. A new checkout opens
+  only when the `checkout/host` handshake finds matching versions, one key and a
+  connected account. Settling payments already taken never waits for that.
+- Only Commerce says an order is paid. Start and settle checkouts only through
+  the host (`src/features/guest-cart/host-checkout.ts`); Commerce's public
+  `checkout/guest/start` is refused.
+- Authorize.net is paid from `/checkout/pay`, a full-page form post, never a
+  frame. Its `form-action` names one Authorize.net origin. Don't loosen it or
+  copy it to another page.
+- Providers' notices arrive at `/webhooks/payments/[provider]`, with a rate limit
+  apart from shoppers'.
+- Each minute runs, in order: late payments, Ship, Courier. EmDash's own schedule
+  runs beside. One failing never stops the next.
+- The playground is the exception. It runs released plugins
+  (`dinkuskit.playgroundPlugins`) in each visitor's store and pays through the
+  hosted Payments service. The store's pins are `dinkuskit.sourcePins`; moving
+  one never moves the other.
+
+See [checkout through the host](docs/implementation/host-checkout.md).
+
+## Deployment
+
+`pnpm run deploy` puts a store on its owner's Cloudflare account from the
+committed `wrangler.jsonc`, which holds resource IDs and no secrets. EmDash gives
+the first visitor who finishes setup the admin account, so until a store has a
+user the Worker refuses the admin and setup without the owner's one-time link
+(`DINKUS_BOOTSTRAP_TOKEN`, `src/features/security/bootstrap-gate.ts`). Agents
+never run a deploy against a real account without the owner's authorization.
+
 ## Layout
 
 - `src/features/` owns co-located storefront features.
+- `packages/host/` owns `@dinkuskit/host`, its tests and its contract README.
 - `seed/` owns neutral EmDash review content.
-- `tests/` owns deterministic and browser acceptance.
+- `tests/` owns deterministic and browser acceptance; `tests/host-checkout/` the
+  checkout proof on the built Worker.
 - `bin/verify-web` is the canonical verification entry.
 - `skills/managed-product-verification/` documents the project-local verifier.
 - `.grilltrack/proof/` owns curated track text proof. Routine screenshot media
@@ -90,11 +140,13 @@ outputs must be original and public-safe.
 
 ## Required checks
 
-Establish a fast baseline and iterate with `bin/verify-web quick` (~15s) plus
+Establish a fast baseline and iterate with `bin/verify-web quick` plus
 targeted Playwright specs (`pnpm exec playwright test <spec> --project=chromium-desktop`)
 before running the full suite. Run `pnpm verify` (`bin/verify-web full`, ~10m)
-once before closeout after targeted checks pass. Browser proof must exercise desktop Chromium
-and a mobile viewport. The proof store runs the pinned Commerce's Registry
+once before closeout after targeted checks pass. A change to checkout, the host,
+the Worker or the public boundary also needs `pnpm verify:host-checkout`: the
+built Worker with Commerce, Payments and Ship in real workerd on D1. Browser proof
+must exercise desktop Chromium and a mobile viewport. The proof store runs the pinned Commerce's Registry
 build (`pnpm prepare:commerce` first; `bin/verify-web` does it): its product
 checks go through Commerce's own routes (the product panel, the private
 `catalog` route, `catalog-items/set-on-sale`, the public reads). The explicit
@@ -118,8 +170,21 @@ and bounded in-scope repairs without separate permission questions. Keep one
 writer in an isolated branch/worktree and bind review evidence to the exact
 head; a changed head requires current review evidence.
 
-Publishing packages, deployment, production mutation, secrets or permissions
-changes, and merges require separate authorization.
+**Before a merge, the exact head SHA needs all three.** A new head needs all
+three again.
+
+1. **CI**: every required check, including the real workerd/D1 checkout proof,
+   the desktop and phone browser shards, and the Registry and Playground builds.
+   Add TLA+ or fault-simulation evidence where a change touches a state machine
+   that has a model.
+2. **Spark-2 OpenClaw** review.
+3. **Native ClawSweeper** review.
+
+Merges stay with a human unless this repository or lane is explicitly enrolled
+under the Tier-1 auto-merge contract. Workers never merge their own work.
+
+Publishing packages, live deployment, production mutation, and secrets or
+permissions changes each need the owner's separate authorization.
 
 Use Node 24.22.0 per `.nvmrc` and verify `node -v`. In Cursor cloud agents put
 nvm's Node ahead of `/exec-daemon` on `PATH` with

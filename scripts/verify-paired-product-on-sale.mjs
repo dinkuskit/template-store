@@ -1,7 +1,7 @@
 // Proves the store's publish check (src/features/product-on-sale) against a real Commerce Registry build:
 // the pinned Commerce (package.json dinkuskit.sourcePins.commerce), fetched and built once per commit by
 // scripts/lib/paired-commerce.mjs as every store this template runs now mounts it, checked here against the
-// recorded release digests, then this store started on a fresh database with that bundle installed under
+// recorded digests, then this store started on a fresh database with that bundle installed under
 // the pin's Registry runtime id, running tests/paired. DINKUS_PAIRED_COMMERCE_DIR uses an already-built
 // Commerce checkout, which must hold the same commit and files.
 import { createHash } from "node:crypto";
@@ -12,23 +12,23 @@ import { ensurePairedCommerceBuild, pairedCommerceHead, pairedCommercePin, paire
 import { commerceProfile } from "../src/features/commerce-profile/profiles.mjs";
 
 // The Commerce that holds each page's product (dinkuskit/commerce#208, template-no-commerce-box-20261029):
-// the first beta carrying it, 0.7.0-beta.3, here the 0.9.0 release, run on EmDash 1.7.1, where every product is made
+// the first beta carrying it, 0.7.0-beta.3, here the commit after 0.9.0 the store pins, run on EmDash 1.7.1, where every product is made
 // for its page (dinkuskit/commerce#241), variant options use the `option` op (#244) and the cart is held by
 // Commerce (#272), which also tells the cart's holder the order status (#278). The pin itself lives in
 // package.json; this records the exact bytes its build must reproduce.
 const COMMERCE = Object.freeze({
-  tag: "v0.9.0",
+  commit: "7a012546f3042decc49a98f2d2cc3f4beae3934d",
   // Whether this Commerce saves the page title sent as `name` (dinkuskit/commerce#188); 0.6.0 ignores it.
   names: true,
   files: {
-    "dist/sandbox/plugin.mjs": "94d98aa18f47f14789571714a64edf474fc6798c5ccb3509a2cfd3d105da0a8e",
-    "dist/sandbox/index.mjs": "02cae687d871b18581c841b60d6bca428e90da1c28c2ab7e434ab3fa2e5149ca",
+    "dist/sandbox/plugin.mjs": "008aa89d97e219404d311496a96c8b2f7f8ff71ce644004d49bef98954a05c11",
+    "dist/sandbox/index.mjs": "898db0fd874e49318200f354e220ddae4576e076d4750fd07c50f5f701492be0",
   },
 });
 
 const root = resolve(import.meta.dirname, "..");
 const pin = pairedCommercePin(root);
-if (pin.tag !== COMMERCE.tag) throw new Error(`package.json pins Commerce ${pin.tag}; this proof records ${COMMERCE.tag}. Record the new release's build digests here.`);
+if (pin.commit !== COMMERCE.commit) throw new Error(`package.json pins Commerce ${pin.commit}; this proof records ${COMMERCE.commit}. Record the new pin's build digests here.`);
 const run = (command, args, cwd, env = process.env) => {
   const result = spawnSync(command, args, { cwd, env, stdio: "inherit" });
   if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed with status ${result.status ?? "unknown"}`);
@@ -40,7 +40,7 @@ function mismatch(dir) {
   for (const [file, digest] of Object.entries(COMMERCE.files)) {
     const path = resolve(dir, file);
     if (!existsSync(path)) return `${path} is missing`;
-    if (sha256(path) !== digest) return `${path} does not match the recorded ${COMMERCE.tag} build`;
+    if (sha256(path) !== digest) return `${path} does not match the recorded build of ${COMMERCE.commit}`;
   }
   return null;
 }
@@ -49,7 +49,7 @@ const commerceDir = ensurePairedCommerceBuild({ root });
 if (!commerceDir) throw new Error("The paired proof needs a Commerce build; do not set DINKUS_PAIRED_COMMERCE_DIR empty.");
 const wrong = mismatch(commerceDir);
 if (wrong) throw new Error(wrong);
-console.log(`paired proof: Commerce ${COMMERCE.tag} ${pin.commit.slice(0, 12)}, plugin.mjs ${COMMERCE.files["dist/sandbox/plugin.mjs"].slice(0, 12)} verified`);
+console.log(`paired proof: Commerce ${pin.commit.slice(0, 12)}, plugin.mjs ${COMMERCE.files["dist/sandbox/plugin.mjs"].slice(0, 12)} verified`);
 
 const artifactDir = resolve(root, ".artifacts/paired");
 const evidence = resolve(root, "test-results/paired-product-on-sale");

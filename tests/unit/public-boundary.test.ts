@@ -1,5 +1,9 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+const { webhook } = vi.hoisted(() => ({ webhook: vi.fn() }));
+// Its answers are its own to prove (packages/host); here it is what the Worker lets a notice reach.
+vi.mock("@dinkuskit/host", () => ({ createStoreHost: () => ({ webhook, scheduled: () => undefined }) }));
+
 vi.mock("@astrojs/cloudflare/entrypoints/server", () => ({
   default: {
     fetch: vi.fn().mockImplementation(async () => new Response("OK", { status: 200 })),
@@ -90,7 +94,12 @@ describe("public boundary access evaluation", () => {
   it("allows only the exact installed guest POST protocol and safe callback reads", () => {
     const base = "/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest";
     expect(evaluatePublicBoundary("POST", `${base}/prepare`).allowed).toBe(true);
-    expect(evaluatePublicBoundary("POST", `${base}/start`).allowed).toBe(true);
+    // Only the store's own code starts a checkout, so Commerce's public start is refused however it is spelled, also
+    // where the admin is on and lets the rest of /_emdash/api through.
+    for (const start of [`${base}/start`, `${base}/%73tart`, `${base}/%2573tart`, `${base.replace("r_", "%72_")}/start`, `${base}/start/`]) {
+      expect(evaluatePublicBoundary("POST", start).status, start).toBe(405);
+      expect(evaluatePublicBoundary("POST", start, "", undefined, { DINKUS_EMDASH_ADMIN_ENABLED: "1" }).allowed, start).toBe(false);
+    }
     expect(evaluatePublicBoundary("POST", `${base}/cart`).allowed).toBe(true);
     expect(evaluatePublicBoundary("POST", `${base}/status`).allowed).toBe(false);
     expect(evaluatePublicBoundary("GET", `${base}/start`).status).toBe(405);
@@ -112,8 +121,8 @@ describe("public boundary access evaluation", () => {
     expect(evaluatePublicBoundary("DELETE", "/checkout/").status).toBe(405);
     expect(evaluatePublicBoundary("POST", "/checkout/success").status).toBe(405);
     expect(evaluatePublicBoundary("POST", "/_emdash/api/plugins/r_other/checkout/guest/start").status).toBe(405);
-    expect(evaluatePublicBoundary("POST", `${base.replace("r_", "%72_")}/start`).allowed).toBe(true);
-    expect(evaluatePublicBoundary("POST", `${base}/%2573tart`).allowed).toBe(true);
+    expect(evaluatePublicBoundary("POST", `${base.replace("r_", "%72_")}/cart`).allowed).toBe(true);
+    expect(evaluatePublicBoundary("POST", `${base}/%2563art`).allowed).toBe(true);
   });
 
   it("admits only same-host Commerce image transforms", () => {
@@ -178,6 +187,25 @@ describe("public boundary access evaluation", () => {
     const deleteProduct = evaluatePublicBoundary("DELETE", "/products/hoodie-black");
     expect(deleteProduct.allowed).toBe(false);
     expect(deleteProduct.status).toBe(405);
+  });
+
+  it("lets a payment provider's notice in at its exact address, as a POST", () => {
+    for (const path of ["/webhooks/payments/stripe", "/webhooks/payments/authorize-net"]) {
+      expect(evaluatePublicBoundary("POST", path).allowed).toBe(true);
+      for (const method of ["GET", "HEAD", "PUT", "OPTIONS"]) expect(evaluatePublicBoundary(method, path).status).toBe(405);
+      for (const other of [`${path}/`, `${path}/x`, path.replace("payments", "%70ayments"), path.replace("/payments", "//payments"), "/webhooks/payments/paypal"]) {
+        expect(evaluatePublicBoundary("POST", other).allowed, other).toBe(false);
+      }
+      expect(evaluatePublicBoundary("POST", path, "?next=dev-bypass").status).toBe(403);
+    }
+  });
+
+  it("opens the pay page for reading only, and the owner's health check only with the admin", () => {
+    expect(evaluatePublicBoundary("GET", "/checkout/pay").allowed).toBe(true);
+    expect(evaluatePublicBoundary("POST", "/checkout/pay").status).toBe(405);
+    expect(evaluatePublicBoundary("GET", "/_emdash/api/dinkus/health").allowed).toBe(false);
+    expect(evaluatePublicBoundary("GET", "/_emdash/api/dinkus/health", "", undefined, { DINKUS_EMDASH_ADMIN_ENABLED: "1" }).allowed).toBe(true);
+    expect(slashlessRedirectPath("/checkout/pay/")).toBe("/checkout/pay");
   });
 
   it("denies unsupported HTTP methods with 405", () => {
@@ -343,6 +371,31 @@ describe("worker boundary handler", () => {
     expect(res.status).toBe(429);
     expect(res.headers.get("Retry-After")).toBe("60");
     expect(limiter.limit).toHaveBeenCalledWith({ key: "demo:public:198.51.100.42" });
+  });
+
+  it("hands payment notices to the store's own code, counted apart from shoppers and never to Astro", async () => {
+    astroFetch.mockClear();
+    webhook.mockReset().mockImplementation(async (request: Request) => (new URL(request.url).pathname.startsWith("/webhooks/") ? new Response(null, { status: 200 }) : null));
+    const limiter = { limit: vi.fn().mockResolvedValue({ success: true }) }, env = { RATE_LIMITER: limiter };
+    const send = (path: string, method = "POST", to: { RATE_LIMITER?: typeof limiter } = env) => worker.fetch(new Request(`https://shop.test${path}`, { method, headers: { "cf-connecting-ip": "198.51.100.7" } }), to, dummyCtx);
+
+    const answer = await send("/webhooks/payments/stripe");
+    expect([answer.status, answer.headers.get("X-Content-Type-Options"), answer.headers.get("X-Robots-Tag")]).toEqual([200, "nosniff", "noindex, nofollow"]);
+    await send("/webhooks/payments/authorize-net");
+    expect(webhook.mock.calls.map(([request, , ctx]) => [new URL(request.url).pathname, ctx === dummyCtx])).toEqual([["/webhooks/payments/stripe", true], ["/webhooks/payments/authorize-net", true]]);
+    await send("/cart", "GET");
+    expect(limiter.limit.mock.calls.map(([{ key }]) => key)).toEqual(["webhook:stripe:198.51.100.7", "webhook:authorize-net:198.51.100.7", "demo:public:198.51.100.7"]);
+    expect(astroFetch).toHaveBeenCalledTimes(1);
+
+    // Refused before the store's code sees them.
+    webhook.mockClear();
+    expect((await send("/webhooks/payments/stripe", "GET")).status).toBe(405);
+    expect((await send("/webhooks/payments/%73tripe")).status).toBe(405);
+    limiter.limit.mockResolvedValue({ success: false });
+    expect((await send("/webhooks/payments/stripe")).status).toBe(429);
+    expect((await send("/webhooks/payments/stripe", "POST", {})).status).toBe(503);
+    expect(webhook).not.toHaveBeenCalled();
+    webhook.mockReset();
   });
 
   it("does not call the framework for encoded, unknown, or mutation targets", async () => {

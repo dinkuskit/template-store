@@ -4,6 +4,7 @@ import {
   applySecurityHeaders,
   decodedForms,
   evaluatePublicBoundary,
+  isCommercePublicStart,
   isExactGuestCheckoutPath,
   slashlessRedirectPath,
   validatePublicSearchQuery,
@@ -96,6 +97,8 @@ const storeRequest = defineMiddleware(async (context, next) => {
   if (
     slashlessPath &&
     (slashlessPath === "/checkout" ||
+      slashlessPath === "/checkout/success" ||
+      slashlessPath === "/checkout/pay" ||
       slashlessPath === "/account" ||
       slashlessPath === "/track-order" ||
       slashlessPath === "/review" ||
@@ -354,9 +357,12 @@ const storeRequest = defineMiddleware(async (context, next) => {
     }
   }
 
-  if (pathForms.some((path) => NATIVE_GUEST_CHECKOUT_POST_PATH.test(path))) {
+  const nativeCheckout = pathForms.some((path) => NATIVE_GUEST_CHECKOUT_POST_PATH.test(path));
+  if (nativeCheckout || isCommercePublicStart(pathForms)) {
     const response = new Response(
-      JSON.stringify({ error: "Native or source-alias checkout is not a supported install." }),
+      JSON.stringify({ error: nativeCheckout
+        ? "Native or source-alias checkout is not a supported install."
+        : "Checkout starts on the store's own checkout page." }),
       {
         status: 405,
         headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },

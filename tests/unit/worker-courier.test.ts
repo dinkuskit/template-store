@@ -8,13 +8,16 @@ vi.mock("@emdash-cms/cloudflare/worker", () => ({
   createScheduledHandler: () => (...args: unknown[]) => emdashPublishes(...args),
   PluginBridge: class PluginBridge {},
 }));
-// EmDash's own entry point for work outside a request. Each call hands the
-// courier the store's runtime, as it does in the Worker.
+// EmDash's own entry point for work outside a request. Each call hands @dinkuskit/host the store's runtime, as it does
+// in the Worker: once each for payments, Ship and the courier's calls.
 vi.mock("emdash/middleware", () => ({
-  withEmDashRuntime: async (run: (runtime: unknown) => unknown) => run(runtimes.shift()),
+  withEmDashRuntime: async (run: (runtime: unknown) => unknown) => run(runtimes.length > 1 ? runtimes.shift() : runtimes[0]),
 }));
 
-import { createScheduledHandler } from "../../src/worker.js";
+import { PLUGIN_IDS } from "@dinkuskit/host";
+import worker from "../../src/worker.js";
+
+const COMMERCE = PLUGIN_IDS.commerce;
 
 type Door = (route: { input: unknown; user?: unknown }, ctx: { kv: Kv }) => Promise<unknown>;
 type Kv = ReturnType<typeof memoryKv>;
@@ -44,7 +47,7 @@ function store(shipments: Array<{ id: string; at: string; data: Record<string, u
   const saved: string[] = [];
   const callers: unknown[] = [];
   const doors: Record<string, Door> = {
-    "dinkus-commerce courier/outbox": (outboxDoor({
+    [`${COMMERCE} courier/outbox`]: (outboxDoor({
       "order.shipped": async ({ after, limit }) => {
         const start = after === null ? 0 : Number(after);
         const items = shipments.slice(start, start + limit);
@@ -60,10 +63,13 @@ function store(shipments: Array<{ id: string; at: string; data: Record<string, u
       },
     }) as unknown as { handler: Door }).handler,
   };
-  const kv = { "dinkus-commerce": memoryKv(), "dinkus-reviews": memoryKv() } as Record<string, Kv>;
+  const kv = { [COMMERCE]: memoryKv(), "dinkus-reviews": memoryKv() } as Record<string, Kv>;
   const runtime = {
-    configuredPlugins: [{ id: "dinkus-commerce" }, { id: "dinkus-reviews" }],
-    sandboxedPlugins: new Map(),
+    configuredPlugins: [{ id: "dinkus-reviews" }],
+    // Mounted under its Registry id, which only the host's sender map can name.
+    sandboxedPlugins: new Map([[`${COMMERCE}:1.0.0`, {}]]),
+    sandboxedPluginEntries: [{ id: COMMERCE }],
+    refreshPluginState: async () => {},
     getPluginRouteMeta: (id: string, route: string) =>
       doors[`${id} ${route}`] ? { public: false, methods: ["POST"] } : null,
     async handlePluginApiRoute(id: string, _method: string, route: string, request: Request, user?: unknown) {
@@ -87,48 +93,41 @@ function waitUntilCollector() {
   return { kept, ctx: { waitUntil: (promise: Promise<unknown>) => kept.push(promise), passThroughOnException() {} } };
 }
 
-describe("the store's one-minute timer runs the courier", () => {
+describe("the store's one-minute timer", () => {
   beforeEach(() => {
     emdashPublishes.mockClear();
     runtimes.length = 0;
   });
 
-  it("carries Commerce's shipped orders to Reviews with nobody signed in, after EmDash's own scheduled publishing", async () => {
+  it("carries Commerce's shipped orders to Reviews with nobody signed in, beside EmDash's own scheduled publishing", async () => {
     const shop = store([shipment("order-1"), shipment("order-2")]);
-    runtimes.push(shop.runtime, shop.runtime);
-    const scheduled = createScheduledHandler();
+    runtimes.push(shop.runtime);
 
     const first = waitUntilCollector();
-    scheduled(minute, {}, first.ctx);
+    void worker.scheduled(minute, {}, first.ctx);
     expect(emdashPublishes).toHaveBeenCalledTimes(1);
     // The Worker keeps the run alive until it finishes.
     expect(first.kept).toHaveLength(1);
-    const report = await first.kept[0];
-    expect(report).toMatchObject({ receivers: 1, delivered: 2, unfinished: false, problems: [] });
+    await first.kept[0];
     expect(shop.saved).toEqual(["order-1:shipment-1", "order-2:shipment-1"]);
     expect(shop.callers.every((user) => user === undefined)).toBe(true);
 
     // The next minute finds nothing new.
-    const second = waitUntilCollector();
-    scheduled({ ...minute, scheduledTime: minute.scheduledTime + 60_000 }, {}, second.ctx);
-    expect(await second.kept[0]).toMatchObject({ delivered: 0, problems: [] });
+    await worker.scheduled({ ...minute, scheduledTime: minute.scheduledTime + 60_000 }, {}, waitUntilCollector().ctx);
     expect(shop.saved).toHaveLength(2);
   });
 
-  it("a courier that cannot reach the store logs it and leaves the timer working", async () => {
+  it("a store that can't be reached is logged and leaves the timer working", async () => {
     runtimes.push(undefined);
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const said: string[] = [];
+    const spies = (["warn", "error"] as const).map((level) => vi.spyOn(console, level).mockImplementation((...parts) => { said.push(parts.join(" ")); }));
     const { kept, ctx } = waitUntilCollector();
-    createScheduledHandler()(minute, {}, ctx);
+    void worker.scheduled(minute, {}, ctx);
     expect(emdashPublishes).toHaveBeenCalledTimes(1);
-    await expect(kept[0]).resolves.toBeNull();
-    expect(warn).toHaveBeenCalledWith("[courier] the run failed:", expect.any(String));
-    warn.mockRestore();
-  });
-
-  it("does not run for a timer the store did not set", () => {
-    const { kept, ctx } = waitUntilCollector();
-    createScheduledHandler({ generalCron: "* * * * *" })({ ...minute, cron: "0 0 * * *" }, {}, ctx);
-    expect(kept).toHaveLength(0);
+    await expect(kept[0]).resolves.toBeUndefined();
+    expect(said).toEqual(expect.arrayContaining([
+      "[dinkus-host] payments failed; the next minute tries again", "[dinkus-host] ship failed; the next minute tries again", expect.stringContaining("[courier] the run failed:"),
+    ]));
+    for (const spy of spies) spy.mockRestore();
   });
 });

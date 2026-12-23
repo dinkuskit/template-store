@@ -82,6 +82,8 @@ export function bypassProblem(route) {
   } else if (surface === "hosted") {
     if (path.startsWith("/_emdash")) return "hosted route must not be an /_emdash path";
     if (route.source === "payments" && !(
+      // The store's own addresses (@dinkuskit/host), then the hosted service's.
+      path === "/webhooks/payments/stripe" || path === "/webhooks/payments/authorize-net" ||
       path === "/webhooks/stripe" ||
       /^\/webhooks\/authorize-net\/[A-Za-z0-9._~-]+$/u.test(path)
     )) {
@@ -114,6 +116,8 @@ export function deriveBypasses(routes, { checkout = "on" } = {}) {
   const bypasses = checkout === "off"
     ? []
     : publicRoutes
+      // Commerce declares it public, but the store's Worker refuses it: checkout starts on the store's own page.
+      .filter(({ path, surface = "registry" }) => surface !== "registry" || !path.endsWith("/checkout/guest/start"))
       .map(({ path, methods, surface = "registry", auth }) => ({
         path,
         methods: [...methods],
@@ -295,18 +299,19 @@ export function readInstalledCommerce(root, env = process.env) {
   const manifestPath = override
     ? resolve(override, "route-manifest.json")
     : resolve(pairedCommerceDefaultDir(pin, root), "dist/sandbox/route-manifest.json");
+  // The pin's own build; the playground's Commerce is another release.
   const backendPath = override
     ? resolve(override, "backend.js")
-    : [
-      resolve(pairedCommerceDefaultDir(pin, root), ".tmp/registry-bundle/extracted/backend.js"),
-      resolve(root, ".artifacts/playground-plugins/commerce/package/backend.js"),
-    ].find((candidate) => existsSync(candidate));
+    : [".tmp/registry-bundle/extracted/backend.js", "dist/sandbox/plugin.mjs"]
+      .map((file) => resolve(pairedCommerceDefaultDir(pin, root), file)).find((candidate) => existsSync(candidate));
   if (!backendPath || !existsSync(manifestPath) || !existsSync(backendPath)) return null;
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   return {
-    manifest: JSON.parse(readFileSync(manifestPath, "utf8")),
+    manifest,
     backend: readFileSync(backendPath),
     runtimeId,
-    version: pin.tag.slice(1),
+    // A pin no release has yet still builds as the version its own manifest names.
+    version: pin.tag?.slice(1) ?? manifest.artifact?.version,
   };
 }
 

@@ -92,7 +92,7 @@ async function keepEndings(runtime: HostRuntime, change: (kept: Ending[]) => End
 
 /** Frees the cart of a checkout that ended unpaid. `again` when nobody can say yet. */
 async function reportEnding(runtime: HostRuntime, ending: Ending): Promise<"released" | "over" | "again"> {
-  let attempt: Attempt = { ...ending, session: null, more: false, events: [] };
+  let attempt: Attempt = { ...ending, reason: null, session: null, more: false, events: [] };
   if (ending.outcome === "expired-unpaid") {
     // Commerce wants to see the page that ran out, which only `verify` shows.
     const checked = await settleAttempt(runtime, ending.attemptId);

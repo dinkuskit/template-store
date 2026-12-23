@@ -30,11 +30,12 @@ test("a deactivated Registry install is sent nothing, even while still loaded", 
   await store.release(ctx);
   const next = await store.shopper();
   assert.equal((await store.holdCodes(next, [CODE])).ok, false);
+  // Starting the checkout itself reads what is on again, and drops them.
+  for (const id of [TAX, COUPONS]) assert.ok(store.inMemory().includes(id), "loaded until checkout starts");
   const { tax, started } = await store.pay(next, []);
   assert.deepEqual(tax, { kind: "none" }, "a Registry Tax the owner turned off means no tax");
   assert.equal(started.ok, true);
   assert.deepEqual(store.charged, [usd("11500")], "$110.00 and $5.00 shipping");
-  for (const id of [TAX, COUPONS]) assert.ok(store.inMemory().includes(id), "loaded throughout");
   assert.deepEqual(store.addonRan(), [], "no answer, hold or release call");
   assert.deepEqual(await store.addonRows(), kept, "and nothing of theirs changed");
   console.log("deactivated Registry proof", JSON.stringify({ realAddons: REAL_ADDONS, stillLoaded: true, answer: 0, hold: 0, release: 0 }));

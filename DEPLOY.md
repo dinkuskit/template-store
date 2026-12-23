@@ -1,12 +1,47 @@
 # Deployment and Cloudflare Access
 
-> **The demo Worker is retired.** `dinkuskit-template-demo` (demo.dinkuskit.com) was retired on 18 Oct 2026 ([dinkuskit/dinkuskit#51](https://github.com/dinkuskit/dinkuskit/pull/51); GrillTrack `hosted-demo-retired-20261031`). The public store is the playground (`astro.playground.config.mjs`, `wrangler.playground.jsonc`) and the live test store is beta.sm0ky.dev, built by `pnpm build:registry`. The demo Worker's `wrangler.jsonc`, `scripts/build-demo.mjs` and `pnpm build` are removed; the repository has no default Wrangler config, and a Cloudflare build of `astro.config.mjs` refuses to run unless `DINKUS_WRANGLER_CONFIG` names one (`pnpm build:registry` writes it).
+## `pnpm run deploy`
+
+Puts your store live on your own Cloudflare account. Write `pnpm run deploy`: plain `pnpm deploy` is another pnpm command.
+
+1. It needs the Workers Paid plan and a Cloudflare sign-in (`pnpm exec wrangler login`).
+2. It creates the store's D1 database, R2 bucket and KV namespace once and writes them into the committed `wrangler.jsonc`.
+   **Commit that file:** it is how the next deploy finds your store's data. It holds nothing secret.
+3. It uploads `EMDASH_ENCRYPTION_KEY` from `.env` only when the Worker has none, and never replaces it. **Back that key
+   up:** it opens your saved payment keys and logins.
+4. On a store without an account it prints a one-time link, only in your terminal. Paste it into your browser's address
+   bar to make the first admin account. Until then the Worker answers 403 for the admin, setup and sign-in addresses
+   (`DINKUS_BOOTSTRAP_TOKEN`).
+5. A plugin built into the Worker must not also be installed from the Registry. The deploy stops and says which one to
+   uninstall, keeping its data.
+
+### Take payments
+
+1. In the admin, install Commerce and Payments, and Ship if you use it.
+2. On **Store > Payment settings**, paste your own Stripe key or Authorize.net keys. Payments sets up the provider's
+   notices at `/webhooks/payments/stripe` or `/webhooks/payments/authorize-net` on your store.
+3. Signed in, open `/_emdash/api/dinkus/health`. `checkoutOpen` should be `true`. If not, `banners` says what to fix.
+
+Checkout, payments and refunds go straight to Stripe or Authorize.net. No `dinkuskit.com` address is involved. The Worker's
+one-minute cron trigger finds a payment whose notice got lost and whose shopper never came back, so keep it.
+
+**Don't deploy this version yet over a store that takes payments today.** It needs releases of Commerce and Payments that
+are merged but not published. With the released ones checkout stays closed. When you do update, let open checkouts finish
+first ([why](docs/implementation/host-checkout.md#for-the-owner)).
+
+### Other ways to build
+
+[Registry builds from Git](docs/implementation/registry-git-build.md) builds a Worker whose resources you made yourself
+(`pnpm run build:registry`). Its generated config (`runs/registry/wrangler.jsonc`) keeps `workers_dev` and `preview_urls`
+off and binds `LOADER` (`worker_loaders`), which runs the installed plugins in EmDash's sandbox and needs the Workers Paid
+plan. The playground is a separate Worker (`astro.playground.config.mjs`, `wrangler.playground.jsonc`).
 
 This repository does not change a store's live Cloudflare Access applications.
 
-A Registry store's generated config (`runs/registry/wrangler.jsonc`, [Registry builds from Git](docs/implementation/registry-git-build.md)) keeps Workers.dev and preview URLs disabled (`workers_dev: false`, `preview_urls: false`) and binds `LOADER` (`worker_loaders`), which runs the installed Commerce in EmDash's sandbox and which the Workers paid plan provides.
-
 ## Rule
+
+These rules are for a store that keeps `/_emdash*` behind Cloudflare Access. If Access covers the whole hostname, the two
+payment notice addresses above need an exact `POST` bypass each, or Stripe and Authorize.net can't reach the store.
 
 1. With `PAYMENTS_UNAVAILABLE=1` (the shipping default), keep all of
    `/_emdash*` behind Access. There are no exceptions, and nothing needs to be
@@ -14,8 +49,8 @@ A Registry store's generated config (`runs/registry/wrangler.jsonc`, [Registry b
    `bypasses: []`.
 2. When checkout is enabled, add only the exact routes marked `public` by the
    **installed** Commerce and Payments artifacts (the Commerce shopper cart,
-   checkout and order-status routes, plus the Payments provider
-   notification route). Never create a plugin-wide exception: no trailing
+   checkout and order-status routes). Payments has no public plugin route: its provider
+   notices arrive at the store's own `/webhooks/payments/` addresses. Never create a plugin-wide exception: no trailing
    wildcard under the plugins prefix, and no trailing wildcard under a single
    named plugin either. One bypass per exact path, nothing else.
 
@@ -107,41 +142,36 @@ Preview from the current pin (review only):
    - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public` (`GET`)
    - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public/item` (`GET`)
    - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/prepare` (`POST`)
-   - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/start` (`POST`)
-   - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/status` (`POST`)
+   - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/cart` (`POST`)
+   - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/readiness` (`GET`)
+   - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/orders/lookup` (`POST`)
 
-   Commerce with the server cart (commerce#272) adds
-   `/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/cart` (`POST`); the
-   store calls it in-process and no longer uses `checkout/guest/status`.
+   Commerce also declares `checkout/guest/start` public. The store's Worker
+   refuses it, so it needs no bypass: checkout starts only on `/checkout`.
 
    These are generated from `src/plugin.ts` and its route-id exports; the list
    above is only a review snapshot. The script fails if the source exposes a
    route without an explicit public/admin declaration.
-Payments issue #27 currently publishes no public Registry plugin routes.
-   Its provider webhooks are hosted routes, not `/_emdash` routes. The paired
-   Payments artifact must supply its exported manifest to the checker:
+Payments publishes no public plugin route. Its provider notices arrive at the
+store's own `/webhooks/payments/stripe` and `/webhooks/payments/authorize-net`,
+outside `/_emdash`. A route manifest for them can go through the same checker:
 
-   ```sh
-   node scripts/verify-access-routes.mjs \
-     --payments-manifest=path/to/payments-route-manifest.json \
-     --format=markdown
-   ```
+```sh
+node scripts/verify-access-routes.mjs \
+  --payments-manifest=path/to/payments-route-manifest.json \
+  --format=markdown
+```
 
-   Never copy a site-id placeholder into Access. The Payments manifest must
-   emit the concrete server-owned webhook path for the store (for example the
-   Authorize.net hosted route includes the site id) and its
-   `auth: "provider-signature"` authentication requirement. Each manifest route is
-   `{ "path", "public", "method" | "methods", "surface": "registry" | "hosted", "auth" }`.
-   The checker treats the manifest as untrusted: a public route becomes a
-   bypass only when its path is one exact literal path (no `*`, `{...}`,
-   `<...>`, query or trailing slash), it names explicit HTTP methods, a
-   `registry` route sits under one named plugin, and a public Payments route
-   belongs to `dinkus-payments`. Hosted Payments routes are limited to the
-   documented provider paths `/webhooks/stripe` and the concrete
-   `/webhooks/authorize-net/<site-id>` form; unrelated hosted paths are
-   refused. Every public Payments route must declare exactly
-   `auth: "provider-signature"`. Anything else is listed as refused and fails
-   `--check`.
+Each manifest route is
+`{ "path", "public", "method" | "methods", "surface": "registry" | "hosted", "auth" }`.
+The checker treats the manifest as untrusted: a public route becomes a bypass
+only when its path is one exact literal path (no `*`, `{...}`, `<...>`, query or
+trailing slash), it names explicit HTTP methods, a `registry` route sits under
+one named plugin, and a public Payments route belongs to `dinkus-payments`.
+Hosted Payments routes are limited to those two addresses and to the hosted
+service's `/webhooks/stripe` and `/webhooks/authorize-net/<site-id>`. Every
+public Payments route must declare exactly `auth: "provider-signature"`.
+Anything else is listed as refused and fails `--check`.
 
 Commerce route ids and declarations are read with the pinned TypeScript
 parser, not regular expressions or source evaluation. The supported subset is
@@ -165,8 +195,8 @@ module determine the emitted path.
 Commerce pin until upstream issue #79 adds the missing admin declaration and
 published route manifest. This is a release prerequisite, not permission to
 interpret an undeclared route as public. The policy checker audits only the
-actual deployment-policy inputs at the repository root: `DEPLOY.md` and
-`wrangler.playground.jsonc`, the one committed Worker config. It rejects concrete named-plugin wildcard paths (for
+actual deployment-policy inputs at the repository root: `DEPLOY.md`,
+`wrangler.jsonc` and `wrangler.playground.jsonc`. It rejects concrete named-plugin wildcard paths (for
 example, a named plugin followed by `/*`); tests, proof, and source fixtures
 are outside this audit scope.
 

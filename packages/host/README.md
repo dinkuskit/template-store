@@ -3,8 +3,9 @@
 The store Worker's own code between the DinkusKit plugins on an EmDash store. Commerce, Payments and Ship never call
 each other; this package carries every message between them, over private plugin routes that refuse anyone signed in.
 
-**Status:** not published. Tested against real EmDash 1.7.1, SQLite and workerd with the merged Commerce, Payments and
-Ship plugins, and stand-ins for Stripe, Authorize.net and hosted Ship. Not run on a deployed Worker or production D1.
+**Status:** not published. This repository's store uses it ([how](../../docs/implementation/host-checkout.md)). Tested
+against real EmDash 1.7.1 with the merged Commerce, Payments and Ship plugins, on SQLite and, as the built store, on D1
+in local workerd. Stripe, Authorize.net and hosted Ship are stand-ins. Not run on a deployed Worker or production D1.
 
 ## Use it
 
@@ -43,9 +44,11 @@ What a checkout call answers:
 | `refused` | Show `message` |
 | `closed` | New checkouts are closed; `readiness.code` says why |
 
-Two `pending` codes last longer. `NO_FORM`: Authorize.net's form ran out after a declined card, and the checkout ends by
+Three `pending` codes last longer. `NO_FORM`: Authorize.net's form ran out after a declined card, and the checkout ends by
 itself within about half an hour. `ACCOUNT_MISMATCH`: the cart was locked to a payment account the store has replaced.
-Payments can't promise that no page was opened there, so the cart stays locked; give the shopper a new cart.
+Payments can't promise that no page was opened there, so the cart stays locked; give the shopper a new cart. Do the same
+for `NO_LOCK`: a checkout opened before the store used this host. Its page may still take money, but Commerce makes no
+order of that, so the host sends nobody there. Let open checkouts finish before you update such a store.
 
 After such a change the new account's key never takes up or settles the old account's checkouts, and its payments never
 pay their orders. What the old account took before the change, and Payments had recorded, still reaches

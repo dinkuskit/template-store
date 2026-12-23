@@ -3,7 +3,7 @@ import StoreFooter from "../features/store-shell/StoreFooter.astro";
 import StoreHeader from "../features/store-shell/StoreHeader.astro";
 import { ReviewForm } from "../features/review-form/ui.ts";
 import { openReviewPage, reviewPageStatus, sendReviewForm } from "../features/review-form/index.js";
-import { acquireGuestCheckoutAdmission } from "../features/guest-cart/checkout-admission.js";
+import { acquireCheckoutAdmission } from "../features/guest-cart/host-checkout.js";
 import { STORE_TITLE, readStorefrontProfile } from "../features/store-shell/index.js";
 import { playgroundCheckoutAdmission } from "../features/playground-checkout/index.js";
 import { playgroundCheckoutConfigured, playgroundEnvOf } from "../features/playground-checkout/payments-port.js";
@@ -14,10 +14,7 @@ const profile = readStorefrontProfile();
 Astro.response.headers.set("Cache-Control", "no-store");
 // The link's secret is in this page's address, so the page never passes its address on.
 Astro.response.headers.set("Referrer-Policy", "no-referrer");
-const checkoutAdmission = await acquireGuestCheckoutAdmission({
-  runtime: Astro.locals.emdash,
-  request: Astro.request,
-}).catch(() => null);
+const checkoutAdmission = await acquireCheckoutAdmission(Astro).catch(() => null);
 const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
 const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 const playgroundAdmission = playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)));

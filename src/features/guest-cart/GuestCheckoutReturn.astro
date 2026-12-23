@@ -15,6 +15,9 @@ const title = order ? "Order confirmation"
   : result.kind === "confirming" ? "Confirming your payment"
   : result.kind === "slow" ? "Still confirming your payment"
   : result.kind === "held" ? "Payment not confirmed"
+  : result.kind === "unpaid" ? "Your payment isn't finished"
+  : result.kind === "form-ended" ? "The payment form can't be used again"
+  : result.kind === "account-changed" ? "This payment can't be finished here"
   : result.kind === "no-cart" ? "Thank you"
   : "We couldn't confirm your order";
 const message = order ? "Order confirmed."
@@ -22,6 +25,9 @@ const message = order ? "Order confirmed."
   : result.kind === "confirming" ? "We are checking with the payment provider whether your payment is complete. Select Check now to refresh your order status."
   : result.kind === "slow" ? "Your payment is not confirmed yet. If you paid, your confirmation email comes once it is. If you did not finish paying, your items are still in your cart."
   : result.kind === "held" ? "We're holding your cart until we know whether your payment went through. Check the status again before trying to pay."
+  : result.kind === "unpaid" ? "We don't have a payment for this order yet. If you just paid, wait a minute and check again before you pay. We're holding your cart until then."
+  : result.kind === "form-ended" ? "Your card wasn't accepted and this order isn't paid. Your cart opens again by itself within about half an hour, and then you can check out again."
+  : result.kind === "account-changed" ? "The store changed how it takes payments while your checkout was open. If you already paid, contact the store before you order again."
   : result.kind === "no-cart" ? "If you just paid, your confirmation email has your order details. You can also find your order with its number and your email."
   : contactHref ? "We couldn't confirm your order just now. Check your email, or contact us." : "We couldn't confirm your order just now. Check your email.";
 const statusRole = result.kind === "unavailable" ? "alert" : "status";
@@ -54,7 +60,7 @@ const hasDestination = Boolean(order && (order.email || order.recipient || order
           : <h2>Order details</h2>}
         {order.test && <span class="guest-checkout-test-badge" data-guest-checkout-test>TEST</span>}
         <span class="ephemera-rubber-stamp" data-ephemera-stamp aria-hidden="true">
-          <span class="ephemera-rubber-stamp__inner" data-ephemera-stamp-text>{order.test ? "PAID · STRIPE TEST" : "SETTLED · COMMERCE"}</span>
+          <span class="ephemera-rubber-stamp__inner" data-ephemera-stamp-text>{order.test ? "PAID · TEST" : "SETTLED · COMMERCE"}</span>
         </span>
       </div>
       <h3>Items</h3>
@@ -144,9 +150,22 @@ const hasDestination = Boolean(order && (order.email || order.recipient || order
   )}
   {result.kind === "slow" && <a data-guest-checkout-back-to-cart href="/cart">Back to your cart</a>}
   <div class="guest-checkout-actions" data-guest-checkout-actions>
-    {result.kind === "held" ? (
+    {result.kind === "unpaid" ? (
       <>
-        <a class="guest-checkout-continue" data-guest-checkout-status-retry href="/checkout/success">Check status again</a>
+        <form method="post" action="/checkout" data-guest-cart-continue>
+          <button type="submit" name="intent" value="continue" class="guest-checkout-continue" data-guest-cart-continue-payment>Continue to payment</button>
+        </form>
+        <a class="guest-checkout-account" data-guest-checkout-status-retry href="/checkout/success">Check status again</a>
+        <a class="guest-checkout-account" data-guest-checkout-back-to-cart href="/cart">Back to your cart</a>
+      </>
+    ) : result.kind === "account-changed" ? (
+      <form method="post" action="/checkout" data-guest-checkout-new-cart>
+        <input type="hidden" name="cart" value={result.cart} />
+        <button type="submit" name="intent" value="new-cart" class="guest-checkout-continue">Start a new cart</button>
+      </form>
+    ) : result.kind === "held" || result.kind === "form-ended" ? (
+      <>
+        <a class="guest-checkout-continue" data-guest-checkout-status-retry href={result.kind === "form-ended" ? result.statusUrl : "/checkout/success"}>Check status again</a>
         <a class="guest-checkout-account" data-guest-checkout-back-to-cart href="/cart">Back to your cart</a>
       </>
     ) : (

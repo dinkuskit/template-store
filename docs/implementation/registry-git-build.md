@@ -1,9 +1,12 @@
 # Registry builds from Git
 
-Use a dedicated Worker for this branch. `pnpm run build:registry` is the only
-Cloudflare build of this store: the repository has no default Wrangler config
-(the retired demo Worker's `wrangler.jsonc` and `pnpm build` are removed,
-GrillTrack `hosted-demo-retired-20261031`), and a Cloudflare build of
+Most stores need none of this: `pnpm run deploy` makes the resources, builds and
+deploys from the committed `wrangler.jsonc` ([deployment](../../DEPLOY.md)). Use
+this page for a Worker that Cloudflare builds from Git, with resources you made
+yourself.
+
+Use a dedicated Worker for this branch. `pnpm run build:registry` writes its own
+ignored config and never reads `wrangler.jsonc`; a Cloudflare build of
 `astro.config.mjs` refuses to start unless `DINKUS_WRANGLER_CONFIG` names one.
 The playground is a separate Worker built from `astro.playground.config.mjs`.
 Keep automatic builds disabled until the target resources, build inputs and
@@ -218,8 +221,8 @@ inspect and reuse the persisted record before retrying creation.
 ## Server cart public dispatch
 
 The cart pages and forms (`/cart`, `/cart/add`, `/cart/change`, `/cart.js`,
-`/cart/update.js`, `POST /checkout`, `/checkout/success`) call Commerce's
-`checkout/guest/prepare`, `cart` and `start` routes in-process through the
+`/cart/update.js`) call Commerce's `checkout/guest/prepare` and `cart` routes
+in-process through the
 public-only EmDash dispatcher from request locals (`src/features/guest-cart/server-cart.ts`).
 They preserve the installed guest-route admission gate and send only the
 configured store origin, the cart key from the HttpOnly `dk_cart` cookie, and
@@ -227,8 +230,15 @@ fixed content type and accept headers; no browser cookie or authorization
 header is forwarded. Form posts must come from the store's own origin. There is
 no HTTP self-fetch, private handler, or native Commerce fallback; missing
 locals or dispatcher admission shows the cart as unavailable. The browser-facing
-`/api/checkout/status` route is gone: a cart read runs Commerce's payment check,
-and the thank-you page is drawn on the server from the order behind the cookie.
+`/api/checkout/status` route is gone.
+
+Checkout itself (`POST /checkout`, `/checkout/pay`, `/checkout/success` and the
+provider notices at `/webhooks/payments/`) goes through `@dinkuskit/host`, which
+calls the plugins' private routes with nobody signed in
+([checkout through the host](host-checkout.md)). The Worker needs its one-minute
+cron trigger and `EMDASH_ENCRYPTION_KEY`; the generated config has the first, and
+the second is a runtime secret as above. Commerce's public `checkout/guest/start`
+is refused.
 
 ## Commerce runtime profile
 
@@ -242,9 +252,12 @@ Keep the selected package installed in the same site's original namespace; a
 missing or mismatched installation fails closed. There is no runtime-ID, URL,
 query, or browser-storage selector and no cross-profile fallback.
 
-Catalog and item reads, readiness admission, prepare/start URLs, and the local
-status proxy all use that selection. Only its exact guest prepare/start/status
-POST paths pass the storefront boundary; private adjacent routes retain their
+`@dinkuskit/host` knows the stable package only, so a `beta` store can't take
+payments: its checkout stays closed.
+
+Catalog and item reads, readiness admission and the cart all use that selection.
+Only its exact guest prepare and cart POST paths pass the storefront boundary;
+private adjacent routes retain their
 existing admin protection. The source Access preview uses the same profile:
 `DINKUS_COMMERCE_PROFILE=beta node scripts/verify-access-routes.mjs --check`.
 Its AST extraction remains strict about public metadata and methods. Preview

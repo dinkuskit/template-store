@@ -39,15 +39,19 @@ for (const profile of ["stable", "beta"]) {
         const api = await import(pathToFileURL(outfile));
         assert.equal(api.COMMERCE_REGISTRY_RUNTIME_ID, runtimeId);
         for (const route of ["prepare", "cart", "start"]) {
-          assert.equal(api.evaluatePublicBoundary("POST", `/_emdash/api/plugins/${runtimeId}/checkout/guest/${route}`).allowed, true);
+          // Only the store's own code starts a checkout (@dinkuskit/host).
+          assert.equal(api.evaluatePublicBoundary("POST", `/_emdash/api/plugins/${runtimeId}/checkout/guest/${route}`).allowed, route !== "start");
           assert.equal(api.isExactGuestCheckoutPath(`/_emdash/api/plugins/${otherId}/checkout/guest/${route}`), false);
           assert.equal(api.evaluatePublicBoundary("POST", `/_emdash/api/plugins/${otherId}/checkout/guest/${route}`).allowed, false);
         }
         for (const path of [
           "admin",
           "orders",
-          "product-category-panel",
           "checkout/addons/start",
+          "checkout/host",
+          "checkout/session",
+          "checkout/financial-event",
+          "fulfillment",
           "courier/outbox",
           "checkout/cart-email",
           "checkout/guest/start/extra",
@@ -89,21 +93,16 @@ for (const profile of ["stable", "beta"]) {
     const source = ".artifacts/source-deps/commerce/src/plugin.ts";
     const extracted = extractCommerceRoutes(source, { profile });
     assert.equal(extracted.unsupported.length, 0);
-    // The pinned Commerce's routes, in source order. 0.9.0 drops the store policies route (no-policy-records)
-    // and the Registry status route (a cart read does its job, commerce-cart-read-is-status-20261113), adds
-    // the shopper's cart (commerce-server-cart-20261113), drops the shopper account routes (sign-in moves
-    // to the Accounts plugin), and adds the order lookup (commerce-order-lookup-20261122), product category
-    // editor panel, store-only checkout add-ons door, courier outbox, and cart-email check.
+    // The pinned Commerce's routes, in source order: since 0.9.0 it has dropped Connect's store proof and the product
+    // category panel, and has the private doors of the host seam (its docs/contracts/host-seam.md).
     assert.deepEqual(
       extracted.routes.map(({ name, methods, public: isPublic }) => ({ name, methods, public: isPublic })),
       [
         { name: "catalog/public", methods: ["GET"], public: true },
         { name: "catalog/public/item", methods: ["GET"], public: true },
-        { name: "store-proof", methods: ["GET"], public: true },
         { name: "admin", methods: ["POST"], public: false },
         { name: "product-panel", methods: ["POST"], public: false },
         { name: "product-media-panel", methods: ["POST"], public: false },
-        { name: "product-category-panel", methods: ["POST"], public: false },
         { name: "catalog-items/set-on-sale", methods: ["POST"], public: false },
         { name: "catalog", methods: ["POST"], public: false },
         { name: "orders", methods: ["POST"], public: false },
@@ -111,6 +110,10 @@ for (const profile of ["stable", "beta"]) {
         { name: "checkout/guest/start", methods: ["POST"], public: true },
         { name: "checkout/guest/cart", methods: ["POST"], public: true },
         { name: "checkout/addons/start", methods: ["POST"], public: false },
+        { name: "checkout/host", methods: ["POST"], public: false },
+        { name: "checkout/session", methods: ["POST"], public: false },
+        { name: "checkout/financial-event", methods: ["POST"], public: false },
+        { name: "fulfillment", methods: ["POST"], public: false },
         { name: "checkout/guest/readiness", methods: ["GET"], public: true },
         { name: "courier/outbox", methods: ["POST"], public: false },
         { name: "checkout/cart-email", methods: ["POST"], public: false },

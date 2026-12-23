@@ -1169,6 +1169,13 @@
   color: var(--dinkus-action-color) !important;
   text-decoration: none;
 }
+button.guest-checkout-continue {
+  min-height: 44px;
+  border: 0;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
 .guest-checkout-account {
   padding: 0.7rem 1rem;
   border: 1.5px solid var(--store-ink-border);

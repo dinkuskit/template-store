@@ -13,11 +13,11 @@ import { tourBlocks } from "../../src/features/playground-tour/tour-plugin.js";
 import { retargetPlaygroundDeployLink, START_REAL_STORE_URL } from "../../src/features/playground/contract.js";
 
 describe("Playground Payments, Ship and tour", () => {
-  it("installs the pinned Commerce and the released Payments and Ship Registry bundles under their Registry ids", () => {
-    const { sourcePins, playgroundPlugins: pins } = JSON.parse(readFileSync("package.json", "utf8")).dinkuskit;
+  it("installs the released Commerce, Payments and Ship Registry bundles under their Registry ids", () => {
+    const { playgroundPlugins: pins } = JSON.parse(readFileSync("package.json", "utf8")).dinkuskit;
     const plugins = playgroundRegistryPlugins();
     expect(plugins.map((plugin) => [plugin.id, plugin.version])).toEqual([
-      [PLAYGROUND_INSTALLED_PLUGIN_IDS.commerce, sourcePins.commerce.tag.slice(1)],
+      [PLAYGROUND_INSTALLED_PLUGIN_IDS.commerce, pins.commerce.tag.slice(1)],
       [PLAYGROUND_INSTALLED_PLUGIN_IDS.payments, pins.payments.tag.slice(1)],
       [PLAYGROUND_INSTALLED_PLUGIN_IDS.ship, pins.ship.tag.slice(1)],
     ]);

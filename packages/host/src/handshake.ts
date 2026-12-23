@@ -21,7 +21,7 @@ export type HostState = "compatible" | "incompatible" | "missing" | "kid_mismatc
 export type HostWarning = "timer_stale" | "senders_invalid";
 export type HostCode =
   | "COMMERCE_MISSING" | "PAYMENTS_MISSING" | "ENCRYPTION_KEY_MISSING" | "PAYMENTS_NOT_CONNECTED" | "PAYMENTS_KEYS_UNREADABLE"
-  | "PAYMENTS_ACCOUNT_NOT_READY" | "SITE_URL_MISSING" | "SITE_URL_NOT_HTTPS"
+  | "PAYMENTS_ACCOUNT_NOT_READY" | "LIVE_PAYMENTS_DISALLOWED" | "SITE_URL_MISSING" | "SITE_URL_NOT_HTTPS"
   | "PAYMENTS_INCOMPATIBLE" | "COMMERCE_INCOMPATIBLE" | "PROOF_KEY_MISMATCH" | "HOST_CHECK_FAILED";
 
 export interface HostBanner {
@@ -48,6 +48,7 @@ const MESSAGES: Record<HostBanner["code"], string> = {
   PAYMENTS_NOT_CONNECTED: "Checkout is closed: no payment account is connected. Add your keys under Store > Payment settings.",
   PAYMENTS_KEYS_UNREADABLE: "Checkout is closed: the saved payment keys can't be read. Paste them again under Store > Payment settings.",
   PAYMENTS_ACCOUNT_NOT_READY: "Checkout is closed: the payment account can't take payments yet. Finish it with your provider, then press Check under Store > Payment settings.",
+  LIVE_PAYMENTS_DISALLOWED: "Checkout is closed: this storefront only allows test-mode payments, not a live payment account.",
   SITE_URL_MISSING: "Checkout is closed: the store doesn't know its own address. Set Site URL under Settings > General, then deploy the store again.",
   SITE_URL_NOT_HTTPS: "Checkout is closed: Authorize.net only sends shoppers back to an https:// address. Set one as Site URL under Settings > General, then deploy the store again.",
   PAYMENTS_INCOMPATIBLE: "Checkout is closed: this version of DinkusKit Payments doesn't work with the store's code. Update both to matching versions.",
@@ -142,7 +143,7 @@ export async function siteOrigin(runtime: Pick<HostRuntime, "db" | "config">): P
 }
 
 /** Run before a checkout starts and at the start of each minute. Repeating it writes nothing. */
-export async function ensureHostReady(runtime: HostRuntime): Promise<HostReadiness> {
+export async function ensureHostReady(runtime: HostRuntime, options?: { requiredMode?: "test" }): Promise<HostReadiness> {
   try {
     if (!isMounted(runtime, "commerce")) return closed("missing", "COMMERCE_MISSING");
     if (!isMounted(runtime, "payments")) return closed("missing", "PAYMENTS_MISSING");
@@ -157,6 +158,7 @@ export async function ensureHostReady(runtime: HostRuntime): Promise<HostReadine
     if (saved.state !== "saved") return closed("missing", saved.state === "none" ? "PAYMENTS_NOT_CONNECTED" : "PAYMENTS_KEYS_UNREADABLE");
     // Payments would refuse a new checkout, and once bound Commerce would lock carts for it.
     if (!saved.ready) return closed("missing", "PAYMENTS_ACCOUNT_NOT_READY");
+    if (options?.requiredMode && saved.account.mode !== options.requiredMode) return closed("incompatible", "LIVE_PAYMENTS_DISALLOWED");
     if (saved.account.provider === "authorize_net" && !origin.startsWith("https:")) return closed("missing", "SITE_URL_NOT_HTTPS");
     const refusal = await askPayments(runtime, saved.revision);
     if (refusal) return refusal;

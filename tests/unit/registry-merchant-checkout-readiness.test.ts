@@ -136,14 +136,14 @@ describe("parseCheckoutReadiness contract validation", () => {
     ).toBeNull();
   });
 
-  it("rejects non-test mode (e.g. live or staging)", () => {
+  it("accepts a live account and rejects any other mode", () => {
     expect(
       parseCheckoutReadiness({
         schema: CHECKOUT_READINESS_SCHEMA,
         status: "supported",
         mode: "live",
       }),
-    ).toBeNull();
+    ).toEqual({ schema: CHECKOUT_READINESS_SCHEMA, status: "supported", mode: "live" });
 
     expect(
       parseCheckoutReadiness({

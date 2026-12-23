@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { admitRegistryCheckoutConfig } from "@dinkuskit/commerce/features/checkout";
+import { admitRegistryCheckoutConfig } from "@dinkuskit/playground-commerce/features/checkout";
 import { resetStorePassCache } from "../../src/features/playground-checkout/index.js";
 import {
   playgroundAttemptBelongsToVisitor,

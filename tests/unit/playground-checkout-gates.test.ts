@@ -59,7 +59,7 @@ describe("playground sandbox checkout gates", () => {
 
   it("stay closed on non-playground hosts even when fully configured", async () => {
     Object.assign(process.env, READY);
-    expect((await call(registryStart, { playground: false })).response.status).toBe(503);
+    expect((await call(registryStart, { playground: false })).response.status).toBe(405);
     expect((await call(nativeStart, { playground: false })).response.status).toBe(405);
   });
 
@@ -174,7 +174,7 @@ describe("sandbox checkout body guard", () => {
 
 describe("the store's own checkout calls in the playground", () => {
   it("need the visitor's IP and pass the limiter before Commerce starts a payment", async () => {
-    const { startServerCheckout } = await import("../../src/features/guest-cart/server-cart.js");
+    const { startPlaygroundCheckout } = await import("../../src/features/guest-cart/server-cart.js");
     Object.assign(process.env, READY);
     const dispatch = vi.fn(async () => ({ success: true, data: { ok: false, error: { code: "INVALID_CART", message: "x" } } }));
     const ctx = (ip: string | null, limiter: unknown) => {
@@ -187,10 +187,10 @@ describe("the store's own checkout calls in the playground", () => {
       };
     };
     const allow = { limit: async () => ({ success: true }) };
-    expect(await startServerCheckout(ctx(null, allow), { email: "a@example.test" })).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
-    expect(await startServerCheckout(ctx("203.0.113.7", { limit: async () => ({ success: false }) }), { email: "a@example.test" }))
+    expect(await startPlaygroundCheckout(ctx(null, allow), { email: "a@example.test" })).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(await startPlaygroundCheckout(ctx("203.0.113.7", { limit: async () => ({ success: false }) }), { email: "a@example.test" }))
       .toMatchObject({ ok: false, error: { code: "RATE_LIMITED" } });
-    expect(await startServerCheckout(ctx("203.0.113.7", undefined), { email: "a@example.test" })).toMatchObject({ ok: false, error: { code: "RATE_LIMITED" } });
+    expect(await startPlaygroundCheckout(ctx("203.0.113.7", undefined), { email: "a@example.test" })).toMatchObject({ ok: false, error: { code: "RATE_LIMITED" } });
     expect(dispatch).not.toHaveBeenCalled();
   });
 });

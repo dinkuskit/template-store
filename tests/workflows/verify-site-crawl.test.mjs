@@ -605,7 +605,7 @@ async function writeBoundManifest(dir) {
     plugin: "dinkus-commerce",
     artifact: {
       package: "@dinkuskit/commerce",
-      version: pairedCommercePin(root).tag.slice(1),
+      version: pairedCommercePin(root).tag?.slice(1) ?? "0.9.0",
       file: "backend.js",
       bytes: bytes.length,
       sha256: createHash("sha256").update(bytes).digest("hex"),

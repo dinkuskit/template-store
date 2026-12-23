@@ -161,7 +161,7 @@ jobs:
         run: |
           set -euo pipefail
           commerce_commit="$(node --input-type=module -e \
-            "import { readFileSync } from 'node:fs'; console.log(JSON.parse(readFileSync('package.json','utf8')).dinkuskit.sourcePins.commerce.commit)")"
+            "import { readFileSync } from 'node:fs'; console.log(JSON.parse(readFileSync('package.json','utf8')).dinkuskit.playgroundPlugins.commerce.commit)")"
           message="template-store=${SOURCE_SHA} commerce=${commerce_commit}"
           echo "message=${message}" >> "$GITHUB_OUTPUT"
           echo "::notice title=Playground source commits::${message}"

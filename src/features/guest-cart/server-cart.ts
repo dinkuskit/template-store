@@ -13,6 +13,7 @@ import {
 } from "./checkout-protocol.js";
 import { canDispatchInstalledGuestCheckout, readInstalledCheckoutReadiness } from "./checkout-admission.js";
 import { withStoreRuntime, type AddonAnswer } from "../coupons/index.js";
+import { storeHost } from "../store-host/index.js";
 import type { TaxAnswer } from "../tax/index.js";
 import { GUEST_CART_MAX_LINES, GUEST_CART_MAX_QUANTITY } from "./intent.js";
 import { checkoutLimited, playgroundCheckoutConfigured, visitorIp } from "../playground-checkout/index.js";
@@ -72,10 +73,13 @@ export type ServerCartContext = Readonly<{
 
 type PublicDispatcher = (pluginId: string, method: string, path: string, request: Request) => Promise<unknown>;
 
+/** Sends the shopper on. A cart's or checkout's answer is never kept, whatever page it names. */
+export const seeOther = (location: string): Response => new Response(null, { status: 303, headers: { location, "Cache-Control": "no-store" } });
+
 /** Plain shop words for each refusal a shopper can meet. */
 export const CART_ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
   PRODUCT_UNAVAILABLE: "That item is sold out or no longer for sale.",
-  CHECKOUT_FROZEN: "Your cart is held while a payment is open. Return to secure checkout to pay, or wait for it to expire.",
+  CHECKOUT_FROZEN: "Your cart is held while a payment is open. Finish paying, or wait for the payment to expire.",
   CONTENTION: "Your cart changed in another tab. Check it and try again.",
   INVALID_CART: "That cart change could not be made.",
   INVALID_INPUT: "That cart change could not be made.",
@@ -86,6 +90,7 @@ export const CART_ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
   STOP_LINK: "Nothing was stopped: this browser now holds a different cart. Open the stop link in the email again.",
   RATE_LIMITED: "Too many test checkouts from here. Try again in about 10 minutes.",
   PAYMENTS_UNAVAILABLE: "Checkout is not available yet.",
+  CHECKOUT_PENDING: "Checkout could not start just now. Try again in a minute.",
   INVENTORY_UNAVAILABLE: "An item in your cart just sold out. Check your cart and try again.",
   UNAVAILABLE: "The cart is unavailable right now. Try again in a moment.",
 });
@@ -102,7 +107,7 @@ function envOf(locals: App.Locals): Record<string, unknown> {
   return ((locals as { __playgroundEnv?: Record<string, unknown> }).__playgroundEnv ?? process.env) as Record<string, unknown>;
 }
 
-function isPlayground(locals: App.Locals): boolean {
+export function isPlayground(locals: App.Locals): boolean {
   return Boolean((locals as { __playgroundDb?: unknown }).__playgroundDb);
 }
 
@@ -483,11 +488,8 @@ export function resolveCheckoutPhoneField(input: Readonly<{
 }
 
 /** Map a Commerce start-checkout refusal to a phone field error when it names phone, else a page-level error. */
-export function checkoutStartError(started: ServerCartResult): ContactFieldError | Readonly<{ field: null; message: string }> {
-  if (!started.ok && started.error.code === "INVALID_CART" && /phone/iu.test(started.error.message)) {
-    return { field: "phone", message: started.error.message };
-  }
-  return { field: null, message: started.ok ? "Checkout could not start. Try again." : started.error.message };
+export function checkoutStartError(error: ServerCartError): ContactFieldError | Readonly<{ field: null; message: string }> {
+  return { field: error.code === "INVALID_CART" && /phone/iu.test(error.message) ? "phone" : null, message: error.message };
 }
 
 function lineForCommerce(line: ServerCartLineInput) {
@@ -581,9 +583,19 @@ export async function changeServerCart(
       return { ok: true, cart: answer.cart, checkout: answer.checkout };
     }
     if (!answer.ok && answer.code === "CONTENTION" && options.version === undefined && tries === 0) continue;
+    // Held by a checkout that may be over by now: its payment page can run out or be paid without Commerce having heard.
+    let refusal = answer.ok ? null : answer.code;
+    if (refusal === "CHECKOUT_FROZEN" && tries === 0 && !isPlayground(ctx.locals)) {
+      const { status } = await storeHost.settleCheckout({ cartKey: key });
+      if (status === "ended" || status === "paid") {
+        if (options.version === undefined) continue;
+        // An agent quoted the held cart's version, and settling moved it on: it reads the cart again first.
+        refusal = "CONTENTION";
+      }
+    }
     if (!answer.ok) {
       const latest = await callCommerce(ctx, "cart", {}, key);
-      return failure(answer.code, latest.ok ? { cart: latest.cart ?? emptyCart(), checkout: latest.checkout } : { cart: current });
+      return failure(refusal ?? answer.code, latest.ok ? { cart: latest.cart ?? emptyCart(), checkout: latest.checkout } : { cart: current });
     }
     return failure("UNAVAILABLE");
   }
@@ -648,11 +660,25 @@ export function setServerCartQuantity(ctx: ServerCartContext, catalogItemId: str
     line.catalogItemId !== catalogItemId ? [line] : quantity > 0 ? [{ catalogItemId, quantity }] : []));
 }
 
+/** What Commerce's start and its add-ons door take besides the cart. */
+export function checkoutRequest(contact: GuestCheckoutContact, news: boolean, addons: readonly (AddonAnswer | TaxAnswer)[]) {
+  // news: the shopper ticked "Email me with news and offers" (commerce-abandoned-cart-email-20261122).
+  return { contact, ...(news ? { news: true } : {}), ...(addons.length ? { addons } : {}) };
+}
+
+/** A refusal to start checkout, in words for the shopper. */
+export function startRefusal({ code, message }: Readonly<{ code: string; message?: string | undefined }>): ServerCartError {
+  // Commerce words its address refusals for shoppers ("The store does not ship to this country").
+  return code === "INVALID_CART" && message && /address|country|ship|phone|email|contact/iu.test(message)
+    ? { code, message } : { code, message: cartErrorText(code) };
+}
+
 /**
- * Start checkout from the saved cart with the shopper's contact. The playground's limiter and visitor-IP rule
- * apply here as they do on the plugin route.
+ * The playground's checkout, through the hosted Payments service its released Commerce uses. Every other store starts
+ * one through @dinkuskit/host (host-checkout.ts). The playground's limiter and visitor-IP rule apply here as they do on
+ * the plugin route.
  */
-export async function startServerCheckout(
+export async function startPlaygroundCheckout(
   ctx: ServerCartContext,
   contact: GuestCheckoutContact,
   news = false,
@@ -665,19 +691,13 @@ export async function startServerCheckout(
     const limiter = (ctx.locals as { __playgroundCheckoutLimiter?: unknown }).__playgroundCheckoutLimiter;
     if (await checkoutLimited(ctx.request, limiter)) return failure("RATE_LIMITED");
   }
-  // news: the shopper ticked "Email me with news and offers" (commerce-abandoned-cart-email-20261122).
-  const body = { contact, ...(news ? { news: true } : {}), ...(addons.length ? { addons } : {}) };
   // With a coupon's or Tax's answer, checkout starts through Commerce's add-ons door, which checks every line's price
   // again, and that a tax answer priced the order's own address.
-  const answer = await callCommerce(ctx, addons.length ? "addons" : "start", body, key);
+  const answer = await callCommerce(ctx, addons.length ? "addons" : "start", checkoutRequest(contact, news, addons), key);
   if (!answer.ok) {
     const latest = await readServerCart(ctx);
     const extra = latest.ok ? { cart: latest.cart, checkout: latest.checkout } : {};
-    // Commerce words its address refusals for shoppers ("The store does not ship to this country").
-    if (answer.code === "INVALID_CART" && answer.message && /address|country|ship|phone|email|contact/iu.test(answer.message)) {
-      return { ok: false, error: { code: answer.code, message: answer.message }, ...extra };
-    }
-    return failure(answer.code, extra);
+    return { ok: false, error: startRefusal(answer), ...extra };
   }
   // Skip the redundant readServerCart when the start answer already tells us
   // the terminal state of the cart.
@@ -869,16 +889,19 @@ export function wantsJson(request: Request, url: URL): boolean {
 }
 
 /** The cart as the page script and agents read it. */
-export function cartJson(result: ServerCartResult) {
+export function cartJson(result: ServerCartResult, playground = false) {
   const cart = result.cart ?? emptyCart();
+  const { attemptId = null, state = null } = result.checkout ?? {};
+  const open = attemptId !== null && state !== "released-retry" && state !== "paid";
   return {
     ok: result.ok,
     cart: { lines: cart.lines, version: cart.version, itemCount: cart.itemCount, expiresAt: cart.expiresAt },
     ...(result.checkout ? {
       checkout: {
         state: result.checkout.state,
-        open: result.checkout.attemptId !== null && result.checkout.state !== "released-retry" && result.checkout.state !== "paid",
-        continueUrl: result.checkout.redirectUrl,
+        open,
+        // The store's own page goes on to the payment: a provider's address may have run out by now.
+        continueUrl: playground ? result.checkout.redirectUrl : open ? "/checkout" : null,
       },
     } : {}),
     ...(result.ok ? {} : { error: result.error }),
