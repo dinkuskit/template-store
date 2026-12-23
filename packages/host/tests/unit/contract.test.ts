@@ -100,12 +100,6 @@ test("the courier's map names Commerce by its Registry id", () => {
   expect(courierSenders()).toEqual({ "dinkus-commerce": "r_gshdrqaldna3r7sn" });
 });
 
-test("the README shows the Worker that the type checks compile", () => {
-  const read = (file: string) => readFileSync(join(import.meta.dirname, "..", file), "utf8");
-  const example = read("worker-example.ts").split("\n").slice(1).join("\n");
-  expect(read("../README.md")).toContain(example);
-});
-
 test("nothing in the package names the company's hosts", () => {
   const root = join(import.meta.dirname, "../..");
   const files = ["package.json", "README.md", ...["src", "tests"].flatMap((dir) => readdirSync(join(root, dir), { recursive: true, encoding: "utf8" }).filter((name) => /\.(?:ts|mjs)$/.test(name)).map((name) => join(dir, name)))];

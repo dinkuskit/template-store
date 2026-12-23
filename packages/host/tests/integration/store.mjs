@@ -7,7 +7,7 @@
  * and its passes, public DNS and Astro's session store. Any other address fails the call and is kept in `elsewhere`.
  */
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,8 +17,9 @@ const IDS = { commerce: "r_gshdrqaldna3r7sn", payments: "r_3brsc2on3bu673rn", sh
 /** The company's own domain, spelled apart so that a search of this package for it finds nothing. */
 export const HOME = ["dinkuskit", "com"].join(".");
 
-// What Astro's build puts behind these names. The first store opened is the one `withEmDashRuntime` finds.
-const site = globalThis.__hostSite = {};
+// What Astro's build puts behind these names. The first store opened is the one `withEmDashRuntime` finds. Its config and
+// plugins are filled in then, because EmDash may read these modules before that (`releasedStore`).
+const site = globalThis.__hostSite = { config: {}, sandboxed: [], opened: false };
 const asModule = (source) => ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
 const SITE = "globalThis.__hostSite";
 const MODULES = {
@@ -106,37 +107,90 @@ export const CONTACT = { email: "private-shopper@example.test", phone: "+1555000
  * What the tests read of Commerce's kept orders and Payments' ledger.
  * @typedef {{ paidOrder: { orderId: string, paidAt?: string }, number?: number, revision?: number, completed?: { at: string, carrier?: string } }} KeptOrder
  * @typedef {{ orderId: string, operationType: string, ackedAt: string | null }} LedgerRow
+ * @typedef {{ plugin_id: string, collection: string, id: string, data: string, revision: string }} StoredRow
+ * @typedef {{ name: string, value: string, revision: string }} StoredOption
  */
 
 /**
  * Opens a store with these plugins. The first one in the process is the site the real `withEmDashRuntime` finds. EmDash
- * keeps one plugin sandbox per process, so a second store here can have none of its own.
- * @param {{ mounted?: string[], plugins?: import("emdash").ResolvedPlugin[] }} [options]
+ * keeps one plugin sandbox per process, so a second store here can have none of its own while the first is open.
+ * `dir` opens the database a closed store left there.
+ * @param {{ mounted?: string[], plugins?: import("emdash").ResolvedPlugin[], dir?: string, origin?: string }} [options]
  */
-export async function openStore({ mounted = ["commerce", "payments", "ship"], plugins = [] } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "dinkus-host-")), url = `file:${join(dir, "store.db")}`;
-  const config = { siteUrl: ORIGIN, database: { entrypoint: `host-${randomBytes(4).toString("hex")}`, type: "sqlite", config: { url } } };
+export async function openStore({ mounted = ["commerce", "payments", "ship"], plugins = [], dir = mkdtempSync(join(tmpdir(), "dinkus-host-")), origin = ORIGIN } = {}) {
+  const url = `file:${join(dir, "store.db")}`;
+  const config = { siteUrl: origin, database: { entrypoint: `host-${randomBytes(4).toString("hex")}`, type: "sqlite", config: { url } } };
   const parts = {
     config, plugins, sandboxed: mounted.map(entry), createDialect: () => createDialect({ url }), createSandboxRunner: (options) => new WorkerdSandboxRunner(options),
   };
   let runtime, run;
-  if (!site.config) {
-    Object.assign(site, parts);
+  if (!site.opened) {
+    Object.assign(site, parts, { config: Object.assign(site.config, config), sandboxed: site.sandboxed, opened: true });
+    site.sandboxed.push(...parts.sandboxed);
     const { withEmDashRuntime } = await import("emdash/middleware");
     run = withEmDashRuntime;
     await run((found) => { runtime = found; });
   } else {
-    const { EmDashRuntime } = await import("emdash/internal/plugin-test-runtime");
-    runtime = await EmDashRuntime.create({
-      config, plugins, sandboxedPluginEntries: parts.sandboxed, createDialect: parts.createDialect, createSandboxRunner: parts.createSandboxRunner,
-      createStorage: null, createScheduler: null, sandboxEnabled: true, siteInfo: { name: "Demo Shop", url: ORIGIN },
-    });
+    runtime = await createRuntime(parts);
     run = async (work) => work(runtime);
   }
-  return makeStore({ runtime, run, dir });
+  return makeStore({ runtime, run, dir, origin });
+}
+async function createRuntime({ config, plugins, sandboxed, createDialect, createSandboxRunner }) {
+  const { EmDashRuntime } = await import("emdash/internal/plugin-test-runtime");
+  return EmDashRuntime.create({
+    config, plugins, sandboxedPluginEntries: sandboxed, createDialect, createSandboxRunner,
+    createStorage: null, createScheduler: null, sandboxEnabled: true, siteInfo: { name: "Demo Shop", url: config.siteUrl },
+  });
 }
 
-async function makeStore({ runtime, run, dir }) {
+/** The same rows `by` seconds later: every ISO time and every time in whole seconds moves together. */
+const later = (text, by) => text.replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, (at) => new Date(Date.parse(at) + by * 1000).toISOString())
+  .replace(/\b1[78]\d{8}\b/g, (at) => String(Number(at) + by));
+/**
+ * The database of a store on the last stable releases, Commerce 0.9.0 and Payments 0.6.1, closed again. Commerce's rows
+ * were written by 0.9.0's own bundle; Commerce keeps them, and Payments its released manifest, for their own upgrade
+ * tests. Payments 0.6.1 stores no rows, only its encrypted Connect session and a note beside it.
+ * @returns {Promise<{ dir: string, origin: string, saved: { rows: StoredRow[], options: StoredOption[] }, secrets: Record<string, string>, orders: Record<string, string>, carts: Record<string, string>, shoppers: Record<string, string> }>}
+ */
+export async function releasedStore() {
+  const { createSettingsAccess, OptionsRepository } = await import("emdash");
+  const text = readFileSync(join(built.commerce.dir, "tests/fixtures/commerce-0.9.0/store.json"), "utf8");
+  const old = JSON.parse(later(text, seconds() - Math.floor(Date.parse(JSON.parse(text).capturedAt) / 1000)));
+  // Its shoppers' cart keys work only at the address they were given out at.
+  const { commerceOrigin: origin } = JSON.parse(JSON.parse(old.options.find(({ name }) => name.endsWith(":installedCheckout")).value));
+  const payments = JSON.parse(readFileSync(join(built.payments.dir, "tests/fixtures/payments-0.6.1/manifest.json"), "utf8"));
+  const idle = { code: "export default { hooks: {}, routes: {} };", capabilities: [], allowedHosts: [], hooks: [], routes: [] };
+  const dir = mkdtempSync(join(tmpdir(), "dinkus-host-")), url = `file:${join(dir, "store.db")}`;
+  const runtime = await createRuntime({
+    config: { siteUrl: origin, database: { entrypoint: `released-${randomBytes(4).toString("hex")}`, type: "sqlite", config: { url } } }, plugins: [],
+    sandboxed: [{ ...idle, id: IDS.commerce, version: old.version, storage: old.storage }, { ...idle, id: IDS.payments, version: payments.version, storage: payments.storage }],
+    createDialect: () => createDialect({ url }), createSandboxRunner: (options) => new WorkerdSandboxRunner(options),
+  });
+  if (old.pluginId !== IDS.commerce || !await runtime.ensureStorageIndexesSynced()) throw new Error("not the released store");
+  for (const row of old.rows) await runtime.db.insertInto("_plugin_storage").values(row).execute();
+  for (const row of old.options) await runtime.db.insertInto("options").values(row).execute();
+  for (const row of old.cron) await runtime.db.insertInto("_emdash_cron_tasks").values(row).execute();
+  const options = new OptionsRepository(runtime.db), secrets = { connection: "synthetic-connection", registry_session: JSON.stringify({ kind: "session", token: "synthetic-sign-in" }) };
+  await createSettingsAccess(options, IDS.commerce, { connection: { type: "secret", label: "connection" } }).set("connection", secrets.connection);
+  await createSettingsAccess(options, IDS.payments, payments.admin.settingsSchema).set("registry_session", secrets.registry_session);
+  await options.set(`plugin:${IDS.payments}:state:registry-v2-control`, { phase: "complete", flowId: "synthetic-flow" });
+  const saved = await savedIn(runtime.db);
+  await runtime.shutdown();
+  await runtime.db.destroy();
+  return { dir, origin, saved, secrets, orders: old.orders, carts: old.carts, shoppers: old.shoppers };
+}
+
+/**
+ * Every plugin row and every option, exactly as the database has them.
+ * @returns {Promise<{ rows: StoredRow[], options: StoredOption[] }>}
+ */
+const savedIn = async (db) => ({
+  rows: await db.selectFrom("_plugin_storage").selectAll().orderBy("plugin_id").orderBy("collection").orderBy("id").execute(),
+  options: await db.selectFrom("options").selectAll().orderBy("name").execute(),
+});
+
+async function makeStore({ runtime, run, dir, origin }) {
   const { createSettingsAccess, OptionsRepository, PluginStorageRepository } = await import("emdash");
   const { onRequest: auth } = await import("emdash/internal/middleware/auth");
   const { createKyselyAdapter } = await import("@emdash-cms/auth/adapters/kysely");
@@ -152,13 +206,13 @@ async function makeStore({ runtime, run, dir }) {
   const secret = (plugin, key) => createSettingsAccess(options, IDS[plugin], { [key]: { type: "secret", label: key } });
   const post = async (plugin, route, body, { headers = {}, user } = {}) => {
     const answer = await runtime.handlePluginApiRoute(IDS[plugin], "POST", route,
-      new Request(`${ORIGIN}/_emdash/api/plugins/${IDS[plugin]}/${route}`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, ...headers }, body: JSON.stringify(body) }), user);
+      new Request(`${origin}/_emdash/api/plugins/${IDS[plugin]}/${route}`, { method: "POST", headers: { "content-type": "application/json", origin, ...headers }, body: JSON.stringify(body) }), user);
     if (!answer.success) throw new Error(`${plugin} ${route}: ${JSON.stringify(answer.error)}`);
     return answer.data;
   };
-  const rows = (name) => new PluginStorageRepository(runtime.db, IDS.commerce, name, built.commerce.manifest.storage[name].indexes);
+  const rows = (name, plugin = "commerce") => new PluginStorageRepository(runtime.db, IDS[plugin], name, built[plugin].manifest.storage[name].indexes);
   const store = {
-    runtime, run, options, post, users,
+    runtime, run, options, post, users, dir, rows,
     /** A plugin's encrypted setting, and its stored bytes. */
     secret: (plugin, key) => secret(plugin, key).get(key),
     setSecret: (plugin, key, value) => secret(plugin, key).set(key, value),
@@ -200,7 +254,8 @@ async function makeStore({ runtime, run, dir }) {
     /** @returns {Promise<KeptOrder[]>} */
     orders: async () => (await rows("orders").query({ limit: 100 })).items.map(({ data }) => data),
     /** @returns {Promise<LedgerRow[]>} */
-    ledger: async () => (await new PluginStorageRepository(runtime.db, IDS.payments, "ledger", ["dueAt", "orderId"]).query({ limit: 100 })).items.map(({ data }) => data),
+    ledger: async () => (await rows("ledger", "payments").query({ limit: 100 })).items.map(({ data }) => data),
+    saved: () => savedIn(runtime.db),
     /** The owner pastes keys on Payment settings. */
     savePaymentKeys: (action, values) => post("payments", "admin", { type: "form_submit", page: "/status", action_id: action, values }, { user: ADMIN }),
     async signIn(email, role) {
@@ -211,7 +266,7 @@ async function makeStore({ runtime, run, dir }) {
     },
     /** One HTTP request through EmDash's own auth middleware. */
     async http(method, path, body, headers = {}) {
-      const address = new URL(path, ORIGIN), route = ROUTES.find(([pattern]) => pattern.test(address.pathname));
+      const address = new URL(path, origin), route = ROUTES.find(([pattern]) => pattern.test(address.pathname));
       const request = new Request(address, { method, headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
       const session = sessions.get(/astro-session=([^;]+)/.exec(request.headers.get("cookie") ?? "")?.[1]);
       const context = { url: address, request, locals: { emdash: runtime }, session: { get: async (name) => session?.[name] }, params: route ? { ...route[0].exec(address.pathname).groups } : {} };
@@ -220,11 +275,12 @@ async function makeStore({ runtime, run, dir }) {
       const data = text.startsWith("event:") || text.startsWith("data:") ? text.split("\n").find((line) => line.startsWith("data:")).slice(5) : text;
       return { status: answer.status, text, body: data ? JSON.parse(data) : null };
     },
-    async close({ sandbox = true } = {}) {
+    /** `keep` leaves the database for `openStore({ dir })`. */
+    async close({ sandbox = true, keep = false } = {}) {
       await runtime.shutdown?.();
       if (sandbox) await runtime.getSandboxRunner()?.terminateAll();
       try { await runtime.db.destroy(); } catch { /* already closed */ }
-      rmSync(dir, { recursive: true, force: true });
+      if (!keep) rmSync(dir, { recursive: true, force: true });
     },
   };
   return store;

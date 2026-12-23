@@ -6,10 +6,10 @@ import { CONTACT, openStore, ORIGIN, outside, pinned } from "./store.mjs";
 
 type Notice = Record<string, unknown>;
 interface Doubles {
-  LOGIN: string; TRANSACTION_KEY: string; SIGNATURE_KEY: string;
-  fakeAnet(): { tokens: unknown[]; pay(): Notice };
+  LOGIN: string; TRANSACTION_KEY: string; SIGNATURE_KEY: string; OTHER_SIGNATURE_KEY: string;
+  fakeAnet(): { tokens: Array<{ invoice: string }>; requests: Array<{ name: string; body: unknown }>; pay(): Notice };
   anetNotice(event: string, tx: Notice): unknown;
-  anetSignature(payload: string): Promise<string>;
+  anetSignature(payload: string, key?: string): Promise<string>;
 }
 let store: Awaited<ReturnType<typeof openStore>>, doubles: Doubles, anet: ReturnType<Doubles["fakeAnet"]>;
 const host = createStoreHost({ emdashScheduled: () => {} });
@@ -25,10 +25,10 @@ beforeAll(async () => {
   outside.anet = anet as never;
   await store.product("mug");
   await store.shipping();
-  await store.savePaymentKeys("save_authorize_net", {
-    mode: "test", merchantId: "", apiLoginId: doubles.LOGIN, transactionKey: doubles.TRANSACTION_KEY, signatureKey: doubles.SIGNATURE_KEY,
-  });
+  await connect(doubles.LOGIN, doubles.SIGNATURE_KEY);
 }, 300_000);
+const connect = (apiLoginId: string, signatureKey: string) =>
+  store.savePaymentKeys("save_authorize_net", { mode: "test", merchantId: "", apiLoginId, transactionKey: doubles.TRANSACTION_KEY, signatureKey });
 afterAll(async () => { await store?.close(); });
 
 async function start() {
@@ -68,4 +68,38 @@ test("a signed notice at Authorize.net's own address records the payment; at Str
   expect(await send("/webhooks/payments/authorize-net", signature)).toBe(200);
   expect(await store.orders()).toHaveLength(2);
   expect(await host.settleCheckout({ cartKey })).toMatchObject({ status: "paid" });
+});
+
+test("another Authorize.net account neither takes up nor settles this one's checkout, even when it sees the payment", async () => {
+  const { cartKey, started } = await start(), { invoice } = anet.tokens.at(-1)!;
+  const attemptId = started.orderId.slice("order:".length), attempt = () => store.rows("attempts", "payments").get(attemptId) as Promise<Notice>;
+  await store.savePaymentKeys("disconnect_authorize_net_anyway", {});
+  await connect("demo-other", doubles.OTHER_SIGNATURE_KEY);
+  expect(await host.health()).toMatchObject({ checkoutOpen: true });
+  expect(await store.options.get("plugin:r_gshdrqaldna3r7sn:settings:checkoutHost")).toMatchObject({ merchantAccountId: "100002" });
+  const before = await attempt(), orders = (await store.orders()).length, asked = anet.requests.length;
+  const refused = { status: "pending", orderId: started.orderId, code: "ACCOUNT_MISMATCH" };
+  expect(await host.startCheckout({ cartKey, ...urls })).toEqual(refused);
+  expect(await host.settleCheckout({ cartKey })).toEqual(refused);
+  expect(anet.requests).toHaveLength(asked);
+
+  // The stand-in shows every account the same transactions, so the new one's list and lookup do show this payment.
+  const body = JSON.stringify(doubles.anetNotice("authcapture.created", anet.pay())), signature = await doubles.anetSignature(body, doubles.OTHER_SIGNATURE_KEY);
+  const send = async () => (await host.webhook(new Request(`${ORIGIN}/webhooks/payments/authorize-net`, { method: "POST", body, headers: { "x-anet-signature": signature } })))?.status;
+  expect([await send(), await send()]).toEqual([503, 503]);
+  expect(anet.requests.slice(asked).map(({ name }) => name)).toEqual(["getTransactionDetailsRequest", "getTransactionDetailsRequest"]);
+  expect(await attempt()).toEqual(before);
+  await store.rows("attempts", "payments").put(attemptId, { ...before, dueAt: new Date(Date.now() - 60_000).toISOString() });
+  await host.scheduled({ scheduledTime: 60_000 }, {}, ctx);
+  await host.scheduled({ scheduledTime: 60_000 }, {}, ctx);
+  expect(await attempt()).toMatchObject({ status: "open", paymentId: null, attempts: Number(before.attempts) + 1 });
+  // Nothing the host or the schedule sent carried this checkout's reference.
+  expect(JSON.stringify(anet.requests.slice(asked))).not.toContain(invoice);
+  expect((await store.ledger()).filter(({ orderId }) => orderId === started.orderId)).toEqual([]);
+  expect(await store.orders()).toHaveLength(orders);
+
+  await store.savePaymentKeys("disconnect_authorize_net_anyway", {});
+  await connect(doubles.LOGIN, doubles.SIGNATURE_KEY);
+  expect(await host.settleCheckout({ cartKey })).toMatchObject({ status: "paid", orderId: started.orderId });
+  expect(await store.orders()).toHaveLength(orders + 1);
 });
