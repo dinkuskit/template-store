@@ -1,0 +1,29 @@
+// Your store's Cloudflare settings. `pnpm run deploy` fills in the rest: name, account_id, the D1, R2 and KV resources
+// it creates, the rate-limit namespace and EMDASH_SITE_URL. Commit those changes: they are not secret, and they are how
+// the next deploy finds your store's data. Never put EMDASH_ENCRYPTION_KEY here.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "main": "./src/worker.ts",
+  "compatibility_date": "2026-10-07",
+  "compatibility_flags": ["nodejs_compat"],
+  // Your store opens at https://<name>.<your subdomain>.workers.dev. For your own domain, add it under "routes" as
+  // { "pattern": "shop.example.com", "custom_domain": true } and set EMDASH_SITE_URL below to match.
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    // Until you have an admin account, only the one-time link `pnpm run deploy` shows you opens the admin.
+    "DINKUS_EMDASH_ADMIN_ENABLED": "1"
+  },
+  // Every deploy keeps the Worker's saved key, or fails if it has none.
+  "secrets": { "required": ["EMDASH_ENCRYPTION_KEY"] },
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "./dist/client",
+    "run_worker_first": true
+  },
+  // Runs the store's plugins. Needs the Workers Paid plan.
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "triggers": { "crons": ["* * * * *"] },
+  // Sends only from a domain set up in Cloudflare Email Sending, never from workers.dev.
+  "send_email": [{ "name": "EMAIL" }]
+}
