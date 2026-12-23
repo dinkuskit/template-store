@@ -133,6 +133,22 @@ describe("a first deploy", () => {
   });
 });
 
+describe("a store that is not on workers.dev", () => {
+  it("stops until it has its own address, so the setup link never points nowhere", async () => {
+    const path = join(store.root, "wrangler.jsonc");
+    const good = readFileSync(path, "utf8");
+    const routes = "\"routes\": [{ \"pattern\": \"shop.example.test\", \"custom_domain\": true }],";
+    for (const change of ["\"workers_dev\": false,", routes]) {
+      writeFileSync(path, good.replace("\"workers_dev\": true,", change));
+      expect((await store.deploy())?.message).toContain("add its own address");
+    }
+    expect(created()).toEqual([]);
+    writeFileSync(path, good.replace("\"workers_dev\": true,", routes).replace("\"vars\": {", "\"vars\": {\n\"EMDASH_SITE_URL\": \"https://shop.example.test\","));
+    expect(await store.deploy(), said()).toBeNull();
+    expect(store.shown.join()).toContain("https://shop.example.test/_emdash/admin?setup=");
+  });
+});
+
 describe("the one-time setup link", () => {
   const LINK = /^ {2}https:\/\/camp-shop\.camp\.workers\.dev\/_emdash\/admin\?setup=([0-9a-f]{64})$/;
   const token = () => store.shown.join("\n").match(LINK)?.[1] ?? "none";

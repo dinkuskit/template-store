@@ -326,6 +326,8 @@ export async function runDeploy({
   const planned = await keyAction({ localKey, cloudflare, workerKey, hasDatabase });
   let siteUrl = config.vars?.EMDASH_SITE_URL;
   if (!siteUrl) {
+    // Wrangler turns workers.dev off by itself for a store with routes.
+    if (!(config.workers_dev ?? !(config.routes ?? config.route))) throw new DeployStop(`This store is not on workers.dev, so add its own address to "vars" in ${STORE_CONFIG}: "EMDASH_SITE_URL": "https://shop.example.com". Nothing was changed.`);
     const subdomain = await cloudflare.subdomain();
     if (!subdomain) throw new DeployStop(`Your Cloudflare account has no workers.dev subdomain yet. Pick one at https://dash.cloudflare.com/${accountId}/workers/onboarding, then run this command again.`);
     siteUrl = `https://${name}.${subdomain}.workers.dev`;
