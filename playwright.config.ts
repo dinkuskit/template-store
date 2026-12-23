@@ -1,7 +1,10 @@
 import { defineConfig, devices } from "@playwright/test";
 
+import { planE2EServersFromArgv } from "./scripts/lib/e2e-server-plan.mjs";
+
 const proofPort = process.env.DINKUS_E2E_PORT ?? "4637";
 const shippingPort = process.env.DINKUS_SHIPPING_E2E_PORT ?? "4638";
+const serverPlan = planE2EServersFromArgv(process.argv);
 
 function childEnv(overrides: Record<string, string>): Record<string, string> {
   const env: Record<string, string> = {};
@@ -11,10 +14,43 @@ function childEnv(overrides: Record<string, string>): Record<string, string> {
   return { ...env, ...overrides };
 }
 
+const proofWebServer = {
+  command: "node scripts/start-e2e-server.mjs",
+  // Seed before the storefront is ever queried. Astro's live-content loader
+  // can retain an initial not-found result for the lifetime of the dev server.
+  url: `http://127.0.0.1:${proofPort}/_emdash/api/setup/dev-bypass`,
+  reuseExistingServer: false,
+  timeout: 120_000,
+  // The proof store runs the paired Commerce Registry build (pnpm prepare:commerce first).
+  env: childEnv({
+    DINKUS_E2E_PORT: proofPort,
+    DINKUS_STOREFRONT_PROFILE: "proof",
+    DINKUS_PROOF_MODE: "1",
+  }),
+};
+
+const shippingWebServer = {
+  command: "node scripts/start-shipping-e2e-server.mjs",
+  url: `http://127.0.0.1:${shippingPort}/_emdash/api/setup/dev-bypass`,
+  reuseExistingServer: false,
+  timeout: 120_000,
+  // The shipping store mounts no Commerce: the fail-closed installed catalog path.
+  env: childEnv({
+    DINKUS_SHIPPING_E2E_PORT: shippingPort,
+    DINKUS_PAIRED_COMMERCE_DIR: "",
+  }),
+};
+
+const webServer = [
+  ...(serverPlan.proof ? [proofWebServer] : []),
+  ...(serverPlan.shipping ? [shippingWebServer] : []),
+];
+
 export default defineConfig({
   testDir: "tests/e2e",
-  // Every run, and every CI shard, starts once the proof store's demo catalog is seeded.
-  globalSetup: "./tests/e2e/global-setup.ts",
+  // Seed the proof store's demo catalog before proof tests start.
+  // Shipping-only runs never start the proof server or seed demo data.
+  ...(serverPlan.proof ? { globalSetup: "./tests/e2e/global-setup.ts" } : {}),
   fullyParallel: false,
   workers: 1,
   retries: 0,
@@ -56,32 +92,6 @@ export default defineConfig({
       },
     },
   ],
-  webServer: [
-    {
-      command: "node scripts/start-e2e-server.mjs",
-      // Seed before the storefront is ever queried. Astro's live-content loader
-      // can retain an initial not-found result for the lifetime of the dev server.
-      url: `http://127.0.0.1:${proofPort}/_emdash/api/setup/dev-bypass`,
-      reuseExistingServer: false,
-      timeout: 120_000,
-      // The proof store runs the paired Commerce Registry build (pnpm prepare:commerce first).
-      env: childEnv({
-        DINKUS_E2E_PORT: proofPort,
-        DINKUS_STOREFRONT_PROFILE: "proof",
-        DINKUS_PROOF_MODE: "1",
-      }),
-    },
-    {
-      command: "node scripts/start-shipping-e2e-server.mjs",
-      url: `http://127.0.0.1:${shippingPort}/_emdash/api/setup/dev-bypass`,
-      reuseExistingServer: false,
-      timeout: 120_000,
-      // The shipping store mounts no Commerce: the fail-closed installed catalog path.
-      env: childEnv({
-        DINKUS_SHIPPING_E2E_PORT: shippingPort,
-        DINKUS_PAIRED_COMMERCE_DIR: "",
-      }),
-    },
-  ],
+  webServer,
   outputDir: "test-results/playwright",
 });

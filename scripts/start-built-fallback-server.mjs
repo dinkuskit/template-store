@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
-const entry = resolve(root, "dist/server/entry.mjs");
+const distDir = process.env.DINKUS_BUILT_FALLBACK_DIST ?? "dist";
+const entry = resolve(root, distDir, "server/entry.mjs");
 const port = process.env.DINKUS_BUILT_FALLBACK_PORT ?? "28640";
 const relativeDir = process.env.DINKUS_BUILT_FALLBACK_DIR ?? ".artifacts/built-unknown-fallback";
 const dbFile = process.env.DINKUS_BUILT_FALLBACK_DB ?? "production-copy.db";
@@ -11,7 +12,7 @@ const artifactDir = resolve(root, relativeDir);
 const databasePath = resolve(artifactDir, dbFile);
 
 if (!existsSync(entry)) {
-  throw new Error("Production built fallback requires dist/server/entry.mjs; run the pinned Node 24 astro build first.");
+  throw new Error(`Production built fallback requires ${distDir}/server/entry.mjs; run the pinned Node 24 astro build first.`);
 }
 if (!existsSync(databasePath)) {
   throw new Error("Production built fallback requires a SQLite backup copy in the isolated artifact directory.");

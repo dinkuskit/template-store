@@ -140,13 +140,16 @@ never run a deploy against a real account without the owner's authorization.
 
 ## Required checks
 
-Establish a fast baseline and iterate with `bin/verify-web quick` plus
-targeted Playwright specs (`pnpm exec playwright test <spec> --project=chromium-desktop`)
-before running the full suite. Run `pnpm verify` (`bin/verify-web full`, ~10m)
-once before closeout after targeted checks pass. A change to checkout, the host,
-the Worker or the public boundary also needs `pnpm verify:host-checkout`: the
-built Worker with Commerce, Payments and Ship in real workerd on D1. Browser proof
-must exercise desktop Chromium and a mobile viewport. The proof store runs the pinned Commerce's Registry
+Local iteration and closeout use `bin/verify-web quick`, targeted Playwright
+specs (`pnpm exec playwright test <spec> --project=chromium-desktop`, plus
+`--project=chromium-mobile` when UI or layout changes), and
+`pnpm verify:host-checkout` when touching checkout, the host, the Worker, or
+the public boundary (the built Worker with Commerce, Payments and Ship in real
+workerd on D1). Sharded CI on the exact PR head SHA is the authoritative full
+browser matrix (`Store verification`); local `pnpm verify` (`bin/verify-web full`)
+remains available on demand but is no longer required before closeout on every
+slice. Browser proof must exercise desktop Chromium and a mobile viewport. The
+proof store runs the pinned Commerce's Registry
 build (`pnpm prepare:commerce` first; `bin/verify-web` does it): its product
 checks go through Commerce's own routes (the product panel, the private
 `catalog` route, `catalog-items/set-on-sale`, the public reads). The explicit

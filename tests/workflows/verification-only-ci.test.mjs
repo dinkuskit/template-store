@@ -133,12 +133,13 @@ test("playground builds beside verification but previews only after it", () => {
 
 test("every browser spec file runs in exactly one shard, and CI runs every shard", () => {
   const script = new URL("../../scripts/e2e-shards.mjs", import.meta.url).pathname;
-  const plan = execFileSync(process.execPath, [script, "--check"], { encoding: "utf8" }).trim().split("\n");
+  const lines = execFileSync(process.execPath, [script, "--check"], { encoding: "utf8" }).trim().split("\n");
+  const plan = lines.filter((line) => /^\d+\/4\b/u.test(line));
   assert.equal(plan.length, 4);
   const seen = [];
   plan.forEach((line, index) => {
     const [label, files] = line.split(": ");
-    assert.equal(label, `${index + 1}/4`);
+    assert.match(label, new RegExp(`^${index + 1}/4\\b`, "u"));
     seen.push(...files.split(", "));
   });
   const specs = readdirSync(new URL("../e2e/", import.meta.url))
