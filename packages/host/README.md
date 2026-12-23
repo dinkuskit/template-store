@@ -47,6 +47,11 @@ Two `pending` codes last longer. `NO_FORM`: Authorize.net's form ran out after a
 itself within about half an hour. `ACCOUNT_MISMATCH`: the cart was locked to a payment account the store has replaced.
 Payments can't promise that no page was opened there, so the cart stays locked; give the shopper a new cart.
 
+After such a change the new account's key never takes up or settles the old account's checkouts, and its payments never
+pay their orders. What the old account took before the change, and Payments had recorded, still reaches
+Commerce. A payment made on an old page afterwards is found only once the old account's key is saved again, so let open
+checkouts finish before you disconnect.
+
 Start checkouts only through the host. Commerce's own public start route doesn't know whether the store can take payments.
 
 ## Rules it keeps
@@ -92,6 +97,21 @@ plugin's tools under Plugins.
 | `dinkus-host-catalog__dinkus_catalog_show` | `mcp:tools:dinkus-host-catalog` | Commerce `catalog/public/item` |
 | `dinkus-host-orders__dinkus_orders_list` | `mcp:tools:dinkus-host-orders` | Commerce `orders`, `list` |
 | `dinkus-host-orders__dinkus_orders_show` | `mcp:tools:dinkus-host-orders` | Commerce `orders`, `show` |
+
+These are host code, not Registry plugins:
+
+| | DinkusKit Registry plugins | The host's agent tools |
+| --- | --- | --- |
+| Which | Commerce, Payments, Ship, Email, Reviews, Tax, Coupons | `dinkus-host-catalog`, `dinkus-host-orders` |
+| Come from | The Registry, each with its own releases | This package, built into the store's Worker |
+| Run in | EmDash's sandbox. Each has its own storage and settings, and EmDash gives it no way to call another plugin | The Worker, beside `startCheckout` and the schedule |
+| Hold | The store's data and rules | Nothing. They read Commerce's existing routes through the host |
+
+They are listed under `plugins` because EmDash 1.7.1 has no other way to add a tool to `/_emdash/api/mcp`: the endpoint
+serves EmDash's own tools and `getEnabledPluginMcpTools()`, which reads only plugins. A sandboxed
+Registry plugin may declare tools too, but EmDash gives it no way to call another plugin, and Commerce's `orders` route
+is private. The owner decided in [#357](https://github.com/dinkuskit/template-store/pull/357) that the four tools live
+here, on EmDash's endpoint, with nothing added to Commerce.
 
 - EmDash's grant is per plugin, so the catalog and the orders are two plugins. The person behind the token also has to be
   an Editor or Administrator. EmDash checks both before Commerce is asked.

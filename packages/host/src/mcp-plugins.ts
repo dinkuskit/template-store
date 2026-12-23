@@ -1,6 +1,12 @@
 /*
  * What `astro.config.mjs` lists under EmDash's `plugins`. Kept apart from mcp.ts because the config runs in Node, where
  * EmDash's runtime can't be loaded.
+ *
+ * These two are the store Worker's own code, not products for the Registry like Commerce, Payments, Ship, Email,
+ * Reviews, Tax and Coupons. They have the shape of a plugin because EmDash 1.7.1 offers no other: `/_emdash/api/mcp`
+ * serves EmDash's own tools and those of `EmDashRuntime.getEnabledPluginMcpTools()`, which reads plugins and nothing
+ * else. They are native because the orders tools need Commerce's private route: a sandboxed plugin may declare tools
+ * too, but EmDash gives it no way to call another plugin, and over HTTP only the public catalog would answer it.
  */
 
 /** EmDash's grant for a plugin's tools is `mcp:tools:<plugin id>`, so what may be granted apart is a plugin of its own. */
