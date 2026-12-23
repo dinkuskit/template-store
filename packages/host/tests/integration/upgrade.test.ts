@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { createStoreHost } from "../../src/index.ts";
+import type { RunWithRuntime } from "../../src/call.ts";
 import { createPlugin } from "../../src/mcp.ts";
 import { CONTACT, openStore, outside, pinned, releasedStore } from "./store.mjs";
 
@@ -18,7 +19,9 @@ const hostOf = (store: Store) => createStoreHost({ emdashScheduled: () => {}, wi
 const minute = (store: Store) => hostOf(store).scheduled({ scheduledTime: 60_000 }, {}, { waitUntil: () => {} });
 
 let old: Awaited<ReturnType<typeof releasedStore>>, store: Store, installed: Saved;
-const current = () => openStore({ dir: old.dir, origin: old.origin, plugins: [createPlugin({ area: "catalog" }), createPlugin({ area: "orders" })] });
+/** The agents' tools reach the store that is open now, also after a restart. */
+const onStore = ((work) => store.run(work)) as RunWithRuntime;
+const current = () => openStore({ dir: old.dir, origin: old.origin, plugins: [createPlugin({ area: "catalog" }, onStore), createPlugin({ area: "orders" }, onStore)] });
 let fakes: Record<string, string> & { fakeStripe(): { requests: unknown[]; sessions: Map<string, unknown>; pay(id?: string): string; fetch: unknown } };
 let stripe: ReturnType<typeof fakes.fakeStripe>;
 
@@ -120,9 +123,10 @@ test("an old checkout keeps its page, an old order stays paid, and an old cart b
   const host = hostOf(store), asked = stripe.sessions.size, { paying, processing, browsing } = old.shoppers as Record<string, string>;
   // Opened through the old relay: Payments never had it, so it is neither asked about nor opened a second time.
   const [{ attemptId }] = (JSON.parse(installed.rows.find(({ id }) => id === old.carts.paying)!.data) as { attempts: [{ attemptId: string }] }).attempts;
-  const pending = { status: "redirect", orderId: `order:${attemptId}`, url: "https://pay.example.test/synthetic" };
-  expect(await host.startCheckout({ cartKey: paying!, ...urls })).toEqual(pending);
-  expect(await host.settleCheckout({ cartKey: paying! })).toEqual(pending);
+  const orderId = `order:${attemptId}`;
+  expect(await host.startCheckout({ cartKey: paying!, ...urls })).toEqual({ status: "redirect", orderId, url: "https://pay.example.test/synthetic" });
+  // Someone who came back from that page is not sent off to it again unasked.
+  expect(await host.settleCheckout({ cartKey: paying! })).toEqual({ status: "unpaid", orderId });
   expect(await host.settleCheckout({ cartKey: processing! })).toMatchObject({ status: "paid", orderId: old.orders.processing });
   expect(stripe.sessions.size).toBe(asked);
 
@@ -174,6 +178,7 @@ test("started again without its proof key, the store keeps its payment keys, an 
   expect(stripe.sessions.size).toBe(pages);
   expect(await secrets()).toEqual([old.secrets.connection, old.secrets.registry_session]);
   expect(await paidCopies()).toEqual(history);
+  expect(await ask("dinkus-host-orders__dinkus_orders_show", { id: old.orders.labeled })).toMatchObject({ number: 1002, status: "completed" });
   expect(outside.elsewhere).toEqual([]);
   console.info(`[upgrade] restarted without host_proof_key: ${before.rows.length} rows and ${before.options.length} options unchanged, provider_keys included; the unheard payment became one order, the open page is the same`);
 });

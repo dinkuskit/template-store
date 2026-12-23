@@ -151,7 +151,8 @@ export async function startCheckout(runtime: HostRuntime, input: StartCheckoutIn
   return pending(unsettled(attempt.outcome));
 }
 
-export type SettleCheckoutResult = Settled;
+/** Never a redirect: someone who came back is asked before they leave again. */
+export type SettleCheckoutResult = Exclude<Settled, { status: "redirect" }>;
 
 /**
  * For the page a shopper comes back to: finds the cart's checkout, asks Payments what happened and records it. It opens
@@ -162,5 +163,7 @@ export async function settleCheckout(runtime: HostRuntime, { cartKey }: Pick<Sta
   if (!origin) return { status: "pending", orderId: null, code: "SITE_URL_MISSING" };
   await syncHostProofKey(runtime).catch(() => null);
   const locked = await lockCheckout(runtime, origin, cartKey, {});
-  return "lock" in locked ? afterPayment(runtime, origin, cartKey, locked.lock) : locked.result;
+  const result = "lock" in locked ? await afterPayment(runtime, origin, cartKey, locked.lock) : locked.result;
+  // A page opened before the lock (see lockCheckout) can still be paid on.
+  return result.status === "redirect" ? { status: "unpaid", orderId: result.orderId } : result;
 }
