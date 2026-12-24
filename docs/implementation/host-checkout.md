@@ -33,6 +33,17 @@ step of checkout, settlement or the agents' tools calls a `dinkuskit.com` addres
 
 A cart is held while its payment is open. A change to a held cart first asks whether that payment is over.
 
+## The cart the shopper was shown
+
+Commerce answers every cart read with a `reviewToken`: a fingerprint of the cart's version, items, unit prices and
+shipping rate. The checkout form carries the token of the cart it was drawn from. When the form comes back and the cart
+has another token by now, because another tab changed it or the store changed a price, nothing is started: the page is
+drawn again with the current items and total, says so, and keeps what was typed. An order with nothing to pay has no
+payment page to notice a change on, so this is its only review. A form without a token is refused the same way.
+
+The posted token goes on to Commerce, which compares it once more as it locks the cart and answers
+`REVIEWED_CART_MISMATCH`, so a change that lands after the store's own look starts nothing either.
+
 ## Safety
 
 - **The pay page** may post its form to one Authorize.net origin and nowhere else (`form-action`), runs one script it

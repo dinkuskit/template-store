@@ -24,7 +24,6 @@ export const SITE = "https://shop.example";
 export const COMMERCE = "r_gshdrqaldna3r7sn";
 export const PAYMENTS = "r_3brsc2on3bu673rn";
 export const EMAIL = "r_u4r5iuhb2q7onxac";
-const SHOPPER_IP = "203.0.113.7";
 
 /** What the tests use of Payments' doubles. Their keys are made at run time, so none is written here. */
 export interface StripeDouble {
@@ -117,12 +116,16 @@ export async function openStore() {
   // Wrangler's own handle looks for the Worker in its proxy, which only forwards requests.
   const runtime = (worker as unknown as { raw: { runtimes: Array<{ mf: { getWorker(name: string): Promise<{ scheduled(event: { cron: string; scheduledTime: Date }): Promise<{ outcome: string }> }> } }> } }).raw.runtimes[0]!;
 
+  // The store limits what one address may ask in a minute, and nobody is as fast as these tests. So every shopper has an
+  // address of their own, and everyone else takes a new one after a hundred requests.
+  const addresses = new WeakMap<BrowserContext, string>();
+  let shoppers = 0, asked = 0;
   /** One request to the Worker, with redirects read and not followed. */
   async function ask(method: string, path: string, { body, headers = {}, jar }: { body?: unknown; headers?: Record<string, string>; jar?: Map<string, string> } = {}) {
     const raw = body === undefined || typeof body === "string" || body instanceof Uint8Array;
     const answer = await worker.fetch(`${SITE}${path}`, {
       method, redirect: "manual",
-      headers: { "cf-connecting-ip": "198.51.100.9", ...(raw ? {} : { "content-type": "application/json" }), ...(jar ? { "x-emdash-request": "1", origin: SITE } : {}),
+      headers: { "cf-connecting-ip": `198.51.100.${1 + Math.floor((asked += 1) / 100)}`, ...(raw ? {} : { "content-type": "application/json" }), ...(jar ? { "x-emdash-request": "1", origin: SITE } : {}),
         ...(jar?.size ? { cookie: [...jar].map(([name, value]) => `${name}=${value}`).join("; ") } : {}), ...headers },
       ...(body === undefined ? {} : { body: raw ? body as string : JSON.stringify(body) }),
     });
@@ -166,7 +169,7 @@ export async function openStore() {
       const { outcome } = await (await runtime.mf.getWorker(worker.config.name!)).scheduled({ cron: "* * * * *", scheduledTime: new Date() });
       expect(outcome).toBe("ok");
     },
-    orders: () => rows("orders") as unknown as Array<{ paidOrder: { orderId: string } }>,
+    orders: () => rows("orders") as unknown as Array<{ number: number; paidOrder: { orderId: string } }>,
     /** A digital product on the shop, sold as it is. */
     async product(slug: string, title: string, regular: string) {
       const { item: { id: entryId } } = await admin("POST", "/_emdash/api/content/products", { slug, data: { title } });
@@ -180,12 +183,14 @@ export async function openStore() {
       values: { mode: "test", merchantId: "", apiLoginId, transactionKey: anetKit.TRANSACTION_KEY, signatureKey } }),
     posted: pages.posted,
     /** A shopper's browser. */
-    shopper(browser: Browser, info: TestInfo, options: { javaScriptEnabled?: boolean } = {}): Promise<BrowserContext> {
-      const { viewport, userAgent, deviceScaleFactor, isMobile, hasTouch } = info.project.use;
-      return browser.newContext({
+    async shopper(browser: Browser, info: TestInfo, options: { javaScriptEnabled?: boolean } = {}): Promise<BrowserContext> {
+      const { viewport, userAgent, deviceScaleFactor, isMobile, hasTouch } = info.project.use, address = `203.0.113.${shoppers += 1}`;
+      const context = await browser.newContext({
         viewport, userAgent, deviceScaleFactor, isMobile, hasTouch, ...options,
-        baseURL: SITE, ignoreHTTPSErrors: true, extraHTTPHeaders: { "cf-connecting-ip": SHOPPER_IP },
+        baseURL: SITE, ignoreHTTPSErrors: true, extraHTTPHeaders: { "cf-connecting-ip": address },
       });
+      addresses.set(context, address);
+      return context;
     },
     /** Chromium's address book: the store's name is the local Worker, and every other name is the stand-in pages. */
     launchArgs: [`--host-resolver-rules=MAP ${new URL(SITE).hostname}:443 127.0.0.1:${port}, MAP *:443 127.0.0.1:${pages.port}, MAP * ~NOTFOUND`],
@@ -193,9 +198,14 @@ export async function openStore() {
     async send(context: BrowserContext, method: string, path: string, body?: Record<string, unknown> | URLSearchParams) {
       const jar = new Map((await context.cookies(SITE)).map(({ name, value }) => [name, value]));
       const answer = await ask(method, path, { jar, body: body instanceof URLSearchParams ? String(body) : body,
-        headers: { "cf-connecting-ip": SHOPPER_IP, ...(body instanceof URLSearchParams ? { "content-type": "application/x-www-form-urlencoded" } : {}) } });
+        headers: { "cf-connecting-ip": addresses.get(context)!, ...(body instanceof URLSearchParams ? { "content-type": "application/x-www-form-urlencoded" } : {}) } });
       await context.addCookies([...jar].map(([name, value]) => ({ name, value, url: SITE, secure: true, httpOnly: name === "dk_cart" })));
       return answer;
+    },
+    /** Opens the checkout page and sends its form filled in, as this browser does with script off. */
+    async checkout(context: BrowserContext, extra: Record<string, string> = {}) {
+      const form = await this.send(context, "GET", "/checkout");
+      return this.send(context, "POST", "/checkout", new URLSearchParams({ ...CONTACT, ...shown(form.text), ...extra }));
     },
     async close() {
       pages.close();
@@ -210,6 +220,9 @@ export const CONTACT = {
   email: "private-shopper@example.test", "billing[name]": "Private Shopper", "billing[line1]": "1 Hidden Way",
   "billing[city]": "Testville", "billing[region]": "CA", "billing[postalCode]": "90000", "billing[country]": "US",
 } as const;
+
+/** What the checkout page's form says of the cart it shows (template-store#287). */
+export const shown = (html: string) => ({ reviewToken: html.match(/name="reviewToken" value="([^"]+)"/)![1]! });
 
 /** Adds the product at its own page and fills in the checkout form, up to pressing the button. */
 export async function fillCheckout(page: Page, slug: string) {

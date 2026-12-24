@@ -100,6 +100,8 @@ export type GuestCheckoutWireResult =
         header: typeof GUEST_CHECKOUT_CAPABILITY_HEADER;
       }>;
       contactRequirements?: GuestCheckoutContactRequirements;
+      /** On a cart read: Commerce's fingerprint of the cart's items, prices and shipping rate. */
+      reviewToken?: string;
       checkout: GuestCheckoutProjection;
     }>
   | Readonly<{ ok: false; error: GuestCheckoutError }>;
@@ -457,6 +459,7 @@ export function parseGuestCheckoutWireResult(body: unknown): GuestCheckoutWireRe
     ok: true,
     capabilityId: value.capabilityId,
     ...(contactRequirements ? { contactRequirements } : {}),
+    ...(safeCanonicalValue(value.reviewToken) ? { reviewToken: value.reviewToken } : {}),
     checkout,
   };
 }
