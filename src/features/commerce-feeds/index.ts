@@ -121,6 +121,7 @@ export async function buildInstalledCommerceFeedFacts(
 }
 
 export { buildGoogleMerchantFeed, buildMetaCatalogFeed };
+export { readGoogleMerchantChannel } from "./google-merchant-channel.js";
 export {
   buildAgentCatalogFeed,
   buildInstalledAgentCatalogFeed,
