@@ -1,6 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 
@@ -9,6 +8,7 @@ const missingNativeType = "missing_local_renderer";
 const prepPort = process.env.DINKUS_BUILT_FALLBACK_PREP_PORT ?? "28639";
 const builtPort = process.env.DINKUS_BUILT_FALLBACK_PORT ?? "28640";
 const artifactDir = ".artifacts/built-unknown-fallback";
+const builtDistDir = `${artifactDir}/dist`;
 const proofRoot = resolve("runs/upstream-blocks-20260926/browser/built-unknown-fallback");
 
 async function waitForOk(url: string, timeoutMs: number): Promise<void> {
@@ -52,9 +52,6 @@ async function stopProcess(child: ChildProcess | undefined): Promise<void> {
 test("production built server renders registered missing native and nested Portable Text fallbacks", async ({ browser }, testInfo) => {
   test.skip(testInfo.project.name !== "chromium-desktop", "bounded desktop production built-server proof");
   test.setTimeout(180_000);
-  if (!existsSync(resolve("dist/server/entry.mjs"))) {
-    throw new Error("dist/server/entry.mjs is required for production built-server fallback proof");
-  }
 
   const root = resolve(artifactDir);
   await rm(root, { recursive: true, force: true });
@@ -136,7 +133,7 @@ test("production built server renders registered missing native and nested Porta
     expect(execFileSync("sqlite3", [copiedDb, "PRAGMA integrity_check;"], { encoding: "utf8" }).trim()).toBe("ok");
     const backedLayout = execFileSync("sqlite3", [copiedDb, "SELECT layout FROM ec_pages WHERE slug = 'home';"], { encoding: "utf8" });
     expect(backedLayout).toContain(missingNativeType);
-    execFileSync(process.execPath, [resolve("node_modules/astro/bin/astro.mjs"), "build"], {
+    execFileSync(process.execPath, [resolve("node_modules/astro/bin/astro.mjs"), "build", "--outDir", builtDistDir], {
       encoding: "utf8",
       env: {
         ...process.env,
@@ -151,6 +148,7 @@ test("production built server renders registered missing native and nested Porta
       DINKUS_BUILT_FALLBACK_PORT: builtPort,
       DINKUS_BUILT_FALLBACK_DIR: artifactDir,
       DINKUS_BUILT_FALLBACK_DB: "production-copy.db",
+      DINKUS_BUILT_FALLBACK_DIST: builtDistDir,
     });
     await waitForOk(`http://127.0.0.1:${builtPort}/`, 60_000);
     const publicPage = await context.newPage();

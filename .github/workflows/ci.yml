@@ -166,7 +166,6 @@ jobs:
           name: store-browser-error-context-shard-${{ matrix.shard }}-${{ github.run_id }}
           path: |
             test-results/playwright/**/error-context.md
-            test-results/playwright/**/home-editor-fixture-state.json
           if-no-files-found: ignore
           retention-days: 3
 

@@ -13,9 +13,9 @@ Neutral EmDash `1.7.1` storefront starter (`pnpm@11.9.0`, Node `24.22.0` per `.n
 ## Verify before pushing
 
 - `bin/verify-web quick` (`pnpm run verify:quick`) — runs `astro check`, `vitest run`, `tests/workflows/*.test.mjs`, `check-features.mjs`, `check-worktree-text.mjs`, `verify-media-mapping.mjs`, `git diff --check`.
-- `pnpm exec playwright test <spec> --project=chromium-desktop` — targeted browser check.
+- `pnpm exec playwright test <spec> --project=chromium-desktop` — targeted browser check (add `--project=chromium-mobile` for UI/layout edits).
 - `pnpm verify:host-checkout` — real workerd + D1 proof with Commerce, Payments, and Ship (required for checkout/host/Worker/public-boundary edits).
-- `bin/verify-web full` (`pnpm verify`) — full build, desktop + mobile Playwright, and `bin/verify-site` (~10m, run once before closeout).
+- `bin/verify-web full` (`pnpm verify`) — full local build, desktop + mobile Playwright, and `bin/verify-site` (available on demand; sharded CI `Store verification` on the exact PR head SHA is the authoritative full browser matrix, so local `full` is no longer required before closeout on every slice).
 - `pnpm run build:registry`, `pnpm run verify:access-routes`, `pnpm run verify:playground-config` — Registry/Access/Playground checks.
 
 ## Hard traps
