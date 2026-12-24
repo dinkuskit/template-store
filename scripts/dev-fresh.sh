@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# A disposable local store on a fresh database, running Commerce's Registry build the way a Registry store
-# installs it (template-one-build-registry-20261031): EmDash's documented loop, the plugin built, the site
-# run with astro dev, whose workerd runner hands the plugin to Miniflare. The proof storefront profile seeds
-# the demo catalog on the first request. DINKUS_PAIRED_COMMERCE_DIR points it at a Commerce checkout you are
-# building instead of the pinned release.
+# The local demo store: astro dev on the proof storefront profile, which seeds the demo catalog on the first signed-in
+# request, running the npm plugins every store runs. It keeps what is in .artifacts/dev; only `pnpm dev:reset` deletes
+# that. DINKUS_PAIRED_COMMERCE_DIR points it at a Commerce checkout you are building instead of the pinned release.
 set -euo pipefail
 
 if [ "${DINKUS_CATALOG_PROFILE:-}" = "native-development" ]; then
@@ -12,10 +10,9 @@ if [ "${DINKUS_CATALOG_PROFILE:-}" = "native-development" ]; then
 fi
 
 port="${DINKUS_DEV_PORT:-4321}"
-rm -rf .artifacts/dev
-mkdir -p .artifacts/dev/uploads
-pnpm prepare:sources
-node scripts/prepare-paired-commerce.mjs
+if [ -e .artifacts/dev/content.db ]; then
+  echo "dev:fresh: opening the store already in .artifacts/dev. For a new one, stop this and run \`pnpm dev:reset\` first."
+fi
 
 export DINKUS_STOREFRONT_PROFILE="${DINKUS_STOREFRONT_PROFILE:-proof}"
 export EMDASH_SITE_URL="${EMDASH_SITE_URL:-http://127.0.0.1:$port}"

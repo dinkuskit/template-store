@@ -155,6 +155,15 @@ describe("whether checkout is open", () => {
     host.open = false;
     expect(await acquireCheckoutAdmission(context({ locals: runtime("test") }).ctx)).toBeNull();
   });
+
+  it("leaves the playground to its own switch, whatever the visitor's Commerce last said", async () => {
+    // A visitor's requests carry EmDash's whole runtime, and Commerce goes on saying it is ready after the switch is off.
+    const { emdash } = runtime("test");
+    const locals = { __playgroundDb: {}, emdash: { ...emdash, getRuntimePluginSettingsSchema: () => null,
+      getPluginRouteMeta: (_id: string, path: string) => ({ public: true, methods: [path.endsWith("/readiness") ? "GET" : "POST"] }) } };
+    expect(await acquireCheckoutAdmission(context({ locals: { emdash: locals.emdash } }).ctx)).toMatchObject({ mode: "test" });
+    expect(await acquireCheckoutAdmission(context({ locals }).ctx)).toBeNull();
+  });
 });
 
 describe("a storefront that says nobody pays real money", () => {

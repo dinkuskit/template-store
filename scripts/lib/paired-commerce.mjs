@@ -3,13 +3,13 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { commerceProfile } from "../../src/features/commerce-profile/profiles.mjs";
+import { publishedPluginDir } from "./store-plugins.mjs";
 
 // The Commerce this store runs: the Registry (sandboxed) build, the one build Commerce keeps
-// (template-one-build-registry-20261031), mounted through EmDash's `sandboxed: [...]` the way a Registry
-// store installs it. Local dev, the proof store CI's browser tests use, the retired demo Worker's build and the
-// paired publish-check proof all take it from here: the pinned Commerce (package.json
-// dinkuskit.sourcePins.commerce) fetched and built once per commit, or a checkout a developer is
-// building (DINKUS_PAIRED_COMMERCE_DIR), which is EmDash's documented loop: build the plugin, run the site.
+// (template-one-build-registry-20261031), mounted through EmDash's `sandboxed: [...]`. It is the npm release
+// package.json pins (scripts/lib/store-plugins.mjs), or a checkout a developer is building (DINKUS_PAIRED_COMMERCE_DIR),
+// which is EmDash's documented loop: build the plugin, run the site. Only the playground, which stays on an earlier
+// release, still builds Commerce from its public source.
 
 const projectRoot = resolve(import.meta.dirname, "../..");
 
@@ -30,7 +30,10 @@ function commercePin(root, group, tagged) {
   return { repository: pin.repository, ...(pin.tag ? { tag: pin.tag } : {}), commit: pin.commit };
 }
 
-/** The exact Commerce commit this template pairs with, from package.json. A commit no release has yet names no tag. */
+/**
+ * The source of the Commerce release this store runs, from package.json. Tests take fixtures from it; the store itself
+ * runs the npm package.
+ */
 export function pairedCommercePin(root = projectRoot) {
   return commercePin(root, "sourcePins", false);
 }
@@ -50,12 +53,9 @@ export function pairedCommerceProfile(pin) {
   return pin.tag?.includes("-") ? "beta" : "stable";
 }
 
-/**
- * The Registry id the store and playground builds install Commerce under: DINKUS_COMMERCE_PROFILE when set,
- * otherwise the pin's package, as both configs choose it.
- */
-export function pairedCommerceRuntimeId(env = process.env, root = projectRoot) {
-  return commerceProfile(env.DINKUS_COMMERCE_PROFILE ?? pairedCommerceProfile(pairedCommercePin(root))).runtimeId;
+/** The Registry id the store runs Commerce under. An npm pre-release is still the stable plugin, so it keeps its data. */
+export function pairedCommerceRuntimeId(env = process.env) {
+  return commerceProfile(env.DINKUS_COMMERCE_PROFILE).runtimeId;
 }
 
 /** The Registry id the playground installs its own Commerce release under. */
@@ -73,22 +73,18 @@ export function hasRegistryBuild(dir) {
 }
 
 /**
- * The built Commerce to mount, or null for a store that installs Commerce itself (a Registry store build) or
- * has none prepared yet. DINKUS_PAIRED_COMMERCE_DIR names a checkout a developer built; set empty, it means
- * none even when the pin's build exists.
+ * The built Commerce to mount: the installed npm release, or the checkout DINKUS_PAIRED_COMMERCE_DIR names. Null when
+ * that is set empty: a store whose owner installs Commerce from the Registry (scripts/build-registry.mjs).
  */
 export function resolvePairedCommerceDir(env = process.env, root = projectRoot) {
   const explicit = env[PAIRED_COMMERCE_DIR_ENV];
-  if (explicit !== undefined) {
-    if (explicit.trim() === "") return null;
-    const dir = resolve(root, explicit.trim());
-    if (!hasRegistryBuild(dir)) {
-      throw new Error(`${PAIRED_COMMERCE_DIR_ENV}=${explicit} has no built Registry bundle (${REGISTRY_BUILD_FILES.join(", ")}); run npm run build in that Commerce checkout.`);
-    }
-    return dir;
+  if (explicit === undefined) return resolve(publishedPluginDir("commerce", root), "../..");
+  if (explicit.trim() === "") return null;
+  const dir = resolve(root, explicit.trim());
+  if (!hasRegistryBuild(dir)) {
+    throw new Error(`${PAIRED_COMMERCE_DIR_ENV}=${explicit} has no built Registry bundle (${REGISTRY_BUILD_FILES.join(", ")}); run npm run build in that Commerce checkout.`);
   }
-  const dir = pairedCommerceDefaultDir(pairedCommercePin(root), root);
-  return hasRegistryBuild(dir) ? dir : null;
+  return dir;
 }
 
 export function pairedCommerceHead(dir) {
@@ -102,16 +98,10 @@ function run(command, args, cwd) {
 }
 
 /**
- * The pin's Registry build, fetched and built when missing (git fetch of the exact commit, npm ci without
- * scripts, npm run build). A developer's own DINKUS_PAIRED_COMMERCE_DIR is used as built, never rebuilt here.
- * Returns the directory, or null when DINKUS_PAIRED_COMMERCE_DIR is set empty.
+ * The playground's Commerce release, fetched and built when missing (git fetch of the exact commit, npm ci without
+ * scripts, npm run build). Returns its directory.
  */
-export function ensurePairedCommerceBuild({ env = process.env, root = projectRoot, log = console.log, pin = pairedCommercePin(root) } = {}) {
-  if (env[PAIRED_COMMERCE_DIR_ENV] !== undefined) {
-    const dir = resolvePairedCommerceDir(env, root);
-    log(dir ? `paired commerce: ${dir} (${PAIRED_COMMERCE_DIR_ENV})` : "paired commerce: none (DINKUS_PAIRED_COMMERCE_DIR is empty)");
-    return dir;
-  }
+export function ensurePlaygroundCommerceBuild({ root = projectRoot, log = console.log, pin = playgroundCommercePin(root) } = {}) {
   const dir = pairedCommerceDefaultDir(pin, root);
   if (hasRegistryBuild(dir) && pairedCommerceHead(dir) === pin.commit) {
     log(`paired commerce: ${pinName(pin)} ${pin.commit.slice(0, 12)} built`);

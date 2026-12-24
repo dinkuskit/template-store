@@ -3,12 +3,12 @@ import { mkdir } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 
-// Commerce's source, for its storefront helpers and types: the store's own pin, and the release the playground runs
-// (dinkuskit.playgroundPlugins.commerce), whose storage and seed helpers have to match that release.
+// The source of the Commerce release the playground runs (dinkuskit.playgroundPlugins.commerce), whose storage and seed
+// helpers have to match that release. Only the playground and its tests need it: a store takes Commerce from npm.
 
 const root = resolve(import.meta.dirname, "..");
 const sourceRoot = resolve(root, ".artifacts/source-deps");
-const { sourcePins, playgroundPlugins } = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")).dinkuskit ?? {};
+const { playgroundPlugins } = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")).dinkuskit ?? {};
 
 function git(args, cwd = root, allowFailure = false) {
   const result = spawnSync("git", args, {
@@ -24,7 +24,7 @@ function git(args, cwd = root, allowFailure = false) {
 
 async function prepare(name, { repository, commit } = {}) {
   if (repository !== "https://github.com/dinkuskit/commerce.git" || !/^[0-9a-f]{40}$/u.test(commit)) {
-    throw new Error("package.json Commerce source pins must be the public git repository and a full commit.");
+    throw new Error("package.json's playground Commerce pin must be the public git repository and a full commit.");
   }
   const target = resolve(sourceRoot, name);
   const observed = git(["rev-parse", "HEAD"], target, true);
@@ -46,5 +46,4 @@ async function prepare(name, { repository, commit } = {}) {
   console.log(`source prep: ${name} ${commit.slice(0, 12)} ready`);
 }
 
-await prepare("commerce", sourcePins?.commerce);
 await prepare("playground-commerce", playgroundPlugins?.commerce);

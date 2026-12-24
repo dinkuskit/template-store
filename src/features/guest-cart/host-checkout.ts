@@ -147,11 +147,11 @@ export async function loadPayPage(ctx: ServerCartContext): Promise<PayPage> {
 
 /**
  * Whether the shopper may start a checkout: the store can take payments, and Commerce is ready for one. A demo or proof
- * storefront says that nobody pays real money, so there a live account keeps checkout closed.
+ * storefront says that nobody pays real money, so there a live account keeps checkout closed. Never in the playground:
+ * only its own switch opens checkout there (playgroundCheckoutAdmission), whatever its Commerce last said.
  */
 export async function acquireCheckoutAdmission({ locals, request }: Pick<ServerCartContext, "locals" | "request">): Promise<GuestCheckoutAdmission> {
-  const inStore = !isPlayground(locals);
-  if (inStore && !await checkoutIsOpen()) return null;
+  if (isPlayground(locals) || !await checkoutIsOpen()) return null;
   const admission = await acquireGuestCheckoutAdmission({ runtime: locals.emdash as never, request });
-  return inStore && admission?.mode === "live" && saysNobodyPays(locals) ? null : admission;
+  return admission?.mode === "live" && saysNobodyPays(locals) ? null : admission;
 }

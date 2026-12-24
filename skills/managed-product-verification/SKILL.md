@@ -10,9 +10,10 @@ composition, Commerce catalog/managed-SKU wiring, unmanaged manual
 availability, Inventory adapter, stock presentation, or proof routes.
 
 Use Node `>=24.15.0 <25` and the package-pinned pnpm version. Install with
-`pnpm install --frozen-lockfile`. Source preparation fetches the exact public
-Commerce commit in `package.json` into ignored `.artifacts/source-deps/`; it
-must not be replaced with a sibling checkout or a floating branch.
+`pnpm install --frozen-lockfile`. The store's Commerce is the exact npm release in
+`package.json`. Source preparation fetches only the playground's pinned plugins
+into ignored `.artifacts/`; they must not be replaced with a sibling checkout or a
+floating branch.
 
 ## Commands
 

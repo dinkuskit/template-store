@@ -45,7 +45,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@dinkuskit/courier": "github:dinkuskit/courier#f0920819b2bc32d2d57ca4a034f8d643153accef"
+    "@dinkuskit/courier": "0.2.1"
   },
   "peerDependencies": {
     "astro": ">=7.0.0 <8",

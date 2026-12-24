@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { commerceProfile, commerceProfileDefine } from "../../src/features/commerce-profile/profiles.mjs";
 import { extractCommerceRoutes } from "../../scripts/access-route-extractor.mjs";
+import { assessSuppliedCommerceManifest, readInstalledCommerce } from "../../scripts/lib/access-policy.mjs";
 const tools = createRequire(createRequire(import.meta.url).resolve("wrangler/package.json"));
 const { build } = await import(pathToFileURL(tools.resolve("esbuild")));
 const manifestBytes = await readFile(new URL("../fixtures/commerce-beta/manifest.json", import.meta.url));
@@ -89,14 +90,14 @@ for (const profile of ["stable", "beta"]) {
       }
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
-  test(`${profile}: Access AST preview uses same identity and retains strict metadata`, () => {
-    const source = ".artifacts/source-deps/commerce/src/plugin.ts";
-    const extracted = extractCommerceRoutes(source, { profile });
-    assert.equal(extracted.unsupported.length, 0);
-    // The pinned Commerce's routes, in source order: since 0.9.0 it has dropped Connect's store proof and the product
-    // category panel, and has the private doors of the host seam (its docs/contracts/host-seam.md).
+  test(`${profile}: Access rules take the npm Commerce's own routes, under the same identity`, () => {
+    const installed = readInstalledCommerce(process.cwd(), { DINKUS_COMMERCE_PROFILE: profile });
+    const { deploymentReady, routes } = assessSuppliedCommerceManifest(installed.manifest, installed);
+    assert.equal(deploymentReady, true);
+    // The release's routes, in source order: since 0.9.0 it has dropped Connect's store proof and the product category
+    // panel, and has the private doors of the host seam (its docs/contracts/host-seam.md).
     assert.deepEqual(
-      extracted.routes.map(({ name, methods, public: isPublic }) => ({ name, methods, public: isPublic })),
+      routes.map(({ name, methods, public: isPublic }) => ({ name, methods, public: isPublic })),
       [
         { name: "catalog/public", methods: ["GET"], public: true },
         { name: "catalog/public/item", methods: ["GET"], public: true },
@@ -120,6 +121,13 @@ for (const profile of ["stable", "beta"]) {
         { name: "orders/lookup", methods: ["POST"], public: true },
       ],
     );
+    assert.ok(routes.every(r => r.path.startsWith(`/_emdash/api/plugins/${runtimeId}/`)));
+  });
+  test(`${profile}: Access AST preview of a Commerce checkout uses same identity and retains strict metadata`, () => {
+    // The one Commerce source this checkout prepares: the release the playground runs.
+    const source = ".artifacts/source-deps/playground-commerce/src/plugin.ts";
+    const extracted = extractCommerceRoutes(source, { profile });
+    assert.equal(extracted.unsupported.length, 0);
     assert.ok(extracted.routes.every(r => r.path.startsWith(`/_emdash/api/plugins/${runtimeId}/`)));
     assert.equal(extracted.routes.find(r => r.name === "admin").public, false);
     for (const route of ["checkout/guest/prepare", "checkout/guest/start", "checkout/guest/cart"]) {

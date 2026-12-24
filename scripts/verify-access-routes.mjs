@@ -4,10 +4,11 @@
  * Derive the store's Cloudflare Access exceptions from plugin route code.
  *
  * This deliberately does not maintain a second hand-written path list. The
- * pinned Commerce source is prepared by `pnpm prepare:sources`, or an
- * installed Commerce artifact can supply its route manifest with
- * --commerce-manifest; Payments supplies its exported manifest with
- * --payments-manifest. Missing route declarations fail closed.
+ * installed @dinkuskit/commerce package supplies its own route manifest, or
+ * --commerce-manifest names one to compare with it; Payments supplies its
+ * exported manifest with --payments-manifest. ACCESS_ROUTES_COMMERCE_ROOT
+ * previews a Commerce source checkout instead. Missing route declarations
+ * fail closed.
  *
  * Modes: --checkout=off always emits zero bypasses (the
  * PAYMENTS_UNAVAILABLE=1 shipping default). --checkout=on emits only the
@@ -21,11 +22,11 @@ import { extractCommerceRoutes } from "./access-route-extractor.mjs";
 import { assessSuppliedCommerceManifest, deriveBypasses, normalizeManifestRoutes, readInstalledCommerce } from "./lib/access-policy.mjs";
 
 const root = resolve(import.meta.dirname, "..");
-const commerceRoot = process.env.ACCESS_ROUTES_COMMERCE_ROOT
-  ? resolve(process.env.ACCESS_ROUTES_COMMERCE_ROOT)
-  : resolve(root, ".artifacts/source-deps/commerce");
-const commercePlugin = resolve(commerceRoot, "src/plugin.ts");
 const commerceManifestArg = process.argv.find((value) => value.startsWith("--commerce-manifest="));
+/** A Commerce source checkout to preview, instead of the installed package. */
+const commerceRoot = !commerceManifestArg && process.env.ACCESS_ROUTES_COMMERCE_ROOT
+  ? resolve(process.env.ACCESS_ROUTES_COMMERCE_ROOT)
+  : null;
 const paymentsManifestArg = process.argv.find((value) => value.startsWith("--payments-manifest="));
 const checkoutArg = process.argv.find((value) => value.startsWith("--checkout="));
 const formatArg = process.argv.find((value) => value.startsWith("--format="))?.slice("--format=".length);
@@ -83,15 +84,15 @@ let extractionUnsupported = [];
 let unresolvedRouteIds = [];
 let manifestDecision = null;
 try {
-  if (commerceManifestArg) {
-    const supplied = readManifest(commerceManifestArg);
+  if (!commerceRoot) {
     const installed = readInstalledCommerce(root, process.env);
+    const supplied = commerceManifestArg ? readManifest(commerceManifestArg) : installed?.manifest;
     manifestDecision = assessSuppliedCommerceManifest(supplied, installed);
     commerce = manifestDecision.deploymentReady
       ? manifestDecision.routes
       : (supplied && Array.isArray(supplied.routes) ? normalizeManifestRoutes({ routes: supplied.routes }, "commerce") : []);
   } else {
-    const extracted = extractCommerceRoutes(commercePlugin);
+    const extracted = extractCommerceRoutes(resolve(commerceRoot, "src/plugin.ts"));
     commerce = extracted.routes;
     extractionUnsupported = extracted.unsupported;
     unresolvedRouteIds = extracted.unresolved.map((constant) => ({ constant }));
@@ -108,7 +109,7 @@ const on = deriveBypasses(all, { checkout: "on" });
 const { invalid, publicRoutes, undeclared } = on;
 const wildcard = wildcardBypassExists();
 function commerceSourceCommit() {
-  if (commerceManifestArg) return null;
+  if (!commerceRoot) return null;
   const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: commerceRoot, encoding: "utf8" });
   return head.status === 0 ? head.stdout.trim() : null;
 }
@@ -130,7 +131,7 @@ const policy = {
       sha256: manifestDecision.identity.sha256,
       reason: "Commerce route manifest matches the installed artifact identity, digest, and routes.",
     }
-    : commerceManifestArg
+    : !commerceRoot
       ? {
         kind: "unbound-manifest",
         commerceSourceCommit: null,
@@ -193,8 +194,8 @@ if (format === "checklist") {
 }
 
 if (format === "json") console.log(JSON.stringify(policy, null, 2));
-if (check && (wildcard || undeclared.length > 0 || unresolved.length > 0 || invalid.length > 0 || extractionUnsupported.length > 0 || (commerceManifestArg && !manifestReady))) {
-  if (commerceManifestArg && !manifestReady) fail(policy.authority.reason);
+if (check && (wildcard || undeclared.length > 0 || unresolved.length > 0 || invalid.length > 0 || extractionUnsupported.length > 0 || (!commerceRoot && !manifestReady))) {
+  if (!commerceRoot && !manifestReady) fail(policy.authority.reason);
   if (wildcard) fail("a wildcard plugin bypass is present");
   for (const { route, problem } of invalid) fail(`refused public route ${JSON.stringify(route.path)}: ${problem}`);
   if (unresolved.length) fail(`route id(s) could not be resolved: ${unresolved.map((route) => route.constant).join(", ")}`);

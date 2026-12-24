@@ -4,10 +4,11 @@ Original pairing audit: 2026-09-30. Template base at that audit: `41a63299d575ee
 The following table records the **historical 2026-10-06 pairing evidence**. It
 is not the current dependency list or a current release/live-install verdict.
 
-Current source pins are authoritative in [`package.json`](../package.json):
-`dinkuskit.sourcePins` for the store (Commerce, Payments and Ship commits that are
-merged but not released) and `dinkuskit.playgroundPlugins` for the playground's
-released plugins. The Inventory source remains
+Current pins are authoritative in [`package.json`](../package.json): the store runs
+its exact `@dinkuskit/commerce`, `@dinkuskit/payments`, `@dinkuskit/email` and
+`@dinkuskit/courier` npm versions, `dinkuskit.sourcePins` names the public source its
+tests use beside them, and `dinkuskit.playgroundPlugins` the playground's released
+plugins. The Inventory source remains
 `5889c7d59398376da51ac400d5c1f1214aba2c6b` for explicit development proof,
 with Inventory off in shipping v1. A pin or tag does not prove a released,
 installed, upgraded, or deployed pair; that needs exact-artifact evidence.

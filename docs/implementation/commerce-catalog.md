@@ -61,11 +61,10 @@ their Commerce stock labels.
 
 Commerce runs one build here, the Registry (sandboxed) one
 (template-one-build-registry-20261031). The proof store (`pnpm dev:fresh`,
-the browser tests' proof server) mounts the pinned Commerce's
-Registry bundle through EmDash's `sandboxed: [...]` under its Registry runtime
-id (`scripts/lib/paired-commerce.mjs`; `pnpm prepare:commerce` builds it once
-per pin, `DINKUS_PAIRED_COMMERCE_DIR` points at a Commerce checkout being
-developed). The storefront reads it exactly as a shipping store reads an
+the browser tests' proof server) mounts the npm Commerce `package.json` pins
+through EmDash's `sandboxed: [...]` under its Registry runtime id
+(`scripts/lib/store-plugins.mjs`, `scripts/lib/paired-commerce.mjs`;
+`DINKUS_PAIRED_COMMERCE_DIR` points at a Commerce checkout being developed). The storefront reads it exactly as a shipping store reads an
 installed Commerce: the public catalog routes. Products are made the way the
 owner's tools make them: a Content > Products page, its Dinkus Commerce panel
 (or the private `catalog` route the CLI uses) for price and stock, and the

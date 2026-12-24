@@ -194,7 +194,7 @@ async function callCommerce(
 ): Promise<CommerceAnswer> {
   const runtime = ctx.locals.emdash as unknown as { handlePublicPluginApiRoute?: PublicDispatcher } | undefined;
   if (!runtime || typeof runtime.handlePublicPluginApiRoute !== "function" ||
-      !canDispatchInstalledGuestCheckout({ runtime: runtime as never, request: ctx.request }, { inStore: isPlayground(ctx.locals) })) {
+      !canDispatchInstalledGuestCheckout({ runtime: runtime as never, request: ctx.request })) {
     return { ok: false, code: "UNAVAILABLE" };
   }
   const origin = trustedStoreOrigin(ctx);
