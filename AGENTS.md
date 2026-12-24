@@ -12,10 +12,12 @@ Neutral EmDash `1.7.1` storefront starter (`pnpm@11.9.0`, Node `24.22.0` per `.n
 
 ## Verify before pushing
 
-- `bin/verify-web quick` (`pnpm run verify:quick`) — runs `astro check`, `vitest run`, `tests/workflows/*.test.mjs`, `check-features.mjs`, `check-worktree-text.mjs`, `verify-media-mapping.mjs`, `git diff --check`.
+- `bin/verify-web quick` (`pnpm run verify:quick`) — runs `astro check`, `store` and `host-unit` Vitest projects, all `tests/workflows/*.test.mjs`, `check-features.mjs`, `check-worktree-text.mjs`, `verify-media-mapping.mjs`, `git diff --check`.
+- `bin/verify-web runtime` — runs the deploy and host workerd tests. `pnpm test` runs all three Vitest projects.
+- `bin/verify-web checks` — adds the Node build and preview crawl to quick. `bin/verify-web browser` runs only Playwright. Set `VERIFY_E2E_LANES=2` for two isolated local lanes in browser or full mode. An explicit CI shard takes precedence.
 - `pnpm exec playwright test <spec> --project=chromium-desktop` — targeted browser check (add `--project=chromium-mobile` for UI/layout edits).
 - `pnpm verify:host-checkout` — real workerd + D1 proof with Commerce, Payments, and Ship (required for checkout/host/Worker/public-boundary edits).
-- `bin/verify-web full` (`pnpm verify`) — full local build, desktop + mobile Playwright, and `bin/verify-site` (available on demand; sharded CI `Store verification` on the exact PR head SHA is the authoritative full browser matrix, so local `full` is no longer required before closeout on every slice).
+- `bin/verify-web full` (`pnpm verify`) — checks, runtime, and desktop + mobile Playwright (available on demand; sharded CI `Store verification` on the exact PR head SHA is the authoritative full browser matrix, so local `full` is no longer required before closeout on every slice).
 - `pnpm run build:registry`, `pnpm run verify:access-routes`, `pnpm run verify:playground-config` — Registry/Access/Playground checks.
 
 ## Hard traps

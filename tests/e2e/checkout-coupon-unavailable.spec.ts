@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 
 import { expect, test, type Browser, type TestInfo } from "@playwright/test";
 
+import { proofDatabase } from "./helpers/store-paths";
 import { COMMERCE_SKU_INDEX, listCatalog, openProductsList, sellProduct } from "./helpers/product-page";
 
 // #286: a code the shopper already applied must never drop into a full-price checkout when Coupons becomes
@@ -15,10 +16,10 @@ async function storeWithProduct(browser: Browser, testInfo: TestInfo, suffix: st
   const adminContext = await browser.newContext({ viewport: testInfo.project.use.viewport });
   const admin = await adminContext.newPage();
   await openProductsList(admin);
-  expect(existsSync(".artifacts/e2e/content.db")).toBe(true);
+  expect(existsSync(proofDatabase)).toBe(true);
   await expect.poll(
     () => execFileSync("sqlite3", [
-      ".artifacts/e2e/content.db",
+      proofDatabase,
       "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'uidx_plugin_%'",
     ], { encoding: "utf8" }),
     { timeout: 90_000 },

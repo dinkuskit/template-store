@@ -1,6 +1,13 @@
+import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { defineConfig } from "vitest/config";
+
+const deployProofs = [
+  "tests/unit/deploy-build.test.ts",
+  "tests/unit/deploy-first-admin.test.ts",
+  "tests/unit/deploy-wrangler.test.ts",
+];
 
 export default defineConfig({
   resolve: {
@@ -21,10 +28,26 @@ export default defineConfig({
     },
   },
   test: {
+    // Too many simultaneous EmDash imports can starve the short SQLite and loader tests.
+    maxWorkers: Math.min(8, Math.max(1, availableParallelism() - 1)),
     projects: [
-      { extends: true, test: { name: "store", include: ["tests/unit/**/*.test.ts"] } },
-      // After the store's own tests: the first run builds real plugins, which would slow those past their time limits.
-      { extends: true, test: { name: "host", include: ["packages/host/tests/**/*.test.ts"], sequence: { groupOrder: 1 } } },
+      {
+        extends: true,
+        test: { name: "store", include: ["tests/unit/**/*.test.ts"], exclude: deployProofs },
+      },
+      {
+        extends: true,
+        test: { name: "host-unit", include: ["packages/host/tests/unit/**/*.test.ts"] },
+      },
+      {
+        extends: true,
+        test: {
+          name: "runtime",
+          include: [...deployProofs, "packages/host/tests/integration/**/*.test.ts"],
+          // A cold plugin build can push the fast tests past their time limits in an unfiltered run.
+          sequence: { groupOrder: 1 },
+        },
+      },
     ],
     server: {
       deps: {

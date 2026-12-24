@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { expect, test, type Page } from "@playwright/test";
 
+import { proofDatabase } from "./helpers/store-paths";
 import { armWelcomeObserver, dismissWelcome as dismissWhenReady } from "./helpers/welcome";
 
 const proofRoot = resolve("runs/admin-product-categories-20261021/browser");
@@ -44,7 +45,7 @@ test("an older store's category editor gains its products list with the links it
   await mkdir(root, { recursive: true });
   const headers = { "X-EmDash-Request": "1" };
   const links = () => {
-    const database = new DatabaseSync(".artifacts/e2e/content.db");
+    const database = new DatabaseSync(proofDatabase);
     try {
       return database.prepare(`SELECT r.parent_group, r.child_group FROM _emdash_content_references r
         JOIN _emdash_relations rel ON rel.id = r.relation_id WHERE rel.slug = 'product_categories'
@@ -75,7 +76,7 @@ test("an older store's category editor gains its products list with the links it
   await page.screenshot({ path: resolve(root, "older-store-category-hats.png"), fullPage: true });
 
   // What an owner runs, `pnpm search:upgrade`: every storefront upgrade on this store's database, as the store runs them.
-  const upgraded = spawnSync("node", ["scripts/upgrade-storefront-search.ts", "--database=.artifacts/e2e/content.db"], { encoding: "utf8" });
+  const upgraded = spawnSync("node", ["scripts/upgrade-storefront-search.ts", `--database=${proofDatabase}`], { encoding: "utf8" });
   expect(upgraded.status, upgraded.stderr).toBe(0);
   expect(links()).toEqual(linked);
   // Stored the way a fresh seed stores it, so the editor and the site resolve it the same way.

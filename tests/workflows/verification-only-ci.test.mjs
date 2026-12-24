@@ -76,18 +76,21 @@ function jobBody(job) {
 }
 
 test("verification and build jobs remain available to labeled PRs", () => {
-  for (const job of ["workflows", "checks", "browser", "build-registry", "build-playground"]) {
+  for (const job of ["workflows", "checks", "runtime", "browser", "host-checkout", "build-registry", "build-playground"]) {
     assert.match(jobBody(job), /^    if: github.event.action != 'closed'$/mu);
   }
   assert.match(jobBody("verify"), /^    if: \$\{\{ !cancelled\(\) && github.event.action != 'closed' \}\}$/mu);
 });
 
-test("Store verification requires the checks, every browser shard, the checkout proof and the Registry build", () => {
+test("Store verification requires the checks, runtime proofs, every browser shard, the checkout proof and the Registry build", () => {
   const body = jobBody("verify");
   assert.match(body, /^    name: Store verification$/mu);
-  assert.match(body, /^    needs: \[checks, browser, host-checkout, build-registry\]$/mu);
+  assert.match(body, /^    needs: \[checks, runtime, browser, host-checkout, build-registry\]$/mu);
   assert.match(body, /CHECKS: \$\{\{ needs\.checks\.result \}\}/u);
   assert.match(body, /test "\$CHECKS" = success/u);
+  assert.match(body, /RUNTIME: \$\{\{ needs\.runtime\.result \}\}/u);
+  assert.match(body, /^ +test "\$RUNTIME" = success$/mu);
+  assert.doesNotMatch(body, /continue-on-error/u);
   // A matrix job's result is success only when every shard succeeded.
   assert.match(body, /BROWSER: \$\{\{ needs\.browser\.result \}\}/u);
   assert.match(body, /test "\$BROWSER" = success/u);
@@ -95,6 +98,35 @@ test("Store verification requires the checks, every browser shard, the checkout 
   assert.match(body, /test "\$HOST_CHECKOUT" = success/u);
   assert.match(body, /REGISTRY: \$\{\{ needs\.build-registry\.result \}\}/u);
   assert.match(body, /test "\$REGISTRY" = success/u);
+});
+
+test("runtime uses a successful docs-only step and guards every expensive step", () => {
+  const body = jobBody("runtime");
+  assert.match(body, /^    name: Store runtime proofs$/mu);
+  assert.match(body, /^    needs: plan$/mu);
+  assert.doesNotMatch(body, /continue-on-error|secrets\./u);
+  const [skip, ...steps] = body.split(/^      - /mu).slice(1);
+  assert.match(skip, /^if: needs\.plan\.outputs\.browser != 'true'\n +run: echo "Only records and docs changed; runtime proofs are skipped\."/u);
+  for (const step of steps) assert.match(step, /^if: needs\.plan\.outputs\.browser == 'true'\n/u);
+  assert.deepEqual(steps.map((step) => step.match(/^ +(?:uses|run): ([^@\n]+)/mu)?.[1]), [
+    "actions/checkout", "pnpm/action-setup", "actions/setup-node", "pnpm install --frozen-lockfile", "bin/verify-web runtime",
+  ]);
+  // Before the split docs-only PRs ran all Vitest projects and all workflow tests.
+  const checks = jobBody("checks");
+  assert.match(checks, /if: needs\.plan\.outputs\.browser != 'true'\n +run: bin\/verify-web quick$/mu);
+  assert.match(checks, /if: needs\.plan\.outputs\.browser != 'true'\n +run: bin\/verify-web runtime$/mu);
+});
+
+test("the checks and browser cache keys track every Reviews build input", () => {
+  for (const job of ["checks", "browser"]) {
+    const body = jobBody(job);
+    assert.doesNotMatch(body, /\.artifacts\/paired-commerce/u);
+    assert.match(body, /path: \.artifacts\/paired-reviews$/mu);
+    const key = body.match(/^ +key: paired-reviews-.*$/mu)?.[0];
+    for (const file of ["package.json", "pnpm-lock.yaml", "scripts/prepare-paired-reviews.mjs", "scripts/lib/paired-reviews.mjs"]) {
+      assert.ok(key?.includes(`'${file}'`), `${job} must invalidate its cache on ${file}`);
+    }
+  }
 });
 
 test("the checkout proof runs on every change the browser tests run on, without credentials", () => {

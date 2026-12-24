@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   # Pull requests that only touch records and docs (.github/scripts/browser-plan.mjs)
-  # skip the browser tests: Store checks runs the quick checks, each browser shard reports success.
+  # skip the browser tests. Store checks keeps the full docs-only test set.
   # Pushes to main always run everything.
   plan:
     name: Test plan
@@ -71,9 +71,9 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color -shellcheck='' -pyflakes=''
 
-  # Every check except the browser tests: type checks, unit and workflow tests,
+  # Type checks, fast unit tests, all workflow tests,
   # the feature audit, the built Node site and its crawl (bin/verify-web checks).
-  # Records and docs only: the same checks without the build and crawl.
+  # Docs-only PRs retain all Vitest projects here while the parallel runtime job is idle.
   checks:
     name: Store checks
     needs: plan
@@ -94,29 +94,51 @@ jobs:
           node-version-file: '.nvmrc'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The store's plugins are npm packages. The playground's Commerce release, which its tests run, and Reviews
-      # are fetched and built once per pin, so only a change to package.json rebuilds them.
+      # Share the pinned Reviews build with the browser shards.
       - if: needs.plan.outputs.browser == 'true'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
-          path: |
-            .artifacts/paired-commerce
-            .artifacts/paired-reviews
-          key: paired-plugins-${{ hashFiles('package.json') }}-${{ runner.os }}
+          path: .artifacts/paired-reviews
+          key: paired-reviews-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'scripts/prepare-paired-reviews.mjs', 'scripts/lib/paired-reviews.mjs') }}-${{ runner.os }}
       - if: needs.plan.outputs.browser == 'true'
         run: bin/verify-web checks
         env:
           DINKUS_VERIFY_SYSTEM_FONTS: '1'
       - if: needs.plan.outputs.browser != 'true'
         run: bin/verify-web quick
+      - if: needs.plan.outputs.browser != 'true'
+        run: bin/verify-web runtime
 
-  # The browser tests, desktop and phone, in four shards on separate runners.
-  # scripts/e2e-shards.mjs gives each shard its spec files, balanced by time;
-  # any spec file it does not name runs in the last shard. Each shard runs its
-  # files at every size (desktop, phone and the shipping store) and starts its
-  # own disposable test stores (scripts/start-e2e-server.mjs wipes .artifacts
-  # on start), so shards never share a store. Inside a shard tests stay serial
-  # (playwright.config.ts workers: 1).
+  runtime:
+    name: Store runtime proofs
+    needs: plan
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - if: needs.plan.outputs.browser != 'true'
+        run: echo "Only records and docs changed; runtime proofs are skipped."
+      - if: needs.plan.outputs.browser == 'true'
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - if: needs.plan.outputs.browser == 'true'
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          run_install: false
+      - if: needs.plan.outputs.browser == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: '.nvmrc'
+          cache: pnpm
+      - if: needs.plan.outputs.browser == 'true'
+        run: pnpm install --frozen-lockfile
+      - if: needs.plan.outputs.browser == 'true'
+        run: bin/verify-web runtime
+
+  # Each shard runs its assigned specs at every size against disposable dev stores.
+  # scripts/e2e-shards.mjs balances the files by time. Tests stay serial within a shard.
   browser:
     name: Store browser tests (${{ matrix.shard }}/4)
     needs: plan
@@ -154,7 +176,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: .artifacts/paired-reviews
-          key: paired-reviews-${{ hashFiles('package.json') }}-${{ runner.os }}
+          key: paired-reviews-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'scripts/prepare-paired-reviews.mjs', 'scripts/lib/paired-reviews.mjs') }}-${{ runner.os }}
       - if: needs.plan.outputs.browser == 'true'
         run: bin/verify-web browser
         env:
@@ -211,8 +233,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
-  # Compile the Registry store's Cloudflare path too; the browser jobs build
-  # the Node adapter. These synthetic resource IDs are never provisioned or deployed.
+  # Compile the Registry store's Cloudflare path alongside the Node build in checks.
+  # These synthetic resource IDs are never provisioned or deployed.
   build-registry:
     name: Registry build
     if: github.event.action != 'closed'
@@ -250,20 +272,22 @@ jobs:
   # failed shard shows as a failed check instead of a skipped (passing) one.
   verify:
     name: Store verification
-    needs: [checks, browser, host-checkout, build-registry]
+    needs: [checks, runtime, browser, host-checkout, build-registry]
     if: ${{ !cancelled() && github.event.action != 'closed' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require the checks, every browser shard, the checkout proof and the Registry build
+      - name: Require the checks, runtime proofs, every browser shard, the checkout proof and the Registry build
         env:
           CHECKS: ${{ needs.checks.result }}
+          RUNTIME: ${{ needs.runtime.result }}
           BROWSER: ${{ needs.browser.result }}
           HOST_CHECKOUT: ${{ needs.host-checkout.result }}
           REGISTRY: ${{ needs.build-registry.result }}
         run: |
-          echo "checks=${CHECKS} browser=${BROWSER} host-checkout=${HOST_CHECKOUT} registry=${REGISTRY}"
+          echo "checks=${CHECKS} runtime=${RUNTIME} browser=${BROWSER} host-checkout=${HOST_CHECKOUT} registry=${REGISTRY}"
           test "$CHECKS" = success
+          test "$RUNTIME" = success
           test "$BROWSER" = success
           test "$HOST_CHECKOUT" = success
           test "$REGISTRY" = success

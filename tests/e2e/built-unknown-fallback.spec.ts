@@ -3,11 +3,13 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 
+import { disposableDirectory } from "../../scripts/lib/offline-e2e-environment.mjs";
+
 const headers = { "X-EmDash-Request": "1" };
 const missingNativeType = "missing_local_renderer";
 const prepPort = process.env.DINKUS_BUILT_FALLBACK_PREP_PORT ?? "28639";
 const builtPort = process.env.DINKUS_BUILT_FALLBACK_PORT ?? "28640";
-const artifactDir = ".artifacts/built-unknown-fallback";
+const artifactDir = disposableDirectory(".artifacts/built-unknown-fallback", process.env.DINKUS_BUILT_FALLBACK_DIR);
 const builtDistDir = `${artifactDir}/dist`;
 const proofRoot = resolve("runs/upstream-blocks-20260926/browser/built-unknown-fallback");
 

@@ -23,7 +23,16 @@ const SAFE_INHERITED_ENV = new Set([
 ]);
 const SENSITIVE_ENV = /(?:token|secret|password|credential|cookie|authorization|api[_-]?key|payment|stripe|paypal|checkout)/iu;
 
-export function validateOfflineE2EOptions({ root, profile, port }) {
+// These roots are recursively reset. An environment override may select only
+// one of the two sibling slots for this particular store.
+export function disposableDirectory(base, selected = base) {
+  if (![base, `${base}-lane-1`, `${base}-lane-2`].includes(selected)) {
+    throw new Error(`Invalid disposable directory for ${base}`);
+  }
+  return selected;
+}
+
+export function validateOfflineE2EOptions({ root, profile, port, relativeDir }) {
   if (!PROFILE_VALUES.has(profile)) {
     throw new Error(`offline e2e server refuses unknown profile: ${String(profile)}`);
   }
@@ -31,7 +40,7 @@ export function validateOfflineE2EOptions({ root, profile, port }) {
   if (!Number.isInteger(numericPort) || numericPort < 1 || numericPort > 65_535) {
     throw new Error(`offline e2e server refuses invalid port: ${String(port)}`);
   }
-  const relativeDir = ROOTS[profile];
+  relativeDir = disposableDirectory(ROOTS[profile], relativeDir);
   const artifactDir = resolve(root, relativeDir);
   const expectedRoot = resolve(root, ".artifacts");
   if (!artifactDir.startsWith(`${expectedRoot}/`)) {

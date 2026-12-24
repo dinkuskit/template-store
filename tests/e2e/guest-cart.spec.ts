@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
 
 import type { DinkusStorefrontActions } from "../../src/features/guest-cart/webmcp";
+import { proofDatabase } from "./helpers/store-paths";
 import { COMMERCE_SKU_INDEX, listCatalog, openProductsList, sellProduct } from "./helpers/product-page";
 
 // The cart lives in Commerce; the browser holds only its key in an HttpOnly cookie
@@ -20,11 +21,11 @@ async function storeWithProduct(browser: Browser, testInfo: TestInfo, suffix: st
     const signedIn = await adminContext.request.get("/_emdash/api/auth/dev-bypass?redirect=/_emdash/admin/content/products");
     expect(signedIn.ok()).toBe(true);
   }
-  expect(existsSync(".artifacts/e2e/content.db")).toBe(true);
+  expect(existsSync(proofDatabase)).toBe(true);
   // The installed Commerce (the Registry build) builds its unique indexes on a fresh store's first requests.
   await expect.poll(
     () => execFileSync("sqlite3", [
-      ".artifacts/e2e/content.db",
+      proofDatabase,
       "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'uidx_plugin_%'",
     ], { encoding: "utf8" }),
     { timeout: 90_000 },

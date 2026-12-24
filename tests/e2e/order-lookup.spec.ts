@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
+import { proofDatabase as DATABASE } from "./helpers/store-paths";
 import { COMMERCE_ID } from "./helpers/product-page";
 
 const proofRoot = resolve("runs/order-lookup-20261122/browser");
@@ -123,7 +124,6 @@ for (const preset of ["aizome", "forest", "cobalt"]) for (const theme of ["light
 // Paid orders as Commerce's paid-order receiver stores them ({ paidOrder, emailKey, number, revision }), written into
 // the installed Commerce's own storage (its Registry runtime id), so the page reads them through the real route.
 const COMMERCE_RUNTIME_ID = COMMERCE_ID;
-const DATABASE = ".artifacts/e2e/content.db";
 const sql = (value: string) => `'${value.replaceAll("'", "''")}'`;
 const sqlite = (statement: string) => execFileSync("sqlite3", ["-json", DATABASE, statement], { encoding: "utf8" });
 const rows = <T>(statement: string): T[] => { const out = sqlite(statement).trim(); return out ? JSON.parse(out) as T[] : []; };

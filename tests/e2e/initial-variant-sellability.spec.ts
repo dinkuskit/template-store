@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { expect, test } from "@playwright/test";
+import { proofDatabase } from "./helpers/store-paths";
 import { catalogOp, COMMERCE_API, COMMERCE_SKU_INDEX } from "./helpers/product-page";
 
 const headers = { "X-EmDash-Request": "1" };
@@ -10,7 +11,7 @@ for (const javaScriptEnabled of [false, true]) {
     // Authenticate only the disposable merchant API; shopper contexts below start without its cookies.
     expect((await request.get("/_emdash/api/auth/dev-bypass?redirect=/")).ok()).toBe(true);
     expect((await request.get(`${COMMERCE_API}/catalog/public`)).ok()).toBe(true);
-    await expect.poll(() => execFileSync("sqlite3", [".artifacts/e2e/content.db",
+    await expect.poll(() => execFileSync("sqlite3", [proofDatabase,
       "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'uidx_plugin_%'",
     ], { encoding: "utf8" }), { timeout: 90_000 }).toContain(COMMERCE_SKU_INDEX);
 

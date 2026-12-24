@@ -10,12 +10,12 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import test from "node:test";
 import { buildGoogleMerchantFeed, buildMetaCatalogFeed } from "@dinkuskit/commerce/features/feeds";
+import { verifySite } from "../../bin/verify-site";
 import { pairedCommerceRuntimeId } from "../../scripts/lib/paired-commerce.mjs";
 
 const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const verifySite = resolve(root, "bin/verify-site");
-
+const cli = resolve(root, "bin/verify-site");
 
 function html(links) {
   return `<!doctype html><html><head><title>fixture</title></head><body>${links
@@ -47,9 +47,20 @@ function listen(handler) {
   });
 }
 
-async function runVerifier(origin, extraArgs = [], env = {}) {
+async function runVerifier(origin, options = {}) {
+  const stdout = [];
+  const stderr = [];
+  const status = await verifySite(origin, {
+    ...options,
+    env: { ...process.env, ...options.env },
+    logger: { log: (line) => stdout.push(line), error: (line) => stderr.push(line) },
+  });
+  return { status, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
+}
+
+async function runCli(args, env = {}) {
   try {
-    const result = await execFileAsync(process.execPath, [verifySite, origin, ...extraArgs], {
+    const result = await execFileAsync(process.execPath, [cli, ...args], {
       cwd: root,
       env: {
         ...process.env,
@@ -68,6 +79,27 @@ async function runVerifier(origin, extraArgs = [], env = {}) {
     };
   }
 }
+
+test("verify-site CLI reports usage without an origin", async () => {
+  const result = await runCli(["--check-access"]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /usage: bin\/verify-site <origin>/u);
+});
+
+test("verify-site CLI fails when the origin exceeds the configured request timeout", async () => {
+  const { server, origin } = await listen((req, res) => {
+    if (req.url !== "/") accessFixture(null)(req, res);
+  });
+  try {
+    const result = await runCli([origin], { VERIFY_SITE_TIMEOUT_MS: "250" });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /FAIL HTTP availability — \/: .*abort/iu);
+    assert.match(result.stderr, /::error title=verify-site::HTTP availability/u);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+  }
+});
 
 test("drains a nested internal link discovered on a child page and can fail on it", async () => {
   const fetched = [];
@@ -247,8 +279,8 @@ test("fails when a sitemap-listed URL redirects instead of serving a page", asyn
     res.writeHead(404).end();
   });
   try {
-    const result = await runVerifier(origin);
-    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    const result = await runCli([origin]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(`${result.stdout}\n${result.stderr}`, /listed in the sitemap but returned 302/);
     assert.equal(fetched.includes("/old"), true);
   } finally {
@@ -552,7 +584,7 @@ test("verify-site Access check passes when only exact public routes reach the Wo
   try {
     const policyFile = join(dir, "policy.json");
     await writeFile(policyFile, JSON.stringify(ACCESS_BYPASSES));
-    const result = await runVerifier(origin, ["--check-access", `--access-bypasses=${policyFile}`]);
+    const result = await runCli([origin, "--check-access", `--access-bypasses=${policyFile}`]);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /PASS Cloudflare Access enforcement \(#45\)/);
   } finally {
@@ -568,7 +600,7 @@ for (const leakedStatus of [200, 404]) {
     try {
       const policyFile = join(dir, "policy.json");
       await writeFile(policyFile, JSON.stringify(ACCESS_BYPASSES));
-      const result = await runVerifier(origin, ["--check-access", `--access-bypasses=${policyFile}`]);
+      const result = await runVerifier(origin, { checkAccess: true, accessBypasses: policyFile });
       assert.notEqual(result.status, 0, result.stdout + result.stderr);
       assert.match(result.stdout, /FAIL Cloudflare Access enforcement \(#45\) — \/_emdash\/api\/plugins\/__probe__ reached the Worker/);
     } finally {
@@ -640,7 +672,7 @@ test("matched installed manifest is deployment authority and its public routes a
       return accessFixture(null)(req, res);
     });
     try {
-      const result = await runVerifier(origin, ["--check-access", `--access-bypasses=${policyFile}`], env);
+      const result = await runVerifier(origin, { checkAccess: true, accessBypasses: policyFile, env });
       assert.equal(result.status, 0, result.stdout + result.stderr);
       assert.match(result.stdout, /PASS Cloudflare Access enforcement \(#45\)/);
       assert.equal(seen.some((hit) => hit.path === publicCart && hit.method === "GET"), true);
@@ -668,7 +700,7 @@ test("checkout-off probes an installed plugin wildcard that leaves the sentinel 
       return accessFixture(null)(req, res);
     });
     try {
-      const leaked = await runVerifier(origin, ["--check-access"], env);
+      const leaked = await runVerifier(origin, { checkAccess: true, env });
       assert.notEqual(leaked.status, 0, leaked.stdout + leaked.stderr);
       assert.match(leaked.stdout, new RegExp(prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
       assert.equal(leaked.stdout.includes("PASS Cloudflare Access enforcement (#45)"), false);
@@ -681,7 +713,7 @@ test("checkout-off probes an installed plugin wildcard that leaves the sentinel 
       return accessFixture(null)(req, res);
     });
     try {
-      const held = await runVerifier(protectedServer.origin, ["--check-access"], env);
+      const held = await runVerifier(protectedServer.origin, { checkAccess: true, env });
       assert.equal(held.status, 0, held.stdout + held.stderr);
       assert.match(held.stdout, /PASS Cloudflare Access enforcement \(#45\)/);
     } finally {
@@ -722,7 +754,7 @@ test("foreign, protocol-relative, traversal, and DELETE policies are rejected be
     try {
       const policyFile = join(dir, "policy.json");
       await writeFile(policyFile, JSON.stringify(policy));
-      const result = await runVerifier(origin, ["--check-access", `--access-bypasses=${policyFile}`]);
+      const result = await runVerifier(origin, { checkAccess: true, accessBypasses: policyFile });
       assert.notEqual(result.status, 0, result.stdout + result.stderr);
       assert.match(result.stdout, /FAIL Cloudflare Access enforcement \(#45\)/);
       assert.equal(fetches, 0, result.stdout + result.stderr);
@@ -748,7 +780,7 @@ test("checkout-off without installed manifest probes pinned routes and catches w
     return accessFixture(null)(req, res);
   });
   try {
-    const leaked = await runVerifier(leakedServer.origin, ["--check-access"], env);
+    const leaked = await runVerifier(leakedServer.origin, { checkAccess: true, env });
     assert.notEqual(leaked.status, 0, leaked.stdout + leaked.stderr);
     assert.match(leaked.stdout, new RegExp(betaId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     assert.equal(leaked.stdout.includes("PASS Cloudflare Access enforcement (#45)"), false);
@@ -763,7 +795,7 @@ test("checkout-off without installed manifest probes pinned routes and catches w
     return accessFixture(null)(req, res);
   });
   try {
-    const held = await runVerifier(heldServer.origin, ["--check-access"], env);
+    const held = await runVerifier(heldServer.origin, { checkAccess: true, env });
     assert.equal(held.status, 0, held.stdout + held.stderr);
     assert.match(held.stdout, /PASS Cloudflare Access enforcement \(#45\)/);
   } finally {
@@ -795,7 +827,7 @@ test("mixed installed beta plus stable policy probes both plugin ids and catches
     return accessFixture(null)(req, res);
   });
   try {
-    const leaked = await runVerifier(leakedServer.origin, ["--check-access", `--access-bypasses=${policyFile}`], env);
+    const leaked = await runVerifier(leakedServer.origin, { checkAccess: true, accessBypasses: policyFile, env });
     assert.notEqual(leaked.status, 0, leaked.stdout + leaked.stderr);
     assert.match(leaked.stdout, new RegExp(stableId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     assert.equal(leaked.stdout.includes("PASS Cloudflare Access enforcement (#45)"), false);
@@ -811,7 +843,7 @@ test("mixed installed beta plus stable policy probes both plugin ids and catches
     return accessFixture(null)(req, res);
   });
   try {
-    const held = await runVerifier(heldServer.origin, ["--check-access", `--access-bypasses=${policyFile}`], env);
+    const held = await runVerifier(heldServer.origin, { checkAccess: true, accessBypasses: policyFile, env });
     assert.equal(held.status, 0, held.stdout + held.stderr);
     assert.match(held.stdout, /PASS Cloudflare Access enforcement \(#45\)/);
   } finally {
@@ -832,8 +864,8 @@ test("verify-site rejects a bare administrative bypass policy before making a re
     await writeFile(policyFile, JSON.stringify([
       { path: "/_emdash/api/plugins/r_fjzjvld3ssb4j63o/admin", methods: ["GET"] },
     ]));
-    const result = await runVerifier(origin, ["--check-access", `--access-bypasses=${policyFile}`]);
-    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    const result = await runCli([origin, "--check-access", `--access-bypasses=${policyFile}`]);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(result.stdout, /FAIL Cloudflare Access enforcement \(#45\)/);
     assert.match(result.stdout, /admin or protected route must not be an Access bypass/u);
     assert.equal(result.stdout.includes("PASS Cloudflare Access enforcement (#45)"), false);
@@ -846,7 +878,7 @@ test("verify-site rejects a bare administrative bypass policy before making a re
   await writeFile(legitPolicy, JSON.stringify(ACCESS_BYPASSES.bypasses));
   const heldServer = await listen(accessFixture(null));
   try {
-    const held = await runVerifier(heldServer.origin, ["--check-access", `--access-bypasses=${legitPolicy}`]);
+    const held = await runVerifier(heldServer.origin, { checkAccess: true, accessBypasses: legitPolicy });
     assert.equal(held.status, 0, held.stdout + held.stderr);
     assert.match(held.stdout, /PASS Cloudflare Access enforcement \(#45\)/);
   } finally {
