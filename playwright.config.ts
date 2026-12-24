@@ -21,7 +21,7 @@ const proofWebServer = {
   url: `http://127.0.0.1:${proofPort}/_emdash/api/setup/dev-bypass`,
   reuseExistingServer: false,
   timeout: 120_000,
-  // The proof store runs the paired Commerce Registry build (pnpm prepare:commerce first).
+  // The proof store runs the npm Commerce, Payments and Email every store mounts.
   env: childEnv({
     DINKUS_E2E_PORT: proofPort,
     DINKUS_STOREFRONT_PROFILE: "proof",

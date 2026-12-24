@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { mountedPluginIds } from "../../scripts/deploy.mjs";
 
 // Inspect the adapter's emitted artifact, not just the generator's input config.
 // This is local compilation evidence, never deployment or plugin installation.
@@ -24,5 +25,7 @@ if (import.meta.main) {
   const bundled = readdirSync("dist/server", { recursive: true }).filter(file => /\.m?js$/.test(file))
     .some(file => readFileSync(join("dist/server", file), "utf8").includes("MARKETING_BLOCKED: "));
   assert.ok(bundled, "Registry build must bundle the store's guarded Cloudflare sender");
-  console.log("Registry build artifact: LOADER, shipping catalog, proof mode off, EMAIL binding, sender address and guarded sender verified; no deployment performed.");
+  // Its owner installs the plugins from the Registry; one built in as well would run twice.
+  assert.equal(mountedPluginIds("dist/server").size, 0, "Registry build must have no plugin built in");
+  console.log("Registry build artifact: no built-in plugins, LOADER, shipping catalog, proof mode off, EMAIL binding, sender address and guarded sender verified; no deployment performed.");
 }

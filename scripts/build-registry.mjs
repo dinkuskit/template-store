@@ -160,12 +160,16 @@ export function starterBuildConfig(store) {
   };
 }
 
-export function registryBuildEnv(env, config) {
+/** Where a developer's own plugin builds are named. A live store never runs them. */
+const LOCAL_PLUGIN_BUILDS = ["COMMERCE", "PAYMENTS", "SHIP", "REVIEWS", "COUPONS", "TAX"].map((name) => `DINKUS_PAIRED_${name}_DIR`);
+
+export function registryBuildEnv(env, config, { starter = false } = {}) {
   const childEnv = { ...env, ...config.vars,
     DINKUS_HOSTING_PROFILE: "cloudflare", ASTRO_ADAPTER: "cloudflare",
     DINKUS_WRANGLER_CONFIG: configRelativePath,
-    // A Registry store installs Commerce from the Registry itself; it never bundles the paired build.
-    DINKUS_PAIRED_COMMERCE_DIR: "" };
+    // A starter runs the npm plugins its package.json pins. A Registry store installs its plugins from the Registry
+    // itself, so its build has none.
+    ...(starter ? Object.fromEntries(LOCAL_PLUGIN_BUILDS.map((name) => [name, undefined])) : { DINKUS_PAIRED_COMMERCE_DIR: "" }) };
   delete childEnv.CLOUDFLARE_ENV;
   return childEnv;
 }

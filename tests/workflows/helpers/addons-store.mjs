@@ -1,8 +1,8 @@
 // A store running Commerce, Tax and Coupons for the checkout authority proof (addons-*-runtime.test.mjs). Real: EmDash's
-// own `withEmDashRuntime`, runtime, migrations and `_plugin_state` on SQLite, its workerd sandbox, the pinned Commerce's
-// Registry build, and the store's checkout code. Tax and Coupons are the built checkouts DINKUS_PAIRED_TAX_DIR and
+// own `withEmDashRuntime`, runtime, migrations and `_plugin_state` on SQLite, its workerd sandbox, the npm Commerce the
+// store runs, and the store's checkout code. Tax and Coupons are the built checkouts DINKUS_PAIRED_TAX_DIR and
 // DINKUS_PAIRED_COUPONS_DIR name, or else the small plugins below, which answer in the same shape and keep their
-// answers and holds in the same plugin storage. The pinned Payments takes the store's own key and opens a payment page
+// answers and holds in the same plugin storage. The npm Payments takes the store's own key and opens a payment page
 // for each checkout through @dinkuskit/host. Stood in: Stripe, by Payments' own test double, which keeps what each page
 // was asked to charge. Any other address fails.
 //
@@ -23,7 +23,7 @@ import { pairedCouponsDescriptor, resolvePairedCouponsDir } from "../../../scrip
 import { pairedTaxDescriptor, resolvePairedTaxDir } from "../../../scripts/lib/paired-tax.mjs";
 
 const commerceDir = resolvePairedCommerceDir();
-assert.ok(commerceDir, "the pinned Commerce build is missing; run pnpm prepare:commerce");
+assert.ok(commerceDir, "DINKUS_PAIRED_COMMERCE_DIR is empty; this proof needs Commerce");
 const taxDir = resolvePairedTaxDir();
 const couponsDir = resolvePairedCouponsDir();
 /** Whether Tax and Coupons are the plugins' own builds rather than the small ones below. */
@@ -135,7 +135,7 @@ export const couponsPlugin = couponsDir ? built(await pairedCouponsDescriptor(co
 };
 const commercePlugin = built(await pairedCommerceDescriptor(commerceDir, COMMERCE), COMMERCE);
 const payments = await pinnedPlugin("payments");
-const [paymentsDescriptor] = await pairedHostPlugins({ DINKUS_PAIRED_PAYMENTS_DIR: join(payments.dir, ".host-build") });
+const [paymentsDescriptor] = await pairedHostPlugins({});
 const PAYMENTS = paymentsDescriptor.id;
 const paymentsPlugin = built(paymentsDescriptor, PAYMENTS);
 const { fakeStripe, TEST_KEY } = await import(pathToFileURL(join(payments.dir, "tests/helpers/fake-stripe.ts")).href);

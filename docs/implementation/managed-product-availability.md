@@ -31,17 +31,15 @@ authoring.
 
 | Package | Exact source | Consumer status |
 | --- | --- | --- |
-| `@dinkuskit/commerce` | prepared source checkout at `81a6f571b5ad3dcc73ba6af9a89bdb438c6a8e06` | exact landed Products admin source pin; ignored checkout bypasses the empty pre-release `dist/` package |
+| `@dinkuskit/commerce` | the npm release `package.json` pins | its public package exports |
 | `@dinkuskit/inventory` | `5889c7d59398376da51ac400d5c1f1214aba2c6b` | exact merged main pin (inventory #25–29); reservation lifecycle remains unused here |
 | `emdash` | `0.41.0` | exact released CMS baseline |
 
-Commerce and Inventory are private `0.0.0` source packages without complete
-installable release entries. Commerce's manifest packages only `dist/`, which
-does not exist at the pinned head, so `scripts/prepare-source-deps.mjs` creates
-an ignored, detached checkout at the exact declared commit. TypeScript and Vite
-map both package roots to each dependency's declared `src/index.ts` composition
-root. The mapping and source preparer must disappear when installable releases
-are proven; the starter must never reach feature internals.
+Commerce resolves through its published package exports. Inventory is still a
+private `0.0.0` source package without a complete installable release entry, so
+TypeScript and Vite map its root to its declared `src/index.ts`. That mapping
+must disappear when an installable release is proven; the starter must never
+reach feature internals.
 
 ## Public feature contract
 

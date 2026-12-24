@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
+
 import { chromium, expect, test, type Browser } from "@playwright/test";
 
 import { GUEST_CART_MAX_LINES } from "../../src/features/guest-cart/intent.js";
-import { COMMERCE, CONTACT, fillCheckout, fillContact, openStore, SITE, type Store } from "./store.js";
+import { COMMERCE, CONTACT, EMAIL, fillCheckout, fillContact, openStore, PAYMENTS, SITE, type Store } from "./store.js";
 
 // Checkout with the owner's own Stripe key, on the built store (scripts/verify-host-checkout.mjs). The tests share one
 // store and run in order.
@@ -27,6 +29,20 @@ async function notify(type: string, object: unknown, { secret = store.stripeKit.
   const body = JSON.stringify(store.stripeKit.stripeEvent(type, object));
   return store.ask("POST", "/webhooks/payments/stripe", { body, headers: { "content-type": "application/json", "stripe-signature": await store.stripeKit.stripeSignature(body, secret), "cf-connecting-ip": ip } });
 }
+
+test("the store runs the npm Commerce, Payments and Email from its own config, with nothing installed", async () => {
+  const { dependencies } = JSON.parse(readFileSync("package.json", "utf8"));
+  const { items } = await store.admin("GET", "/_emdash/api/admin/plugins");
+  const found = (items as Array<{ id: string; version: string; enabled: boolean }>).filter(({ id }) => [COMMERCE, PAYMENTS, EMAIL].includes(id));
+  expect(Object.fromEntries(found.map(({ id, version, enabled }) => [id, [version, enabled]]))).toEqual({
+    [COMMERCE]: [dependencies["@dinkuskit/commerce"], true], [PAYMENTS]: [dependencies["@dinkuskit/payments"], true], [EMAIL]: [dependencies["@dinkuskit/email"], true],
+  });
+  // Each answers through its own route.
+  expect((await store.ask("GET", `/_emdash/api/plugins/${COMMERCE}/catalog/public`)).text).toContain("Camp mug");
+  for (const [id, page, words] of [[PAYMENTS, "/status", "Payment setup"], [EMAIL, "/store-emails", "Store emails"]] as const) {
+    expect(JSON.stringify(await store.plugin(id, "admin", { type: "page_load", page }))).toContain(words);
+  }
+});
 
 test("checkout opens once the owner's key is saved, and only an Administrator sees what is wrong", async () => {
   expect((await health()).status).toBe(401);
@@ -71,6 +87,26 @@ test("a shopper pays on Stripe's page and comes back to the receipt", async ({},
   expect(orderIds()).toHaveLength(1);
   await page.screenshot({ path: `runs/host-checkout/${info.project.name}-stripe-receipt.png`, fullPage: true });
   await context.close();
+});
+
+test("someone signed in to the store checks out like any other shopper", async () => {
+  // Their requests carry EmDash's whole runtime, which has no Registry manifest for a Commerce the config mounts.
+  const jar = new Map(store.owner);
+  const id = (await store.ask("GET", "/products/camp-mug")).text.match(/name="id" value="([^"]+)"/)![1]!;
+  const form = { "content-type": "application/x-www-form-urlencoded" };
+  const send = (path: string, body: Record<string, string>) => store.ask("POST", path, { jar, headers: form, body: String(new URLSearchParams(body)) });
+  expect((await send("/cart/add", { id, quantity: "1" })).status).toBe(303);
+  for (const path of ["/cart", "/checkout"]) {
+    const page = await store.ask("GET", path, { jar });
+    expect(page.text).not.toContain("Checkout is not available yet");
+    expect(page.text).toContain(path === "/cart" ? "data-guest-cart-proceed" : "data-guest-cart-checkout");
+  }
+  const calls = sessionCalls(), known = orderIds().length;
+  const started = await send("/checkout", CONTACT);
+  expect([started.status, started.headers.get("location"), sessionCalls()]).toEqual([303, String(lastSession().url), calls + 1]);
+  store.stripe.pay();
+  expect((await store.ask("GET", "/checkout/success", { jar })).text).toContain('data-guest-checkout-return-state="paid"');
+  expect(orderIds()).toHaveLength(known + 1);
 });
 
 test("another tab never turns an open or finished payment into something else", async ({}, info) => {
@@ -255,6 +291,16 @@ test("the agents' tools stay off until the owner turns them on, and read orders 
   expect(orders.json.result.isError ?? false).toBe(false);
   expect(orders.text).toContain(orderIds()[0]);
   for (const secret of ["private-shopper", "Private Shopper", "Hidden Way"]) expect(orders.text).not.toContain(secret);
+});
+
+test("Commerce's news of a paid order reaches Email, and no sender is missing", async () => {
+  // Commerce gives its news out a minute after the order.
+  await expect(async () => {
+    await store.minute();
+    expect(JSON.stringify(store.rows("emails", EMAIL))).toContain(orderIds()[0]);
+  }).toPass({ timeout: 120_000, intervals: [5_000] });
+  expect((await health(store.owner)).json).toMatchObject({ checkoutOpen: true, warnings: [], banners: [] });
+  expect(store.logs.filter((line) => line.includes("SENDER_MISSING"))).toEqual([]);
 });
 
 test("notices are counted apart from shoppers, and nothing reached DinkusKit or anyone else", async () => {

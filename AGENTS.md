@@ -5,14 +5,14 @@ Neutral EmDash `1.7.1` storefront starter (`pnpm@11.9.0`, Node `24.22.0` per `.n
 ## Boundary
 
 - **Owns:** starter storefront (`src/features/`), **`@dinkuskit/host`** (`packages/host`: inter-plugin private-route transport per `packages/host/src/contract.ts`, plus 4 read-only MCP tools on `/_emdash/api/mcp` — `dinkus-host-catalog`, `dinkus-host-orders`, off by default, zero PII), and **`pnpm run deploy`** (`scripts/deploy.mjs`: non-destructive `EMDASH_ENCRYPTION_KEY`, `DINKUS_BOOTSTRAP_TOKEN` first-admin gate, Registry-row guard, strips `.dev.vars` from `dist/`).
-- **Registry plugins vs. host adapters:** DinkusKit product plugins (Commerce, Payments, Ship, Reviews) **must** run as sandboxed Registry builds (`sandboxed: [...]`, never native copies); `@dinkuskit/host` and its two MCP adapters are Worker host code holding no store data (listed under `plugins` in `astro.config.mjs` solely because EmDash `1.7.1` exposes plugin MCP tools only via `/_emdash/api/mcp`).
+- **Registry plugins vs. host adapters:** DinkusKit product plugins (Commerce, Payments, Ship, Reviews) **must** run as sandboxed Registry builds (`sandboxed: [...]`, never native copies). Commerce, Payments, and Email are mounted by default on Node and Cloudflare from the exact npm versions pinned in `package.json` (`scripts/lib/store-plugins.mjs`, zero GitHub cloning for starter dev/build/deploy; `DINKUS_PAIRED_COMMERCE_DIR` overrides or `""` opts out). `@dinkuskit/host` and its two MCP adapters are Worker host code holding no store data (listed under `plugins` in `astro.config.mjs` solely because EmDash `1.7.1` exposes plugin MCP tools only via `/_emdash/api/mcp`).
 - **Zero `dinkuskit.com` in checkout:** shoppers pay directly with merchant Stripe/Authorize.net keys; `@dinkuskit/host` derives `host_proof_key` (HKDF from `EMDASH_ENCRYPTION_KEY`); only Commerce marks an order paid.
-- **Playground pins:** `dinkuskit.playgroundPlugins` keeps independent stable release pins separate from `dinkuskit.sourcePins`.
+- **Playground pins:** `dinkuskit.playgroundPlugins` keeps independent stable release pins separate from the store's npm pins (`dinkuskit.sourcePins` is only for test stand-ins and playground source builds).
 - **Non-goals:** does **not** own Commerce/Payments/Inventory domain rules; browser cart state is untrusted cache; never import SmokyClub data or secrets.
 
 ## Verify before pushing
 
-- `bin/verify-web quick` (`pnpm run verify:quick`) — prepares sources/Commerce, runs `astro check`, `vitest run`, `tests/workflows/*.test.mjs`, `check-features.mjs`, `check-worktree-text.mjs`, `verify-media-mapping.mjs`, `git diff --check`.
+- `bin/verify-web quick` (`pnpm run verify:quick`) — runs `astro check`, `vitest run`, `tests/workflows/*.test.mjs`, `check-features.mjs`, `check-worktree-text.mjs`, `verify-media-mapping.mjs`, `git diff --check`.
 - `pnpm exec playwright test <spec> --project=chromium-desktop` — targeted browser check (add `--project=chromium-mobile` for UI/layout edits).
 - `pnpm verify:host-checkout` — real workerd + D1 proof with Commerce, Payments, and Ship (required for checkout/host/Worker/public-boundary edits).
 - `bin/verify-web full` (`pnpm verify`) — full local build, desktop + mobile Playwright, and `bin/verify-site` (available on demand; sharded CI `Store verification` on the exact PR head SHA is the authoritative full browser matrix, so local `full` is no longer required before closeout on every slice).
@@ -21,7 +21,7 @@ Neutral EmDash `1.7.1` storefront starter (`pnpm@11.9.0`, Node `24.22.0` per `.n
 ## Hard traps
 
 - **Deploy & CSP:** run `pnpm run deploy` (not `pnpm deploy`); commit resource IDs in `wrangler.jsonc`, never secrets; never loosen `/checkout/pay` full-page `form-action` CSP (Authorize.net must never be framed); keep `/webhooks/payments/[provider]` rate-limited apart from shoppers; start/settle checkout only via `@dinkuskit/host`.
-- **Schedule & fail-closed catalog:** every-minute cron runs late payments, Ship, and Courier beside EmDash's schedule (one failure must not stop the next); without a paired Commerce build, catalog fail-closes.
+- **Schedule & fail-closed catalog:** every-minute cron runs late payments, Ship, and Courier beside EmDash's schedule (one failure must not stop the next); without Commerce mounted (`DINKUS_PAIRED_COMMERCE_DIR=""`), catalog fail-closes.
 - **Worktree hygiene & Node 24:** `scripts/check-worktree-text.mjs` fails on trailing whitespace or trailing blank lines; run `pnpm rebuild` if switching from Node 22; never commit `.env*`, secrets, or `runs/` media.
 
 ## Gates & links

@@ -36,10 +36,16 @@ for (const [group, tagged] of [["sourcePins", false], ["playgroundPlugins", true
     failures.push(`${group} must pin Commerce by its exact repository, commit and release tag, if it has one`);
   }
 }
+// The store runs exact npm releases, and the source its tests take stand-ins and fixtures from is those same releases.
+for (const [name, plugin] of [["@dinkuskit/commerce", "commerce"], ["@dinkuskit/payments", "payments"], ["@dinkuskit/email", null], ["@dinkuskit/courier", null]]) {
+  const version = manifest.dependencies?.[name];
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u.test(version ?? "")) failures.push(`${name} must be pinned to one exact npm version`);
+  if (plugin && manifest.dinkuskit?.sourcePins?.[plugin]?.tag !== `v${version}`) failures.push(`sourcePins.${plugin} must be the source of ${name} ${version}`);
+}
 // One courier in the store: the host brings its own, and two copies would each keep their place in the news.
 const { dependencies: hostDependencies } = JSON.parse(readFileSync(resolve(root, "packages/host/package.json"), "utf8"));
 if (manifest.dependencies?.["@dinkuskit/courier"] !== hostDependencies?.["@dinkuskit/courier"]) {
-  failures.push("the store and @dinkuskit/host must pin the same @dinkuskit/courier commit");
+  failures.push("the store and @dinkuskit/host must pin the same @dinkuskit/courier version");
 }
 if (manifest.dependencies?.["@dinkuskit/host"] !== "workspace:*") {
   failures.push("the store must use the @dinkuskit/host in packages/host");

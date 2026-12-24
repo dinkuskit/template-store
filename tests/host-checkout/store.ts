@@ -15,13 +15,14 @@ import { newPasskey } from "../unit/helpers/passkey.js";
  * The built store (scripts/verify-host-checkout.mjs) in workerd on its own D1 database, set up over HTTP the way its
  * owner does it: EmDash's setup with a passkey, products in the admin, and the payment keys pasted on Payment settings.
  *
- * Stand-ins, and only these: Stripe and Authorize.net (Payments' own test doubles, from the pinned commit), public DNS
+ * Stand-ins, and only these: Stripe and Authorize.net (Payments' own test doubles, from its release), public DNS
  * for EmDash's address check, and the two providers' payment pages, which the browser finds under their real names on a
  * local server. Any other address, asked by the Worker or by the browser, fails and is kept in `elsewhere`.
  */
 export const SITE = "https://shop.example";
 export const COMMERCE = "r_gshdrqaldna3r7sn";
 export const PAYMENTS = "r_3brsc2on3bu673rn";
+export const EMAIL = "r_u4r5iuhb2q7onxac";
 const SHOPPER_IP = "203.0.113.7";
 
 /** What the tests use of Payments' doubles. Their keys are made at run time, so none is written here. */

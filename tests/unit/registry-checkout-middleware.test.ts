@@ -73,14 +73,22 @@ describe("installed checkout dispatch boundary", () => {
     expect(canDispatchInstalledGuestCheckout({ runtime: {
       handlePublicPluginApiRoute, getRuntimePluginSettingsSchema: () => null,
     } })).toBe(false);
-    // The playground's in-store Commerce has no Registry manifest; its public routes still decide.
+    // A Commerce the store's config or the playground mounts has no Registry manifest; its routes decide.
     expect(canDispatchInstalledGuestCheckout({ runtime: {
       handlePublicPluginApiRoute, getRuntimePluginSettingsSchema: () => null,
-    } }, { inStore: true })).toBe(true);
+      getPluginRouteMeta: () => ({ public: true, methods: ["POST"] }),
+    } })).toBe(true);
     expect(canDispatchInstalledGuestCheckout({ runtime: {
-      handlePublicPluginApiRoute, getRuntimePluginSettingsSchema: () => null,
-      getPluginRouteMeta: () => ({ public: false, methods: ["POST"] }),
-    } }, { inStore: true })).toBe(false);
+      handlePublicPluginApiRoute, getPluginRouteMeta: () => { throw new Error("unreadable"); },
+    } })).toBe(false);
+    for (const meta of [null, { public: false, methods: ["POST"] }, { public: true, methods: ["GET"] }, { public: true }]) {
+      // Nor does a Registry manifest make up for a route that is missing, private or not a POST.
+      for (const schema of [null, {}]) {
+        expect(canDispatchInstalledGuestCheckout({ runtime: {
+          handlePublicPluginApiRoute, getRuntimePluginSettingsSchema: () => schema, getPluginRouteMeta: () => meta,
+        } })).toBe(false);
+      }
+    }
     expect(canDispatchInstalledGuestCheckout({ runtime: {
       handlePublicPluginApiRoute,
       getPluginRouteMeta: () => ({ public: false, methods: ["POST"] }),

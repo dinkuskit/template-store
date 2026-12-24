@@ -60,6 +60,7 @@ repository writes Commerce's storage from outside Commerce any more.
 Local check, on a disposable store:
 
 ```bash
+pnpm dev:reset   # deletes the local store in .artifacts/dev
 pnpm dev:fresh
 ```
 

@@ -14,7 +14,7 @@ nothing to switch over and no address to edit.
 ## Steps
 
 1. Run `pnpm run deploy` and open the one-time link it shows you to make the admin account.
-2. In the admin, install Commerce and Payments, and Ship if you want its labels.
+2. Commerce, Payments and Email are already there. Install Ship in the admin if you want its labels.
 3. Paste your Stripe or Authorize.net keys on **Store > Payment settings**.
 4. Add a product (Name, SKU, Regular price) and publish the product page, then reload the Shop to see it listed. A new
    page starts as a draft and stays off the Shop until you publish it.
@@ -28,5 +28,5 @@ nothing to switch over and no address to edit.
 - The installed Commerce's identity comes from one reviewed build profile
   (`src/features/commerce-profile/profiles.mjs`), never from an address.
 
-Without Commerce the shop is empty, and without Payments checkout stays closed. `/_emdash/api/dinkus/health`, opened as an
+With Commerce turned off the shop is empty, and with Payments turned off checkout stays closed. `/_emdash/api/dinkus/health`, opened as an
 Administrator, says what is missing. See [checkout through the host](implementation/host-checkout.md).

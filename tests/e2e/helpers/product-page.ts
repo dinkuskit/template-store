@@ -1,7 +1,6 @@
 import { expect, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 
-import { commerceProfile } from "../../../src/features/commerce-profile/profiles.mjs";
-import { pairedCommercePin, pairedCommerceProfile } from "../../../scripts/lib/paired-commerce.mjs";
+import { pairedCommerceRuntimeId } from "../../../scripts/lib/paired-commerce.mjs";
 import { pluginUniqueIndexName } from "./plugin-index";
 
 // Commerce sells a product from its Content > Products page: the page's Dinkus Commerce panel adds price and
@@ -9,11 +8,10 @@ import { pluginUniqueIndexName } from "./plugin-index";
 // product a page sells (template-no-commerce-box-20261029); the page has no field for it.
 const headers = { "X-EmDash-Request": "1" };
 /**
- * The installed Commerce: the paired Registry build under its Registry runtime id, as the proof store mounts
- * it (template-one-build-registry-20261031). DINKUS_COMMERCE_PROFILE picks the package; the pin's build
- * decides otherwise, as astro.config.mjs does.
+ * The installed Commerce: the npm release under its Registry runtime id, as every store mounts it
+ * (template-one-build-registry-20261031). DINKUS_COMMERCE_PROFILE picks another package, as in astro.config.mjs.
  */
-export const COMMERCE_ID: string = commerceProfile(process.env.DINKUS_COMMERCE_PROFILE || pairedCommerceProfile(pairedCommercePin())).runtimeId;
+export const COMMERCE_ID: string = pairedCommerceRuntimeId();
 export const COMMERCE_API = `/_emdash/api/plugins/${COMMERCE_ID}`;
 const CATALOG = `${COMMERCE_API}/catalog`;
 /** EmDash's SQLite name for Commerce's SKU unique index, which it builds on a fresh install's first requests. */

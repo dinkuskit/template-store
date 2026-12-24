@@ -9,10 +9,10 @@ The final release instructions must identify both artifacts exactly. You should 
 need to wire separate Inventory workers or repositories.
 
 `pnpm run deploy` puts the store on your own Cloudflare account and shows you a
-one-time link for the first admin account ([deployment](DEPLOY.md)). Then install
-Commerce and Payments in the admin and paste your own Stripe or Authorize.net keys
-on **Store > Payment settings**. No released pair with this checkout is published
-yet: until then the shop works and checkout stays closed.
+one-time link for the first admin account ([deployment](DEPLOY.md)). Commerce,
+Payments and Email are built in; paste your own Stripe or Authorize.net keys on
+**Store > Payment settings**. They are pre-releases, pinned exactly in
+`package.json`. Until your keys are saved the shop works and checkout stays closed.
 
 In EmDash setup, choose your site identity and administrator. Open Products, add
 Name and SKU, then set Regular and publish the product page to list the
@@ -42,12 +42,11 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Open the URL printed by Astro and `/_emdash/admin`. This prepares exact Commerce
-source automatically; source aliases remain temporary integration mechanics.
-The default storefront consumes installed Commerce `catalog/public`. With the
-pinned Commerce's Registry bundle prepared (`pnpm prepare:commerce`), `pnpm dev`
-mounts it as a Registry store installs it (template-one-build-registry-20261031);
-without a mounted or installed Commerce, Shop fail-closes and invents no products.
+Open the URL printed by Astro and `/_emdash/admin`. `pnpm dev` mounts the npm
+Commerce, Payments and Email that `package.json` pins, as a deployed store does
+(template-one-build-registry-20261031), clones nothing, and keeps the store between
+runs. The default storefront consumes Commerce's `catalog/public`; without a mounted
+or installed Commerce, Shop fail-closes and invents no products.
 The native copy's `DINKUS_CATALOG_PROFILE=native-development` is retired.
 The default storefront does not bootstrap integration stock demonstrations.
 Use the explicit integration profile only for development regression verification:

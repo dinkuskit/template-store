@@ -1,7 +1,7 @@
 /**
- * Proves checkout on the store as Cloudflare runs it: this checkout's real Cloudflare build with the pinned Commerce,
- * Payments and Ship (package.json dinkuskit.sourcePins) mounted under their Registry ids, in workerd on D1, driven by a
- * browser (tests/host-checkout). Stripe, Authorize.net and hosted Ship are stand-ins and every other address is
+ * Proves checkout on the store as Cloudflare runs it: the real Cloudflare build `pnpm run deploy` makes, with the npm
+ * Commerce, Payments and Email a store mounts, and the pinned Ship beside them, in workerd on D1, driven by a browser
+ * (tests/host-checkout). Stripe, Authorize.net and hosted Ship are stand-ins and every other address is
  * refused; nothing is deployed and no real account is used.
  *
  * Usage: node scripts/verify-host-checkout.mjs [--no-build] [Playwright arguments, such as --project=desktop]
@@ -19,7 +19,8 @@ const run = (command, argv, env) => {
   const { status, signal } = spawnSync(command, argv, { cwd: root, stdio: "inherit", env });
   if (status !== 0) throw new Error(`${command} ${argv.join(" ")} failed (${signal ?? status})`);
 };
-const [commerce, payments, ship] = await Promise.all(["commerce", "payments", "ship"].map((name) => pinnedPlugin(name)));
+// Payments for its provider stand-ins; the store itself runs the npm package.
+const [payments, ship] = await Promise.all(["payments", "ship"].map((name) => pinnedPlugin(name)));
 
 if (args.length === process.argv.length - 2) {
   const config = registryConfig({
@@ -31,8 +32,7 @@ if (args.length === process.argv.length - 2) {
   mkdirSync(dirname(resolve(root, registryConfigPath)), { recursive: true });
   writeFileSync(resolve(root, registryConfigPath), `${JSON.stringify(config, null, 2)}\n`);
   run("pnpm", ["exec", "astro", "build"], {
-    ...registryBuildEnv(process.env, config), DINKUS_PAIRED_COMMERCE_DIR: commerce.dir,
-    DINKUS_PAIRED_PAYMENTS_DIR: join(payments.dir, ".host-build"), DINKUS_PAIRED_SHIP_DIR: join(ship.dir, ".host-build"),
+    ...registryBuildEnv(process.env, config, { starter: true }), DINKUS_PAIRED_SHIP_DIR: join(ship.dir, ".host-build"),
   });
 }
 mkdirSync(resolve(root, ".artifacts"), { recursive: true });

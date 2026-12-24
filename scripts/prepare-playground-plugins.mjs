@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { bundlePlugin } from "@emdash-cms/plugin-cli";
-import { ensurePairedCommerceBuild, playgroundCommercePin } from "./lib/paired-commerce.mjs";
+import { ensurePlaygroundCommerceBuild, playgroundCommercePin } from "./lib/paired-commerce.mjs";
 
 // The playground installs Payments and Ship as Registry plugins, as a real
 // store does. Each comes from its exact release tag and is packed with the
@@ -64,12 +64,11 @@ for (const [name, pin] of Object.entries(pins)) {
 
 // Commerce runs in the playground as its Registry build too (template-one-build-registry-20261031): the release
 // playgroundPlugins.commerce pins, the last one whose checkout goes through the hosted Payments service the playground
-// uses. The paired library builds it once per commit, as it does the store's own Commerce; this copies the built plugin
-// and its manifest into the package shape Payments and Ship take. A developer's DINKUS_PAIRED_COMMERCE_DIR is the
-// store's Commerce, never the playground's.
+// uses. The paired library builds it once per commit; this copies the built plugin and its manifest into the package shape
+// Payments and Ship take. A developer's DINKUS_PAIRED_COMMERCE_DIR is the store's Commerce, never the playground's.
 {
   const pin = playgroundCommercePin(root);
-  const dir = ensurePairedCommerceBuild({ env: {}, root, pin });
+  const dir = ensurePlaygroundCommerceBuild({ root, pin });
   const packed = resolve(outRoot, "commerce", "package");
   rmSync(resolve(outRoot, "commerce"), { recursive: true, force: true });
   mkdirSync(packed, { recursive: true });

@@ -106,7 +106,7 @@ export function deployStore({ parent = tmpdir() } = {}) {
         await runDeploy({
           argv, root, log: (line: string) => { output.push(line); },
           env: { PATH: process.env.PATH!, HOME: home, FAKE_ACCOUNT: accountFile, ...env },
-          wrangler: [process.execPath, FAKE_WRANGLER], prepareStep: [process.execPath, "--version"], buildStep: [process.execPath, "build.mjs"], spawn: spawnFast,
+          wrangler: [process.execPath, FAKE_WRANGLER], buildStep: [process.execPath, "build.mjs"], spawn: spawnFast,
           fetch: api,
           ask: async () => null,
           showSecret: (line: string) => { shown.push(line); },
@@ -122,7 +122,7 @@ export function deployStore({ parent = tmpdir() } = {}) {
     spawnDeploy() {
       const program = `import { runDeploy } from ${JSON.stringify(resolve("scripts/deploy.mjs"))};
         await runDeploy({ argv: ["--yes"], root: ${JSON.stringify(root)}, wrangler: [process.execPath, ${JSON.stringify(FAKE_WRANGLER)}],
-          prepareStep: [process.execPath, "--version"], buildStep: [process.execPath, "build.mjs"],
+          buildStep: [process.execPath, "build.mjs"],
           fetch: async (url) => String(url).endsWith("/subdomain")
             ? Response.json({ success: true, result: { subdomain: "camp" } })
             : Response.json({ success: false, errors: [{ code: String(url).includes("/r2/") ? 10006 : 10007 }] }) });`;
