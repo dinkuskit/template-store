@@ -89,6 +89,8 @@ function catalogItem(id: string, extra: Record<string, unknown> = {}) {
   };
 }
 
+const channel = { title: "Shop", link: "https://shop.example.test/", description: "Products from Shop" };
+
 function context(items: unknown[]) {
   return {
     request: new Request("http://internal.invalid/feeds/google-merchant.xml"),
@@ -209,7 +211,7 @@ describe("installed Commerce feed facts", () => {
     expect(JSON.stringify(facts)).not.toContain("internal.invalid");
     expect(JSON.stringify(facts)).not.toContain("commerce-orphan");
 
-    const google = buildGoogleMerchantFeed(facts);
+    const google = buildGoogleMerchantFeed(facts, { channel });
     const meta = buildMetaCatalogFeed(facts);
     expect(google).toContain("<g:id>commerce-hat</g:id>");
     expect(google).toContain("<g:link>https://shop.example.test/products/hat</g:link>");
@@ -303,7 +305,7 @@ describe("installed Commerce feed facts", () => {
       ["commerce-hat", []],
       ["commerce-cap", []],
     ]);
-    expect(buildGoogleMerchantFeed(facts)).not.toContain("commerce-hat");
+    expect(buildGoogleMerchantFeed(facts, { channel })).not.toContain("commerce-hat");
   });
 
   it("resolves approved primary and gallery images into absolute XML and CSV feed URLs", async () => {
@@ -321,7 +323,7 @@ describe("installed Commerce feed facts", () => {
     const primary = "https://shop.example.test/_emdash/api/media/file/main.jpg";
     const gallery = "https://shop.example.test/_emdash/api/media/file/gallery.png";
     expect(facts[0]!.content.imageUrls).toEqual([primary, gallery]);
-    const google = buildGoogleMerchantFeed(facts);
+    const google = buildGoogleMerchantFeed(facts, { channel });
     expect(google).toContain(`<g:image_link>${primary}</g:image_link>`);
     expect(google).toContain(`<g:additional_image_link>${gallery}</g:additional_image_link>`);
     expect(buildMetaCatalogFeed(facts)).toContain(`"${primary}","${gallery}"`);
