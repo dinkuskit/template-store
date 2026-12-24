@@ -440,7 +440,7 @@ test("fails a commerce-linked page without Product JSON-LD and a missing feed", 
   }
 });
 
-const EMPTY_GOOGLE_FEED = '<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:g="http://base.google.com/ns/1.0"><channel></channel></rss>';
+const EMPTY_GOOGLE_FEED = '<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:g="http://base.google.com/ns/1.0"><channel><title>Shop</title><link>https://shop.example.test/</link><description>Products from Shop</description></channel></rss>';
 const EMPTY_META_FEED = '"id","retailer_id","title","description","availability","condition","price","link","image_link","additional_image_link","brand","gtin","mpn","shipping"\n';
 
 for (const scenario of [
@@ -449,6 +449,8 @@ for (const scenario of [
   { name: 'absent Commerce with editorial pages', status: 503, editorial: true, pass: true },
   { name: 'corrupt empty XML', status: 200, editorial: true, xml: '<rss><channel>broken', pass: false },
   { name: 'corrupt empty XML without product pages', status: 200, editorial: false, xml: '<rss><channel>broken', pass: false },
+  { name: 'feed without the store title, link and description', status: 200, editorial: true, xml: EMPTY_GOOGLE_FEED.replace(/<title>.*<\/description>/u, ''), pass: false },
+  { name: 'feed with a blank store title', status: 200, editorial: true, xml: EMPTY_GOOGLE_FEED.replace('Shop</title>', ' </title>'), pass: false },
   { name: 'corrupt empty CSV', status: 200, editorial: true, csv: 'error,not a feed\n', pass: false },
   { name: 'wrong empty feed content type', status: 200, editorial: true, type: 'text/html', pass: false },
   { name: 'feed server error', status: 500, editorial: true, pass: false },
@@ -527,7 +529,7 @@ for (const scenario of [
           eligibility: scenario.optedOut ? [] : ["google-merchant", "meta-catalog"],
         }];
         const xml = path.endsWith(".xml");
-        const body = xml ? scenario.xml ?? buildGoogleMerchantFeed(facts) : scenario.csv ?? buildMetaCatalogFeed(facts);
+        const body = xml ? scenario.xml ?? buildGoogleMerchantFeed(facts, { channel: { title: "Shop", link: `${origin}/`, description: "Products from Shop" } }) : scenario.csv ?? buildMetaCatalogFeed(facts);
         return res.writeHead(200, { "content-type": xml ? "application/xml" : "text/csv" }).end(body);
       }
       return res.writeHead(404).end();
