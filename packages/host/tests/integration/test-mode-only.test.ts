@@ -4,7 +4,7 @@ import { CONTACT, openStore, outside, pinned } from "./store.mjs";
 
 /*
  * Proof/demo storefronts promise "No live purchases" and pass `requiredMode: "test"` into `host.startCheckout`.
- * This exercises the real EmDash 1.7.1 + SQLite + workerd + Commerce + Payments stack to prove that switching
+ * This exercises the real EmDash 1.8.0 + SQLite + workerd + Commerce + Payments stack to prove that switching
  * payment keys from test to live between admission and execution — or resuming a pre-existing live lock — never
  * issues a single live provider request, while an unchanged test account still completes checkout normally.
  */

@@ -18,7 +18,8 @@ const cloudflare = [];
 globalThis.__storeEmailEnv = { EMAIL: { async send(message) { cloudflare.push(message); return { messageId: "m-" + cloudflare.length }; } } };
 registerHooks({
   resolve: (specifier, context, next) => {
-    if (specifier === "virtual:emdash/build") return { url: "data:text/javascript,export const buildTime = 0; export const devServer = false;", shortCircuit: true };
+    if (specifier === "virtual:emdash/build") return { url: "data:text/javascript,export const devServer = false;", shortCircuit: true };
+    if (specifier === "virtual:emdash/build-time") return { url: "data:text/javascript,export const buildTime = 0;", shortCircuit: true };
     if (specifier.startsWith("virtual:emdash/")) return { url: "data:text/javascript,export default undefined;", shortCircuit: true };
     if (specifier === "cloudflare:workers") return { url: "data:text/javascript,export const env = globalThis.__storeEmailEnv;", shortCircuit: true };
     return next(specifier, context);

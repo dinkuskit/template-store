@@ -9,7 +9,7 @@ its exact `@dinkuskit/commerce`, `@dinkuskit/payments`, `@dinkuskit/email` and
 `@dinkuskit/courier` npm versions, `dinkuskit.sourcePins` names the public source its
 tests use beside them, and `dinkuskit.playgroundPlugins` the playground's released
 plugins. The Inventory source remains
-`5889c7d59398376da51ac400d5c1f1214aba2c6b` for explicit development proof,
+`11c317bfd348e91d68cde932c0ab695df838d65c` for explicit development proof,
 with Inventory off in shipping v1. A pin or tag does not prove a released,
 installed, upgraded, or deployed pair; that needs exact-artifact evidence.
 

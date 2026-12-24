@@ -5,7 +5,7 @@ import { isRecord } from "./contract.ts";
 import { MCP_PLUGINS, MCP_VERSION, type McpArea } from "./mcp-plugins.ts";
 
 /*
- * Four read-only tools on EmDash's own MCP endpoint (`/_emdash/api/mcp`), verified against EmDash 1.7.1:
+ * Four read-only tools on EmDash's own MCP endpoint (`/_emdash/api/mcp`), verified against EmDash 1.8.0:
  *
  * - `definePlugin({ mcp: { tools } })` declares a tool over one of the plugin's private routes, and
  *   `EmDashRuntime.getEnabledPluginMcpTools()` lists it once the owner turned the plugin's tools on.

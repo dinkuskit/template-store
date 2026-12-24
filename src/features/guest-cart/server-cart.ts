@@ -17,6 +17,7 @@ import { releaseCoupons, withStoreRuntime, type AddonAnswer } from "../coupons/i
 import { storeHost } from "../store-host/index.js";
 import type { TaxAnswer } from "../tax/index.js";
 import { GUEST_CART_MAX_LINES, GUEST_CART_MAX_QUANTITY } from "./intent.js";
+import { playgroundSession } from "../playground/contract.js";
 import { checkoutLimited, playgroundCheckoutConfigured, visitorIp } from "../playground-checkout/index.js";
 import { withCheckoutVisitor } from "../playground-checkout/payments-port.js";
 import {
@@ -222,7 +223,7 @@ async function callCommerce(
   const dispatch = () => send(COMMERCE_REGISTRY_RUNTIME_ID, "POST", path, makeRequest(path, body));
   const playground = isPlayground(ctx.locals);
   const isStart = route === "start" || route === "addons";
-  const sessionId = playground ? (ctx.cookies.get("emdash_playground")?.value ?? "") : "";
+  const sessionId = playground ? (playgroundSession(ctx) ?? "") : "";
   const bindings = playground ? playgroundCheckoutBindingsFromLocals(ctx.locals) : undefined;
   const env = playground ? envOf(ctx.locals) : undefined;
   const cartId = playground && isStart ? cartKeyId(key) : null;
@@ -325,7 +326,7 @@ async function callCommerce(
 /** The playground's Payments calls carry the visitor's IP and session, as its plugin-route guard gives them. */
 function visitorScope<T>(ctx: ServerCartContext, run: () => Promise<T>): Promise<T> {
   if (!isPlayground(ctx.locals) || !playgroundCheckoutConfigured(envOf(ctx.locals))) return run();
-  return withCheckoutVisitor(visitorIp(ctx.request) ?? "", ctx.cookies.get("emdash_playground")?.value ?? "", run,
+  return withCheckoutVisitor(visitorIp(ctx.request) ?? "", playgroundSession(ctx) ?? "", run,
     playgroundCheckoutBindingsFromLocals(ctx.locals));
 }
 
@@ -335,7 +336,7 @@ async function playgroundSeesCheckout(ctx: ServerCartContext, checkout: GuestChe
   if (!terminal) return true;
   return Boolean(checkout.attemptId) && await playgroundAttemptBelongsToVisitor(
     checkout.attemptId!,
-    ctx.cookies.get("emdash_playground")?.value ?? "",
+    playgroundSession(ctx) ?? "",
     playgroundCheckoutBindingsFromLocals(ctx.locals),
     envOf(ctx.locals),
   );
@@ -414,7 +415,7 @@ export function resetContactRequirementsCacheForTest(): void {
 function contactRequirementsCacheKey(ctx: ServerCartContext): string | null {
   const origin = trustedStoreOrigin(ctx);
   if (isPlayground(ctx.locals)) {
-    const session = ctx.cookies.get("emdash_playground")?.value ?? "";
+    const session = playgroundSession(ctx) ?? "";
     return session ? `playground:${origin}:${session}` : null;
   }
   return `store:${origin}`;

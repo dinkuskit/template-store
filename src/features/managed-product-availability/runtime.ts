@@ -53,7 +53,7 @@ const OPENING_QUANTITY = "8";
 
 const PROVENANCE = {
   commerce: manifest.dinkuskit.sourcePins.commerce.commit,
-  inventory: "5889c7d59398376da51ac400d5c1f1214aba2c6b",
+  inventory: "11c317bfd348e91d68cde932c0ab695df838d65c",
 } as const;
 
 const binding = {

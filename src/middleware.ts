@@ -22,6 +22,7 @@ import {
 import { storefrontUpgrader } from "./features/store-shell/storefront-upgrades.js";
 import { isDemoCatalogProfile } from "./features/playground/demo-products.js";
 import { madeBeforeRegistryCommerce, restartPlaygroundStore } from "./features/playground/store-generation.js";
+import { playgroundSession } from "./features/playground/contract.js";
 import {
   COMMERCE_REGISTRY_RUNTIME_ID,
   GUEST_CHECKOUT_CAPABILITY_HEADER,
@@ -207,7 +208,7 @@ const storeRequest = defineMiddleware(async (context, next) => {
     // EmDash seeds CMS content into each per-visitor DB; the visitor's Commerce (its Registry build, installed
     // in the store) is set up through its own routes once per session: catalog, connection, sample orders.
     // A visitor's requests are an Administrator's, so they carry EmDash's full runtime.
-    const session = context.cookies.get("emdash_playground")?.value;
+    const session = playgroundSession(context);
     const runtime = context.locals.emdash as unknown as CommerceSeedRuntime | undefined;
     if (session && !seededPlaygroundSessions.has(session) && typeof runtime?.handlePluginApiRoute === "function") {
       const db = (context.locals as { __playgroundDb: Parameters<typeof ensurePlaygroundDemoCatalog>[0] }).__playgroundDb;
@@ -270,7 +271,7 @@ const storeRequest = defineMiddleware(async (context, next) => {
       applySecurityHeaders(refused.headers);
       return refused;
     }
-    const sessionId = context.cookies.get("emdash_playground")?.value ?? "";
+    const sessionId = playgroundSession(context) ?? "";
     const response = await withCheckoutVisitor(clientIp ?? "", sessionId, async () => {
       // A cart read is also the status check; start can also finish a $0 order directly without Payments.
       if (checkoutKind === "cart") {

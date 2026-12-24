@@ -23,7 +23,10 @@ const commerceDist = join(pairedCommerceDefaultDir(playgroundCommercePin()), "di
 registerHooks({
   resolve: (specifier, context, next) => {
     if (specifier === "virtual:emdash/build") {
-      return { url: "data:text/javascript,export const buildTime = 0; export const devServer = false;", shortCircuit: true };
+      return { url: "data:text/javascript,export const devServer = false;", shortCircuit: true };
+    }
+    if (specifier === "virtual:emdash/build-time") {
+      return { url: "data:text/javascript,export const buildTime = 0;", shortCircuit: true };
     }
     if (specifier.startsWith("virtual:emdash/")) {
       return { url: "data:text/javascript,export default undefined;", shortCircuit: true };
@@ -266,6 +269,7 @@ function startRealPaymentsServer({ getSessionClockMs, paidAttempts }) {
 
 test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain for 60m Playground lifetime and stale-cart recovery", async () => {
   const originalFetch = globalThis.fetch;
+  const egress = await import("emdash/internal/egress/testing");
   const originalSiteUrl = process.env.EMDASH_SITE_URL;
   const originalEncryptionKey = process.env.EMDASH_ENCRYPTION_KEY;
   const dir = mkdtempSync(join(tmpdir(), "pg-n8-runtime-"));
@@ -299,6 +303,8 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
     process.env.EMDASH_SITE_URL = STORE_ORIGIN;
     process.env.EMDASH_ENCRYPTION_KEY = await playgroundPluginSettingsKey(runtimeEnv());
 
+    egress.setDefaultHostTransport(egress.createFetchHostTransport());
+    egress.setDefaultDnsResolver(async () => ["104.16.0.1"]);
     globalThis.fetch = playgroundDinkusKitFetch(originalFetch.bind(globalThis), {
       env: runtimeEnv,
       origin: () => STORE_ORIGIN,
@@ -537,6 +543,8 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
       return parsed;
     };
     globalThis.fetch = originalFetch;
+    egress.setDefaultHostTransport(null);
+    egress.setDefaultDnsResolver(null);
     const { default: playgroundWorker } = await import("../../src/playground-worker.ts");
     const realDateNow = Date.now;
     const execCtx = { waitUntil() {}, passThroughOnException() {} };
@@ -601,6 +609,8 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
     delete /** @type {Record<string, unknown>} */ (globalThis).__playgroundAstroHandlerFetch;
     delete /** @type {Record<string, unknown>} */ (globalThis).__dinkusPlaygroundEnv;
     delete /** @type {Record<string, unknown>} */ (globalThis).__dinkusPlaygroundRequestOrigin;
+    egress.setDefaultHostTransport(egress.createFetchHostTransport());
+    egress.setDefaultDnsResolver(async () => ["104.16.0.1"]);
     globalThis.fetch = playgroundDinkusKitFetch(originalFetch.bind(globalThis), {
       env: runtimeEnv,
       origin: () => STORE_ORIGIN,
@@ -648,6 +658,8 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
     }
   } finally {
     globalThis.fetch = originalFetch;
+    egress.setDefaultHostTransport(null);
+    egress.setDefaultDnsResolver(null);
     if (originalSiteUrl === undefined) delete process.env.EMDASH_SITE_URL;
     else process.env.EMDASH_SITE_URL = originalSiteUrl;
     if (originalEncryptionKey === undefined) delete process.env.EMDASH_ENCRYPTION_KEY;

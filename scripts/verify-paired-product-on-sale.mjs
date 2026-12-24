@@ -10,7 +10,7 @@ import { resolve } from "node:path";
 import { pairedCommerceRuntimeId, resolvePairedCommerceDir } from "./lib/paired-commerce.mjs";
 
 // The Commerce that holds each page's product (dinkuskit/commerce#208, template-no-commerce-box-20261029):
-// the first beta carrying it, 0.7.0-beta.3, here the release the store pins, run on EmDash 1.7.1, where every product is made
+// the first beta carrying it, 0.7.0-beta.3, here the release the store pins, run on EmDash 1.8.0, where every product is made
 // for its page (dinkuskit/commerce#241), variant options use the `option` op (#244) and the cart is held by
 // Commerce (#272), which also tells the cart's holder the order status (#278). The pin itself lives in
 // package.json; this records the exact bytes it must hold.
