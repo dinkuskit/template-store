@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { PRIVATE_PAGE, SHARED_PAGE, isPrivateLabel } from "../../src/features/page-caching/labels.js";
+import { PRIVATE_PAGE, SHARED_BROWSER_PAGE, SHARED_EDGE_PAGE, isPrivateLabel } from "../../src/features/page-caching/labels.js";
 import { COMMERCE, openStore, type Store } from "./store.js";
 
 /*
@@ -59,7 +59,7 @@ test("nothing is shared until the owner presses Go live, and the build turns Clo
 test("a page is shared only when it is the same for everyone", async () => {
   for (const path of SHARED) {
     const page = await open(path);
-    expect([page.status, label(page), edge(page)], path).toEqual([200, SHARED_PAGE, SHARED_PAGE]);
+    expect([page.status, label(page), edge(page)], path).toEqual([200, SHARED_BROWSER_PAGE, SHARED_EDGE_PAGE]);
     // What EmDash clears on a publish, a menu or a settings change, and what the store clears after a price change.
     expect(page.headers.get("cache-tag")?.split(",")).toEqual(expect.arrayContaining(["all", "products", "categories", "pages", "emdash:settings", "emdash:menu:primary", "emdash:widget-area:footer"]));
     for (const headers of [{ "cf-connecting-ip": "2001:db8::1", "cf-ipcountry": "DE" } as Record<string, string>, { "user-agent": "Googlebot/2.1", "accept-language": "de" },
@@ -132,5 +132,5 @@ test("a page that says the catalog is unavailable is never kept", async () => {
   expect([home.status, home.text.includes("temporarily unavailable"), label(home), keptAtEdge(home)]).toEqual([200, true, PRIVATE_PAGE, false]);
   expect([product.status, label(product), keptAtEdge(product)]).toEqual([503, PRIVATE_PAGE, false]);
   await commerce("enable");
-  await expect.poll(async () => edge(await open("/"))).toBe(SHARED_PAGE);
+  await expect.poll(async () => { const p = await open("/"); return [label(p), edge(p)]; }).toEqual([SHARED_BROWSER_PAGE, SHARED_EDGE_PAGE]);
 });

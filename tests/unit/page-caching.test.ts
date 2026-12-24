@@ -21,7 +21,7 @@ vi.mock("../../src/features/site-visibility/index.js", async (original) => ({
 
 import astroEntry from "@astrojs/cloudflare/entrypoints/server";
 import { CATALOG_SHOWN_OPTION, clearPagesWhenCatalogChanged, offerSharedPage } from "../../src/features/page-caching/index.js";
-import { PRIVATE_PAGE, SHARED_PAGE, isPrivateLabel, settleEdgeCaching } from "../../src/features/page-caching/labels.js";
+import { PRIVATE_PAGE, SHARED_BROWSER_PAGE, SHARED_EDGE_PAGE, isPrivateLabel, settleEdgeCaching } from "../../src/features/page-caching/labels.js";
 import { onRequest } from "../../src/middleware.js";
 import worker from "../../src/worker.js";
 
@@ -54,16 +54,17 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("which storefront pages are shared", () => {
-  it("shares a whole page with every shopper who has no cart and is not signed in, for two minutes at most", async () => {
+  it("shares a whole page at the edge for two minutes while asking browsers to revalidate every time", async () => {
     for (const path of ["/", "/products/camp-mug", "/categories/camp", "/shipping", "/returns", "/about-us"]) {
       const { response, cache, label } = await open(path);
-      expect(label, path).toBe("public, max-age=60, stale-while-revalidate=60, stale-if-error=0");
+      expect(label, path).toBe("public, max-age=0, must-revalidate");
       expect(response.headers.get("Vary")).toBe("Host, Cookie, Authorization, Cf-Access-Jwt-Assertion");
       expect(cache.set.mock.calls).toEqual([[{ maxAge: 60, swr: 60, tags: expect.arrayContaining(["all", "products", "categories", "pages", "emdash:settings", "emdash:menu:primary", "emdash:menu:footer_account"]) }]]);
     }
-    expect((await open("/", {}, { method: "HEAD" })).label).toBe(SHARED_PAGE);
-    // Cloudflare turns stale-while-revalidate off beside each of these.
-    expect(SHARED_PAGE).not.toMatch(/s-maxage|must-revalidate|proxy-revalidate/u);
+    expect((await open("/", {}, { method: "HEAD" })).label).toBe(SHARED_BROWSER_PAGE);
+    expect(SHARED_EDGE_PAGE).toBe("public, max-age=60, stale-while-revalidate=60, stale-if-error=0");
+    // Cloudflare turns stale-while-revalidate off beside each of these, so must-revalidate stays on browser Cache-Control only.
+    expect(SHARED_EDGE_PAGE).not.toMatch(/s-maxage|must-revalidate|proxy-revalidate/u);
   });
 
   it.each<[string, RequestInit]>([
@@ -155,14 +156,19 @@ describe("the Worker's last word", () => {
   it("takes an answer that says nothing, or sets a cookie, for private", () => {
     expect(settle({})).toEqual({ "cache-control": PRIVATE_PAGE });
     expect(settle({ "Cloudflare-CDN-Cache-Control": "public", "Cache-Tag": "emdash:settings" })).toEqual({ "cache-control": PRIVATE_PAGE, "cloudflare-cdn-cache-control": "no-store" });
-    expect(settle({ "Cache-Control": SHARED_PAGE, "Cloudflare-CDN-Cache-Control": "public, max-age=60", "Set-Cookie": "a=1" }))
+    expect(settle({ "Cache-Control": SHARED_BROWSER_PAGE, "Cloudflare-CDN-Cache-Control": "public, max-age=60, stale-while-revalidate=60", "Set-Cookie": "a=1" }))
       .toEqual({ "cache-control": PRIVATE_PAGE, "cloudflare-cdn-cache-control": "no-store", "set-cookie": "a=1" });
   });
 
-  it("gives a shared page one label for the browser and the edge, and respects EmDash when it opts out", () => {
-    expect(settle({ "Cache-Control": SHARED_PAGE, "Cloudflare-CDN-Cache-Control": "public, max-age=60, stale-while-revalidate=60", "Cache-Tag": "all" }))
-      .toEqual({ "cache-control": SHARED_PAGE, "cloudflare-cdn-cache-control": SHARED_PAGE, "cache-tag": "all" });
-    expect(settle({ "Cache-Control": SHARED_PAGE, "Cloudflare-CDN-Cache-Control": "no-store" })["cloudflare-cdn-cache-control"]).toBe("no-store");
+  it("splits browser and edge labels for a shared page, and rejects opt-outs or late hints without route sharing", () => {
+    expect(settle({ "Cache-Control": SHARED_BROWSER_PAGE, "Cloudflare-CDN-Cache-Control": "public, max-age=60, stale-while-revalidate=60", "Cache-Tag": "all" }))
+      .toEqual({ "cache-control": "public, max-age=0, must-revalidate", "cloudflare-cdn-cache-control": "public, max-age=60, stale-while-revalidate=60, stale-if-error=0", "cache-tag": "all" });
+    expect(settle({ "Cache-Control": SHARED_BROWSER_PAGE, "Cloudflare-CDN-Cache-Control": SHARED_EDGE_PAGE, "Cache-Tag": "all" }))
+      .toEqual({ "cache-control": SHARED_BROWSER_PAGE, "cloudflare-cdn-cache-control": SHARED_EDGE_PAGE, "cache-tag": "all" });
+    expect(settle({ "Cache-Control": SHARED_BROWSER_PAGE, "Cloudflare-CDN-Cache-Control": "no-store", "Cache-Tag": "all" }))
+      .toEqual({ "cache-control": SHARED_BROWSER_PAGE, "cloudflare-cdn-cache-control": "no-store" });
+    expect(settle({ "Cache-Control": SHARED_BROWSER_PAGE, "Cloudflare-CDN-Cache-Control": "public", "Cache-Tag": "emdash:settings" }))
+      .toEqual({ "cache-control": SHARED_BROWSER_PAGE, "cloudflare-cdn-cache-control": "no-store" });
   });
 
   it("keeps an image out of the edge, where a refused purge would leave a deleted one up for a year, and the build's own files as they are", () => {
@@ -207,16 +213,25 @@ it("cannot leak one buyer's page to another, even from a page that shows who is 
   const env = { RATE_LIMITER: { limit: async () => ({ success: true }) } };
   // The worst page there could be, behind Astro's worst label: a late hint made everything public.
   astro.mockImplementation(async (request: Request) => {
-    const { context } = visit(request);
+    const { context, cache } = visit(request);
     const response = await onRequest(context, async () => {
       offerSharedPage(context.locals);
       const seen = Object.fromEntries(["cookie", "authorization", "cf-access-jwt-assertion"].map((name) => [name, request.headers.get(name)]));
       return new Response(JSON.stringify({ ...seen, address: request.url }), { headers: { "Content-Type": "text/html" } });
     }) as Response;
-    response.headers.set("Cloudflare-CDN-Cache-Control", "public");
-    response.headers.set("Cache-Tag", "emdash:settings");
+    const lastSet = cache.set.mock.calls.at(-1)?.[0];
+    if (lastSet && typeof lastSet === "object" && "maxAge" in lastSet) {
+      response.headers.set("Cloudflare-CDN-Cache-Control", `public, max-age=${lastSet.maxAge}, stale-while-revalidate=${lastSet.swr}`);
+      response.headers.set("Cache-Tag", [...lastSet.tags, "emdash:settings"].join(","));
+    } else {
+      response.headers.set("Cloudflare-CDN-Cache-Control", "public");
+      response.headers.set("Cache-Tag", "emdash:settings");
+    }
     return response;
   });
+  const strangerResponse = await worker.fetch(new Request(`${SHOP}/`, { headers: { "cf-connecting-ip": "198.51.100.1" } }), env, { waitUntil() {}, passThroughOnException() {} });
+  expect(strangerResponse.headers.get("Cache-Control")).toBe(SHARED_BROWSER_PAGE);
+  expect(strangerResponse.headers.get("Cloudflare-CDN-Cache-Control")).toBe(SHARED_EDGE_PAGE);
   const cache = carelessCache((request) => worker.fetch(request, env, { waitUntil() {}, passThroughOnException() {} }));
   const visitors: Array<[string, Record<string, string>, string?, string?]> = [
     ["buyer with a cart", { cookie: "dk_cart=SECRET-A" }], ["buyer with another cart", { cookie: "dk_cart=SECRET-B" }], ["owner", { cookie: "astro-session=SECRET-C" }],

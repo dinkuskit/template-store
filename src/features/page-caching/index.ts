@@ -15,7 +15,7 @@ import { readTrustedReturnOrigin } from "../playground-checkout/index.js";
 import { siteIsStaging } from "../site-visibility/index.js";
 import { isProofStorefrontProfile } from "../store-shell/profile.js";
 import { FOOTER_POLICIES_MENU_NAME, FOOTER_SHOP_MENU_NAME, MAIN_MENU_NAME } from "../store-shell/store-menu.js";
-import { PRIVATE_PAGE, REFRESHED_WITHIN_SECONDS, SHARED_FOR_SECONDS, SHARED_PAGE, isPrivateLabel } from "./labels.js";
+import { PRIVATE_PAGE, REFRESHED_WITHIN_SECONDS, SHARED_BROWSER_PAGE, SHARED_FOR_SECONDS, isPrivateLabel } from "./labels.js";
 
 /** How a visitor is told from the next one: a cart, a sign-in, a theme. One of these and the page is theirs alone. */
 const VISITOR_HEADERS = ["Cookie", "Authorization", "Cf-Access-Jwt-Assertion"] as const;
@@ -60,7 +60,7 @@ export function labelPageCaching(context: APIContext, response: Response, stagin
   const { headers } = response;
   const said = headers.get("Cache-Control");
   if (sameForEveryone(context, response, staging)) {
-    headers.set("Cache-Control", SHARED_PAGE);
+    headers.set("Cache-Control", SHARED_BROWSER_PAGE);
     headers.append("Vary", ["Host", ...VISITOR_HEADERS].join(", "));
     if (context.cache?.enabled) context.cache.set({ maxAge: SHARED_FOR_SECONDS, swr: REFRESHED_WITHIN_SECONDS, tags: PAGE_TAGS });
     return;

@@ -2,8 +2,12 @@
 
 On Cloudflare, a page that is the same for every shopper is kept at the edge and shown to the next one without running
 the store: no page is drawn, no database is read and Commerce is not asked. It is Astro's route cache with Cloudflare's
-provider (`cacheCloudflare()` in `astro.config.mjs`), which EmDash already clears when content is published. A Node server
-has no edge: there the shopper's own browser keeps the page for the same two minutes, and nothing clears it sooner.
+provider (`cacheCloudflare()` in `astro.config.mjs`), which EmDash already clears when content is published. Shared HTML
+pages send `Cache-Control: public, max-age=0, must-revalidate` to the browser and keep
+`public, max-age=60, stale-while-revalidate=60, stale-if-error=0` strictly on `Cloudflare-CDN-Cache-Control` (edge-only,
+stripped by Cloudflare before reaching the browser), so browsers never serve stale HTML after a purge or after a shopper
+adds to cart and hits Back. On a Node server there is no edge, so browsers revalidate every time rather than caching
+HTML that nothing can purge.
 
 ## What is shared
 
@@ -51,7 +55,7 @@ Add `"cache": { "enabled": false }` to `wrangler.jsonc` and deploy.
 
 ```sh
 page() { curl -s -o /dev/null -D - -w 'seconds: %{time_starttransfer}\n' "$@" | grep -iE '^(cf-cache-status|cache-control|seconds)'; }
-page https://shop.example/                      # MISS, then HIT when repeated
+page https://shop.example/                      # MISS, then HIT when repeated (cache-control to browser is public, max-age=0, must-revalidate)
 page -H 'Cookie: a=1' https://shop.example/     # never HIT; private, no-store
 page https://shop.example/cart                  # never HIT; no-store
 ```
