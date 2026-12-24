@@ -106,6 +106,7 @@ export async function verifySite(originArg, {
   env = process.env,
   demoHost = false,
   checkAccess = env.VERIFY_SITE_CHECK_ACCESS === "1",
+  strictCrawl = false,
   accessBypasses = env.VERIFY_SITE_ACCESS_BYPASSES,
   timeoutMs = Number(env.VERIFY_SITE_TIMEOUT_MS ?? 15_000),
   logger = console,
@@ -522,6 +523,20 @@ export async function verifySite(originArg, {
   }
 
   function reportVerifier() {
+    if (strictCrawl) {
+      for (const skip of results.filter(({ status }) => status === "SKIP")) {
+        if (skip.name === "Cloudflare Access enforcement (#45)" && !checkAccess) continue;
+        result("Strict crawl", "FAIL", `unexpected SKIP: ${skip.name} — ${skip.detail}`);
+      }
+      const sitemapAvailability = results.find(({ name }) => name === "Sitemap availability");
+      if (sitemapAvailability?.status !== "PASS") {
+        result("Strict crawl", "FAIL", "strict crawl requires at least 1 crawled sitemap URL");
+      }
+      const productJsonLd = results.find(({ name }) => name === "Product JSON-LD (#35)");
+      if (productJsonLd?.status !== "PASS" || /no product URL/iu.test(productJsonLd.detail ?? "")) {
+        result("Strict crawl", "FAIL", "strict crawl requires at least 1 verified Product JSON-LD product page");
+      }
+    }
     const failures = results.filter(({ status }) => status === "FAIL").length;
     const skips = results.filter(({ status }) => status === "SKIP").length;
     logger.log(`verify-site: ${failures ? "failed" : "passed"} (${failures} failure(s), ${skips} skip(s), ${visited.size} URL(s) checked)`);
@@ -602,7 +617,11 @@ export async function verifySite(originArg, {
         childCount += 1;
       }
       if (childCount === 0) {
-        result("Sitemap contract", "SKIP", "Sitemap index has no usable same-origin child sitemaps on this test origin");
+        result(
+          "Sitemap contract",
+          strictCrawl ? "FAIL" : "SKIP",
+          "Sitemap index has no usable same-origin child sitemaps on this test origin",
+        );
       } else {
         result("Sitemap availability", "PASS", `${childCount} child sitemap(s), ${sitemapPaths.size} page URL(s)`);
       }
@@ -827,13 +846,14 @@ export async function verifySite(originArg, {
 if (import.meta.main) {
   const [origin, ...args] = process.argv.slice(2);
   if (!origin || origin.startsWith("-")) {
-    console.error("usage: bin/verify-site <origin> [--demo-host] [--check-access] [--access-bypasses=<policy.json>]");
+    console.error("usage: bin/verify-site <origin> [--demo-host] [--check-access] [--strict-crawl] [--access-bypasses=<policy.json>]");
     process.exitCode = 2;
   } else {
     const policy = args.find((value) => value.startsWith("--access-bypasses="));
     process.exitCode = await verifySite(origin, {
       demoHost: args.includes("--demo-host"),
       checkAccess: args.includes("--check-access") || process.env.VERIFY_SITE_CHECK_ACCESS === "1",
+      strictCrawl: args.includes("--strict-crawl") || process.env.VERIFY_SITE_STRICT_CRAWL === "1",
       accessBypasses: policy?.slice("--access-bypasses=".length) || undefined,
     });
   }

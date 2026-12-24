@@ -28,6 +28,7 @@ export const SPEC_DURATIONS = Object.freeze({
   "guest-cart": 115,
   "commerce-catalog": 108,
   "upstream-blocks": 103,
+  "egress-guard": 45,
   "review-form": 89,
   "admin-product-categories": 74,
   "unmanaged-product-sellability": 62,

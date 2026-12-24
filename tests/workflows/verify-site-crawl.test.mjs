@@ -886,3 +886,83 @@ test("verify-site rejects a bare administrative bypass policy before making a re
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("strict crawl fails when sitemap is missing", async () => {
+  const { server, origin } = await listen((req, res) => {
+    const path = new URL(req.url ?? "/", origin).pathname;
+    if (path === "/") return res.writeHead(200, { "content-type": "text/html" }).end(html([]));
+    if (path === "/home") return res.writeHead(302, { location: "/" }).end();
+    if (path === "/robots.txt") return res.writeHead(200, { "content-type": "text/plain" }).end("User-agent: *\n");
+    if (path === "/sitemap.xml") return res.writeHead(404).end("missing");
+    res.writeHead(404).end();
+  });
+  try {
+    const result = await runVerifier(origin, { strictCrawl: true });
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Strict crawl.*sitemap URL/iu);
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
+});
+
+test("strict crawl fails when sitemap index has zero child sitemaps", async () => {
+  const { server, origin } = await listen((req, res) => {
+    const path = new URL(req.url ?? "/", origin).pathname;
+    if (path === "/") return res.writeHead(200, { "content-type": "text/html" }).end(html([`${origin}/products/seeded`]));
+    if (path === "/home") return res.writeHead(302, { location: "/" }).end();
+    if (path === "/robots.txt") return res.writeHead(200, { "content-type": "text/plain" }).end("User-agent: *\n");
+    if (path === "/sitemap.xml") return res.writeHead(200, { "content-type": "application/xml" }).end('<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></sitemapindex>');
+    if (serveSvgIfProductImage(path, res)) return;
+    if (path === "/feeds/google-merchant.xml" || path === "/feeds/meta-catalog.csv") return res.writeHead(503).end("not configured");
+    if (path === "/products/seeded") return res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><html><head><link rel="canonical" href="${origin}/products/seeded"><script type="application/ld+json">{"@type":"Product","name":"Seeded","url":"${origin}/products/seeded"}</script></head><body>Seeded</body></html>`);
+    res.writeHead(404).end();
+  });
+  try {
+    const result = await runVerifier(origin, { strictCrawl: true });
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /FAIL Sitemap contract/u);
+    assert.match(result.stdout, /Strict crawl.*sitemap URL/iu);
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
+});
+
+test("strict crawl fails when sitemap exists but exposes no product page", async () => {
+  const { server, origin } = await listen((req, res) => {
+    const path = new URL(req.url ?? "/", origin).pathname;
+    if (path === "/") return res.writeHead(200, { "content-type": "text/html" }).end(html([]));
+    if (path === "/home") return res.writeHead(302, { location: "/" }).end();
+    if (path === "/robots.txt") return res.writeHead(200, { "content-type": "text/plain" }).end("User-agent: *\n");
+    if (path === "/sitemap.xml") return res.writeHead(200, { "content-type": "application/xml" }).end(`<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${origin}/</loc></url></urlset>`);
+    res.writeHead(404).end();
+  });
+  try {
+    const result = await runVerifier(origin, { strictCrawl: true });
+    assert.notEqual(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /verified Product JSON-LD product page/iu);
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
+});
+
+test("strict crawl passes on seeded sitemap and Product JSON-LD fixture", async () => {
+  const { server, origin } = await listen((req, res) => {
+    const path = new URL(req.url ?? "/", origin).pathname;
+    if (path === "/") return res.writeHead(200, { "content-type": "text/html" }).end(html([`${origin}/products/seeded`]));
+    if (path === "/home") return res.writeHead(302, { location: "/" }).end();
+    if (path === "/robots.txt") return res.writeHead(200, { "content-type": "text/plain" }).end("User-agent: *\n");
+    if (path === "/sitemap.xml") return res.writeHead(200, { "content-type": "application/xml" }).end(`<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${origin}/products/seeded</loc></url></urlset>`);
+    if (serveSvgIfProductImage(path, res)) return;
+    if (path === "/feeds/google-merchant.xml" || path === "/feeds/meta-catalog.csv") return res.writeHead(503).end("not configured");
+    if (path === "/products/seeded") return res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><html><head><link rel="canonical" href="${origin}/products/seeded"><script type="application/ld+json">{"@type":"Product","name":"Seeded","url":"${origin}/products/seeded"}</script></head><body>Seeded</body></html>`);
+    res.writeHead(404).end();
+  });
+  try {
+    const result = await runVerifier(origin, { strictCrawl: true });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /PASS Sitemap availability/);
+    assert.match(result.stdout, /PASS Product JSON-LD \(#35\)/);
+  } finally {
+    await new Promise((done) => server.close(done));
+  }
+});
