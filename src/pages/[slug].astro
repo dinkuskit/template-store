@@ -11,6 +11,7 @@ import StoreFooter from "../features/store-shell/StoreFooter.astro";
 import UnknownBlock from "../features/store-shell/blocks/UnknownBlock.astro";
 import { pageLayoutComponents } from "../features/store-shell/blocks/index.js";
 import { legacyPortableTextComponents } from "../features/store-shell/portable-text/index.js";
+import { offerSharedPage } from "../features/page-caching/index.js";
 import { STORE_TITLE, readStorefrontProfile } from "../features/store-shell/index.js";
 import { canonicalUrl } from "../features/store-shell/structured-data.js";
 import "../features/store-shell/global.css";
@@ -25,6 +26,7 @@ const title = data?.title?.trim() || "Page not found";
 const profile = readStorefrontProfile();
 if (!entry) Astro.response.status = 404;
 const canonical = entry ? canonicalUrl(`/${slug}`, Astro.site, Astro.url) : null;
+if (entry) offerSharedPage(Astro.locals);
 ---
 <!doctype html>
 <html lang="en">

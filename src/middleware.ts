@@ -41,6 +41,7 @@ import {
 } from "./features/playground-checkout/binding-auth.js";
 import { playgroundCheckoutBindingsFor } from "./features/playground-checkout/binding-store.js";
 import { storedUser, withProductOnSale, type OnSaleRuntime } from "./features/product-on-sale/index.js";
+import { clearPagesWhenCatalogChanged, labelPageCaching } from "./features/page-caching/index.js";
 import { isStorefrontPath, siteIsStaging, withStagingRobots } from "./features/site-visibility/index.js";
 import {
   checkoutJsonError,
@@ -68,12 +69,18 @@ const NATIVE_GUEST_CHECKOUT_POST_PATH =
   /^\/_emdash\/api\/plugins\/dinkus-commerce\/checkout\/guest\/(prepare|cart|start)$/;
 
 // While the site is in staging, every storefront response asks search engines to stay away.
+// Every storefront response also says whether it may be cached (src/features/page-caching).
 export const onRequest = defineMiddleware(async (context, next) => {
-  const staging = isStorefrontPath(context.url.pathname) && await siteIsStaging();
+  const storefront = isStorefrontPath(context.url.pathname);
+  const staging = storefront && await siteIsStaging();
   // storeRequest answers every request with a Response; anything else passes through as it came.
   const response = await storeRequest(context, next);
-  if (!staging || !(response instanceof Response)) return response as Response;
-  return withStagingRobots(response);
+  if (response instanceof Response) {
+    if (storefront) labelPageCaching(context, response, staging);
+    else clearPagesWhenCatalogChanged(context, response);
+    if (staging) return withStagingRobots(response);
+  }
+  return response as Response;
 });
 
 const storeRequest = defineMiddleware(async (context, next) => {

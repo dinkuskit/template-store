@@ -26,6 +26,7 @@ import { playgroundCheckoutAdmission, playgroundCheckoutConfigured, playgroundEn
 import { isDemoCatalogProfile } from "../../features/playground/demo-products.js";
 import { readProductReviews, reviewsJsonLd } from "../../features/product-reviews/index.js";
 import { ProductRating, ProductReviews } from "../../features/product-reviews/ui.ts";
+import { offerSharedPage } from "../../features/page-caching/index.js";
 import "../../features/store-shell/global.css";
 
 const productCollection = await getEmDashCollection<"products", Record<string, unknown>>("products", { status: "published" });
@@ -202,6 +203,8 @@ const variantJsonLd = productJsonLd && linkedProduct && item && productName && v
     })),
   }
   : null;
+// Shared only with the price and stock Commerce just gave, and while checkout is open.
+if (linkedProduct && checkoutAvailable && !productCollection.error && !categoryEntries.error) offerSharedPage(Astro.locals);
 ---
 <!doctype html>
 <html lang="en">

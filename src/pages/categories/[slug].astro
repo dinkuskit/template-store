@@ -8,6 +8,7 @@ import { playgroundCheckoutAdmission, playgroundCheckoutConfigured, playgroundEn
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { readCommerceCatalog } from "../../features/commerce-catalog/index.js";
 import { STORE_TITLE, categoryPath, loadStorefrontRouteContext } from "../../features/store-shell/index.js";
+import { offerSharedPage } from "../../features/page-caching/index.js";
 import { leftCommerceCatalog, withoutRemovedProducts } from "../../features/store-shell/merch-catalog.js";
 import { orderCategoryProducts } from "../../features/store-shell/category-product-order.js";
 import { commercePageLinks, hydrateProductCollectionMembership, readProductEntries } from "../../features/store-shell/product-routes.js";
@@ -58,6 +59,7 @@ const commerceProducts = new Map(productLinks.products.flatMap((product) => {
 const hasPreviews = category?.items.some((item) => item.availabilitySource === "preview" && !commerceProducts.has(item.id)) ?? false;
 const managed = demonstrations?.managed;
 const unmanaged = demonstrations?.unmanaged;
+if (category && catalogRead && !productCollection.error && !categoryEntries.error) offerSharedPage(Astro.locals);
 ---
 <!doctype html>
 <html lang="en">

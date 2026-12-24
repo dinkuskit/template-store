@@ -4,6 +4,7 @@ import {
   createScheduledHandler as createEmDashScheduledHandler,
   PluginBridge,
 } from "@emdash-cms/cloudflare/worker";
+import { settleEdgeCaching } from "./features/page-caching/labels.js";
 import { bootstrapGate } from "./features/security/bootstrap-gate.js";
 import {
   applySecurityHeaders,
@@ -191,9 +192,10 @@ export default {
     // 7. Delegate to Astro Cloudflare server handler
     const response = await fetchAstro(request, env, ctx);
 
-    // 8. Enforce security response headers
+    // 8. Enforce security response headers, and keep a private answer out of the edge cache
     const mutableResponse = new Response(response.body, response);
     applySecurityHeaders(mutableResponse.headers, env);
+    settleEdgeCaching(mutableResponse.headers);
     return mutableResponse;
   },
   scheduled: host.scheduled,

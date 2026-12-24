@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 
 import cloudflare from "@astrojs/cloudflare";
+import { cacheCloudflare } from "@astrojs/cloudflare/cache";
 import node from "@astrojs/node";
 import react from "@astrojs/react";
 import { dinkusMcp } from "@dinkuskit/host/mcp";
@@ -129,6 +130,9 @@ export default defineConfig({
   adapter: isCloudflare
     ? cloudflare({ configPath: wranglerConfig })
     : node({ mode: "standalone" }),
+  // Cloudflare keeps the pages src/features/page-caching shares, and EmDash clears them when their content is published.
+  // The adapter turns the Worker's cache on for it; "cache": { "enabled": false } in the Wrangler config keeps it off.
+  ...(isCloudflare ? { cache: { provider: cacheCloudflare() } } : {}),
   integrations: [
     react(),
     storeHealthRoute,

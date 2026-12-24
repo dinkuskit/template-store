@@ -9,6 +9,7 @@ import {
   readStorefrontProfile,
 } from "../features/store-shell/index.js";
 import { legacyPortableTextComponents } from "../features/store-shell/portable-text/index.js";
+import { offerSharedPage } from "../features/page-caching/index.js";
 import { hasPolicyBody } from "../features/store-shell/policy-content.js";
 import { canonicalUrl } from "../features/store-shell/structured-data.js";
 import "../features/store-shell/global.css";
@@ -21,6 +22,7 @@ const profile = readStorefrontProfile();
 const content = Array.isArray(entry?.data?.content) ? (entry.data.content as PortableTextBlock[]) : [];
 const intro = (entry?.data as { intro?: string } | undefined)?.intro;
 const canonical = canonicalUrl("/shipping", Astro.site, Astro.url);
+if (entry) offerSharedPage(Astro.locals);
 ---
 <!doctype html>
 <html lang="en">
