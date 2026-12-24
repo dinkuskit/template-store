@@ -686,6 +686,46 @@ test("matched installed manifest is deployment authority and its public routes a
   }
 });
 
+test("Ship's and Email's private routes must stay behind Access, and their public ones may go either way", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "verify-site-companions-"));
+  try {
+    const installed = join(dir, "installed");
+    await writeBoundManifest(installed);
+    const env = installedEnv(installed);
+    const { stdout } = await execFileAsync(process.execPath, ["scripts/verify-access-routes.mjs", `--commerce-manifest=${join(installed, "route-manifest.json")}`, "--checkout=on"],
+      { cwd: root, encoding: "utf8", env: { ...process.env, ...env } });
+    const policy = JSON.parse(stdout);
+    const policyFile = join(dir, "policy.json");
+    await writeFile(policyFile, stdout);
+    const checkout = new Set(policy.bypasses.map(({ path }) => path));
+    const conditional = policy.conditional.map(({ path }) => path).filter((path) => path.startsWith("/_emdash/api/plugins/"));
+    const leak = policy.ship.routes.find((route) => !route.public).path;
+    const run = async (open) => {
+      const { server, origin } = await listen((req, res) => {
+        const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+        if (checkout.has(path) || open.includes(path)) return res.writeHead(400).end("{}");
+        if (path.startsWith("/_emdash/api/plugins/")) return res.writeHead(403, ACCESS_DENIED_HEADERS).end("denied");
+        return accessFixture(null)(req, res);
+      });
+      try {
+        return await runVerifier(origin, { checkAccess: true, accessBypasses: policyFile, env });
+      } finally {
+        await new Promise((done) => server.close(done));
+      }
+    };
+    assert.equal(conditional.length, 2);
+    for (const open of [[], conditional]) {
+      const result = await run(open);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+    }
+    const leaked = await run([leak]);
+    assert.notEqual(leaked.status, 0);
+    assert.match(leaked.stdout, new RegExp(`${leak} reached the Worker`, "u"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("checkout-off probes an installed plugin wildcard that leaves the sentinel protected", async () => {
   const dir = await mkdtemp(join(tmpdir(), "verify-site-checkout-off-"));
   try {

@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Kysely, sql } from "kysely";
-import { OptionsRepository } from "emdash";
+import { OptionsRepository, SchemaRegistry } from "emdash";
 import { runMigrations } from "emdash/db";
 import { createDialect } from "emdash/db/sqlite";
 import { applySeed } from "emdash/seed";
-import { PAGE_URL_PATTERN, PRODUCT_CATEGORY_FIELD_INPUT, STORE_FOLDER_GROUP, VISUAL_LABEL_FIELD_LABEL } from "../../src/features/store-shell/product-schema-upgrade.js";
+import { PAGE_URL_PATTERN, PRODUCT_CATEGORY_FIELD_INPUT, STORE_FOLDER_GROUP, STORE_SEO_COLLECTIONS, VISUAL_LABEL_FIELD_LABEL } from "../../src/features/store-shell/product-schema-upgrade.js";
 import {
   STOREFRONT_UPGRADES,
   STOREFRONT_UPGRADES_OPTION,
@@ -44,7 +44,7 @@ describe("storefront upgrades a store runs on its own", () => {
     expect(await recorded()).toBeNull();
     expect((await products()).visual_label?.required).toBe(1);
 
-    expect(await upgradeStorefront(db)).toEqual(["001_storefront_search", "002_product_fields", "003_page_addresses", "004_category_products", "005_commerce_box_off", "006_store_folder", "007_start_in_staging", "008_product_category"]);
+    expect(await upgradeStorefront(db)).toEqual(["001_storefront_search", "002_product_fields", "003_page_addresses", "004_category_products", "005_commerce_box_off", "006_store_folder", "007_start_in_staging", "008_product_category", "009_sitemap"]);
     expect(await recorded()).toEqual(ALL);
     // template-site-visibility-20261122: an upgraded store that never chose starts in staging.
     expect((await sql<{ value: string }>`select value from options where name = 'site:staging'`.execute(db)).rows[0]?.value).toBe("true");
@@ -64,6 +64,29 @@ describe("storefront upgrades a store runs on its own", () => {
     await sql`update _emdash_collections set url_pattern = null where slug = 'pages'`.execute(db);
     expect(await upgradeStorefront(db)).toEqual([]);
     expect(await pageAddress()).toBeNull();
+  });
+
+  it("lists products and categories in EmDash's sitemap, and keeps an owner's No index and later switch-off (template-store#312)", async () => {
+    const seo = async () => Object.fromEntries((await sql<{ slug: string; has_seo: number; supports: string }>`
+      select slug, has_seo, supports from _emdash_collections`.execute(db)).rows.map((row) => [row.slug, [row.has_seo, (JSON.parse(row.supports) as string[]).includes("seo")]]));
+    const noIndex = async () => (await sql<{ seo_no_index: number }>`select seo_no_index from _emdash_seo`.execute(db)).rows;
+    expect(await seo()).toMatchObject({ products: [0, false], categories: [0, false], pages: [0, false] });
+    await sql`insert into _emdash_seo (collection, content_id, seo_no_index) select 'products', id, 1 from ec_products limit 1`.execute(db);
+
+    await upgradeStorefront(db);
+    // Pages stay out: the homepage is one of them, and /home is not its address.
+    expect(await seo()).toMatchObject({ products: [1, true], categories: [1, true], pages: [0, false] });
+    expect(await noIndex()).toEqual([{ seo_no_index: 1 }]);
+
+    // The owner turns it off for categories; not even a full rerun turns it back on.
+    await new SchemaRegistry(db as never).updateCollection("categories", { hasSeo: false });
+    await upgradeStorefront(db, { all: true });
+    expect(await seo()).toMatchObject({ products: [1, true], categories: [0, true] });
+  });
+
+  it("starts a store set up from today's seed with the same sitemap support", () => {
+    const { collections } = JSON.parse(readFileSync("seed/seed.json", "utf8")) as { collections: { slug: string; supports: string[] }[] };
+    expect(collections.filter(({ supports }) => supports.includes("seo")).map(({ slug }) => slug).sort()).toEqual([...STORE_SEO_COLLECTIONS].sort());
   });
 
   it("keeps a folder the owner already gave a collection", async () => {

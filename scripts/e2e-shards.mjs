@@ -54,6 +54,7 @@ export const SPEC_DURATIONS = Object.freeze({
   "cms-pages-and-redirects": 3,
   "product-stock-status": 2,
   "agent-catalog-feed": 1,
+  "sitemap-visibility": 5,
 });
 
 export function discoverSpecs(testDir = resolve(import.meta.dirname, "..", "tests", "e2e")) {

@@ -195,3 +195,22 @@ export async function ensureStorefrontStoreFolder(db: unknown): Promise<void> {
     if (collection && !collection.group?.trim()) await registry.updateCollection(slug, { group: STORE_FOLDER_GROUP });
   }
 }
+
+/** The collections with a storefront page per entry, matching `"seo"` in seed/seed.json's `supports`. */
+export const STORE_SEO_COLLECTIONS = ["products", "categories"] as const;
+
+/**
+ * Turns on EmDash's SEO support for an older store's Products and Product
+ * categories, which is what lists their pages in the built-in sitemap. Older
+ * seeds asked for it in a way EmDash ignores (template-store#312). An entry's
+ * own No index choice is kept, and a collection that already has SEO support,
+ * or whose owner switched it off again, is not changed.
+ */
+export async function ensureStorefrontSitemap(db: unknown): Promise<void> {
+  const registry = new SchemaRegistry(db as never);
+  for (const slug of STORE_SEO_COLLECTIONS) {
+    const collection = await registry.getCollection(slug);
+    if (!collection || collection.hasSeo || collection.supports.includes("seo")) continue;
+    await registry.updateCollection(slug, { supports: [...collection.supports, "seo"] });
+  }
+}

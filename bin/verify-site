@@ -473,6 +473,14 @@ export async function verifySite(originArg, {
         declaredRoutes.push({ path: route.path, methods: ["GET"], public: route.public === true });
       }
     }
+    // Ship and Email are checked only for the routes that must stay behind Access. A store may rightly add or
+    // leave out a bypass for their public ones, so neither answer is a failure.
+    for (const plugin of ["ship", "email"]) {
+      if (!parsed[plugin]?.routes) continue;
+      for (const route of rejectCanonicalRoutes(parsed[plugin].routes, `${plugin}.routes`)) {
+        if (route.public !== true) declaredRoutes.push({ path: route.path, methods: ["GET"], public: false });
+      }
+    }
     // Checkout-off never uses bypasses. Entries still have to be canonical
     // before the verifier opens a connection, and checkout-enabled / Payments
     // routes stay in the protected probe set so Access enforcement is verified.

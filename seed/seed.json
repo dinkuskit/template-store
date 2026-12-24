@@ -52,11 +52,11 @@
       "labelSingular": "Product",
       "group": "Store",
       "urlPattern": "/products/{slug}",
-      "seo": true,
       "supports": [
         "drafts",
         "revisions",
-        "search"
+        "search",
+        "seo"
       ],
       "fields": [
         {
@@ -123,11 +123,11 @@
       "labelSingular": "Product category",
       "group": "Store",
       "urlPattern": "/categories/{slug}",
-      "seo": true,
       "supports": [
         "drafts",
         "revisions",
-        "search"
+        "search",
+        "seo"
       ],
       "fields": [
         {

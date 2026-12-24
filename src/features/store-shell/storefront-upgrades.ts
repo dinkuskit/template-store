@@ -1,5 +1,5 @@
 import { OptionsRepository, invalidateSchemaObjectCache } from "emdash";
-import { ensureStorefrontCategoryProducts, ensureStorefrontPageAddresses, ensureStorefrontProductCategory, ensureStorefrontProductFields, ensureStorefrontStoreFolder, removeStorefrontCommerceBox } from "./product-schema-upgrade.ts";
+import { ensureStorefrontCategoryProducts, ensureStorefrontPageAddresses, ensureStorefrontProductCategory, ensureStorefrontProductFields, ensureStorefrontSitemap, ensureStorefrontStoreFolder, removeStorefrontCommerceBox } from "./product-schema-upgrade.ts";
 import { ensureStorefrontSearchSupport } from "./search-upgrade.ts";
 import { startUndecidedStoreInStaging } from "../site-visibility/index.ts";
 
@@ -31,6 +31,7 @@ export const STOREFRONT_UPGRADES: readonly StorefrontUpgrade[] = [
   { name: "006_store_folder", run: ensureStorefrontStoreFolder },
   { name: "007_start_in_staging", run: startUndecidedStoreInStaging },
   { name: "008_product_category", run: ensureStorefrontProductCategory },
+  { name: "009_sitemap", run: ensureStorefrontSitemap },
 ];
 
 function recordedNames(value: unknown): string[] {
