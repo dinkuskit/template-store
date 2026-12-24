@@ -74,6 +74,7 @@ if [[ "$MODE" == quick || "$MODE" == checks || "$MODE" == full ]]; then
   pnpm exec vitest run --project store --project host-unit
   wait_for_child
   node scripts/check-features.mjs
+  node scripts/check-import-boundaries.mjs
   node scripts/check-worktree-text.mjs
   node scripts/verify-media-mapping.mjs
   git diff --check

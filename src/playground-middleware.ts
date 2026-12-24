@@ -10,6 +10,7 @@ import {
   PLAYGROUND_CREATION_LIMITER_BINDING,
   PLAYGROUND_GLOBAL_LIMITER_BINDING,
 } from "./features/playground/contract.js";
+import { providePlaygroundStore } from "./features/playground/store-services.js";
 import { PLAYGROUND_CHECKOUT_LIMITER_BINDING } from "./features/playground-checkout/index.js";
 import { publishPlaygroundCheckoutBindings } from "./features/playground-checkout/binding-auth.js";
 import { resolveSharedPlaygroundCheckoutStore } from "./features/playground-checkout/binding-store.js";
@@ -86,6 +87,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
     if (locals.user && locals.user.createdAt === undefined) {
       locals.user = { ...locals.user, createdAt: PLAYGROUND_USER_CREATED_AT };
     }
+    // EmDash has just opened this visitor's database. From here on the shop's pages run on their store.
+    providePlaygroundStore(context.locals);
     return next(...args);
   }) as typeof next);
   return response ?? new Response(null, { status: 204 });

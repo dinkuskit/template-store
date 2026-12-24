@@ -7,12 +7,13 @@
  * There are no `routeRules` in astro.config.mjs: a rule goes by address alone, so it would also share a signed-in
  * person's page, or one that says the catalog is unavailable.
  */
+import { readTrustedReturnOrigin } from "@dinkuskit/host";
 import type { APIContext } from "astro";
 import { OptionsRepository, after, hashString } from "emdash";
 
 import { readInstalledCommerceCatalog, type InstalledCatalogContext } from "../commerce-catalog/installed.js";
-import { readTrustedReturnOrigin } from "../playground-checkout/index.js";
 import { siteIsStaging } from "../site-visibility/index.js";
+import { storeServices } from "../store-host/services.js";
 import { isProofStorefrontProfile } from "../store-shell/profile.js";
 import { FOOTER_POLICIES_MENU_NAME, FOOTER_SHOP_MENU_NAME, MAIN_MENU_NAME } from "../store-shell/store-menu.js";
 import { PRIVATE_PAGE, REFRESHED_WITHIN_SECONDS, SHARED_BROWSER_PAGE, SHARED_FOR_SECONDS, isPrivateLabel } from "./labels.js";
@@ -31,7 +32,7 @@ const PAGE_TAGS = [
   ...[MAIN_MENU_NAME, FOOTER_SHOP_MENU_NAME, FOOTER_POLICIES_MENU_NAME, "footer_account"].map((name) => `emdash:menu:${name}`),
 ];
 
-type PageLocals = { __sharedPage?: boolean; __playgroundDb?: unknown };
+type PageLocals = { __sharedPage?: boolean };
 
 /** A page says here that everything on it was read, so whoever gets this copy misses nothing. */
 export function offerSharedPage(locals: object): void {
@@ -40,8 +41,7 @@ export function offerSharedPage(locals: object): void {
 
 /** Whether this answer is the one every shopper gets who has no cart and is not signed in. */
 function sameForEveryone({ request, url, locals, cookies }: APIContext, { status, headers }: Response, staging: boolean): boolean {
-  const { __sharedPage, __playgroundDb } = locals as PageLocals;
-  return __sharedPage === true && status === 200 && isHtml(headers) &&
+  return (locals as PageLocals).__sharedPage === true && status === 200 && isHtml(headers) &&
     (request.method === "GET" || request.method === "HEAD") &&
     !VISITOR_HEADERS.some((name) => request.headers.has(name)) &&
     // A question mark can carry a preview token, a chosen variant or an ad's click id.
@@ -49,7 +49,7 @@ function sameForEveryone({ request, url, locals, cookies }: APIContext, { status
     // The page names its own address, and Cloudflare keeps one copy for every address of the store.
     url.origin === readTrustedReturnOrigin() &&
     // An owner still setting up sees each change at once, and Go live leaves no copy that turns search engines away.
-    !staging && !__playgroundDb && !isProofStorefrontProfile() &&
+    !staging && !storeServices.resolve(locals).isDemoStore && !isProofStorefrontProfile() &&
     !headers.has("Cache-Control") && !headers.has("Set-Cookie") && cookies.headers().next().done === true;
 }
 

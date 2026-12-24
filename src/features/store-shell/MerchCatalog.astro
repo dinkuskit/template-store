@@ -6,7 +6,7 @@ import { PROOF_DEMONSTRATIONS_PATH } from "./profile.js";
 import { availabilityLabels, type PublicCommerceProduct } from "../commerce-catalog/index.js";
 import ProductMedia from "../commerce-catalog/ProductMedia.astro";
 import PriceDisplay from "./PriceDisplay.astro";
-import { demoPlaceholderImage } from "../playground/demo-products.js";
+import { storeServices } from "../store-host/services.js";
 
 interface Props {
   collections: readonly MerchCollection[];
@@ -17,6 +17,7 @@ interface Props {
   commerceProducts?: ReadonlyMap<string, PublicCommerceProduct>;
 }
 const { collections, managed, unmanaged, collectionOnly = false, commerceProducts = new Map() } = Astro.props;
+const { demoPlaceholderImage } = storeServices.resolve(Astro.locals);
 const manualLabel: Record<string, string> = {
   "in-stock": "In stock",
   "out-of-stock": "Out of stock",

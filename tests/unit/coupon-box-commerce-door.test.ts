@@ -25,6 +25,8 @@ vi.mock("emdash/middleware", () => ({
 }));
 
 const { askCoupons, COUPONS_RUNTIME_ID, couponsInstalled, releaseCoupons } = await import("../../src/features/coupons/index.js");
+const { couponBoxOn, COUPONS_OFF } = await import("../../src/features/coupons/checkout.js");
+const { COMMERCE_REGISTRY_RUNTIME_ID } = await import("../../src/features/guest-cart/checkout-protocol.js");
 const COMMERCE = "commerce-under-test";
 
 describe("the coupon box takes codes only when checkout can carry them", () => {
@@ -43,6 +45,12 @@ describe("the coupon box takes codes only when checkout can carry them", () => {
   it("takes codes when Commerce has the door and Coupons is installed", async () => {
     routes = { [COMMERCE]: ["checkout/guest/start", "checkout/addons/start"], "dinkus-coupons": ["checkout/answer"] };
     expect(await couponsInstalled(COMMERCE)).toBe(true);
+  });
+
+  it("stays off in a demo store, even with Coupons installed", async () => {
+    routes = { [COMMERCE_REGISTRY_RUNTIME_ID]: ["checkout/guest/start", "checkout/addons/start"], "dinkus-coupons": ["checkout/answer"] };
+    expect(await couponBoxOn(false)).toMatchObject({ on: true });
+    expect(await couponBoxOn(true)).toEqual(COUPONS_OFF);
   });
 
   describe("with Coupons mounted by the store's config under its Registry id", () => {

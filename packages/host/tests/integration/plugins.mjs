@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
-import { resolve } from "node:path";
-import { publishedPluginDir } from "../../../../scripts/lib/store-plugins.mjs";
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
 
 /*
  * The plugins the host is written against. Commerce and Payments are the npm releases a store runs; Ship, which stores
@@ -10,14 +10,22 @@ import { publishedPluginDir } from "../../../../scripts/lib/store-plugins.mjs";
  * fetched too, under ignored .artifacts, and never built for those two.
  */
 const root = resolve(import.meta.dirname, "../../../..");
-const { sourcePins } = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")).dinkuskit;
+const { dependencies, dinkuskit: { sourcePins } } = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
 
 function run(command, args, cwd) {
   const done = spawnSync(command, args, { cwd, encoding: "utf8" });
   if (done.status !== 0) throw new Error(`${command} ${args.join(" ")} failed in ${cwd}:\n${`${done.stdout}${done.stderr}`.slice(-2000)}`);
 }
 
-const PUBLISHED = new Set(["commerce", "payments"]);
+/** The npm releases' built sandbox files. Payments' package has no `exports`, so its file is named by path. */
+const PUBLISHED = new Map([["commerce", "@dinkuskit/commerce/sandbox"], ["payments", "@dinkuskit/payments/dist/sandbox/plugin.mjs"]]);
+function publishedDir(name) {
+  const dir = dirname(createRequire(resolve(root, "package.json")).resolve(PUBLISHED.get(name)));
+  const { version } = JSON.parse(readFileSync(resolve(dir, "../../package.json"), "utf8")), pinned = dependencies[`@dinkuskit/${name}`];
+  // A stale install would prove the host against another release than the one stores run.
+  if (version !== pinned) throw new Error(`package.json pins @dinkuskit/${name} ${pinned}, but ${version} is installed. Run \`pnpm install --frozen-lockfile\`.`);
+  return dir;
+}
 /** Packed the way the Registry packs it. */
 async function build(dir) {
   const { bundlePlugin } = await import("@emdash-cms/plugin-cli");
@@ -25,7 +33,7 @@ async function build(dir) {
   run("tar", ["-xzf", tarballPath, "-C", out], dir);
 }
 const files = (name, dir) => (PUBLISHED.has(name)
-  ? { manifest: resolve(publishedPluginDir(name, root), "manifest.json"), code: resolve(publishedPluginDir(name, root), "plugin.mjs") }
+  ? { manifest: resolve(publishedDir(name), "manifest.json"), code: resolve(publishedDir(name), "plugin.mjs") }
   : { manifest: resolve(dir, ".host-build/manifest.json"), code: resolve(dir, ".host-build/backend.js") });
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });

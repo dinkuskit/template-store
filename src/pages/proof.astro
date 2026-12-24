@@ -4,7 +4,6 @@ import StoreHeader from "../features/store-shell/StoreHeader.astro";
 import { getEmDashCollection } from "emdash";
 
 import { acquireCheckoutAdmission } from "../features/guest-cart/host-checkout.js";
-import { playgroundCheckoutAdmission, playgroundCheckoutConfigured, playgroundEnvOf } from "../features/playground-checkout/index.js";
 import MerchCatalog from "../features/store-shell/MerchCatalog.astro";
 import ManagedProductAvailability from "../features/managed-product-availability/ManagedProductAvailability.astro";
 import UnmanagedProductSellability from "../features/unmanaged-product-sellability/UnmanagedProductSellability.astro";
@@ -47,10 +46,8 @@ if (profile !== "proof" || !demonstrations) {
     headers: { "Content-Type": "text/plain; charset=utf-8" },
   });
 }
-const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
 const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
-const checkoutAvailable = Boolean(playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)))) ||
-  Boolean(await acquireCheckoutAdmission(Astro).catch(() => null));
+const checkoutAvailable = Boolean(await acquireCheckoutAdmission(Astro).catch(() => null));
 const availability = demonstrations.managed;
 const unmanaged = demonstrations.unmanaged;
 ---

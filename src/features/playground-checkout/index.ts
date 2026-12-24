@@ -15,12 +15,15 @@
  *                                        checkout is not admitted until it is set. http://127.0.0.1 or
  *                                        http://localhost is accepted only under DINKUS_LOCAL_PROOF="1".
  */
+import { readTrustedReturnOrigin, visitorIp } from "@dinkuskit/host";
 import {
   GUEST_CART_MAX_LINES,
   isSafeGuestCartProductId,
   isSafeGuestCartQuantity,
 } from "../guest-cart/intent.js";
 import { COMMERCE_REGISTRY_RUNTIME_ID } from "../guest-cart/checkout-protocol.js";
+// Every store reads its own address and the visitor's this way.
+export { readTrustedReturnOrigin, visitorIp };
 const noticeCopy = {
   testCard: "Playground: test mode. Pay with card 4242 4242 4242 4242, a future expiry date, and a CVC. No real charges.",
 } as const;
@@ -80,35 +83,6 @@ export function readStripeAccount(env: EnvLike = process.env): string | null {
   return typeof value === "string" && /^acct_[A-Za-z0-9]{1,64}$/u.test(value.trim()) ? value.trim() : null;
 }
 
-export const SITE_URL_ENV = "EMDASH_SITE_URL";
-const LOCAL_PROOF_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
-
-/**
- * The canonical store origin the server cart trusts (EMDASH_SITE_URL), or
- * null when it is absent or not a bare origin. Production needs https; a
- * loopback http origin is accepted only for the local proof harness. The
- * server cart sends this origin, never the request's Host, to Commerce.
- */
-export function readTrustedReturnOrigin(env: EnvLike = process.env): string | null {
-  const raw = env[SITE_URL_ENV];
-  if (typeof raw !== "string" || raw.trim() === "") return null;
-  try {
-    const url = new URL(raw);
-    if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) return null;
-    if (url.protocol === "https:") return url.origin;
-    if (url.protocol === "http:" && env.DINKUS_LOCAL_PROOF === "1" && LOCAL_PROOF_HOSTS.has(url.hostname)) return url.origin;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * True only when the flag is "1", every value the playground port needs is
- * present and well formed, and the trusted return origin is configured (the
- * status route cannot confirm a paid return without it). Dependency-free so
- * request handlers can gate on it without loading the Commerce payment port.
- */
 /**
  * The environment the store middleware gates playground checkout on (the Worker's own, in the playground), so a
  * page's checkout banner agrees with the checkout routes. Undefined outside the playground.
@@ -117,6 +91,12 @@ export function playgroundEnvOf(locals: unknown): EnvLike | undefined {
   return (locals as { __playgroundEnv?: EnvLike } | undefined)?.__playgroundEnv;
 }
 
+/**
+ * True only when the flag is "1", every value the playground port needs is
+ * present and well formed, and the trusted return origin is configured (the
+ * status route cannot confirm a paid return without it). Kept here so request
+ * handlers can gate on it without loading the Commerce payment port.
+ */
 export function playgroundCheckoutConfigured(env: EnvLike = process.env): boolean {
   return isCheckoutEnabled(env) && readPaymentsConfig(env) !== null && readStripeAccount(env) !== null &&
     readTrustedReturnOrigin(env) !== null;
@@ -343,10 +323,3 @@ export const SANDBOX_RATE_LIMITED_MESSAGE =
 
 export const SANDBOX_CLIENT_IP_MESSAGE =
   "Playground checkout couldn't confirm your connection, so it was not started. Reload the page and try again.";
-const CLIENT_IP = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}|[0-9A-Fa-f:]{2,39})$/u;
-
-/** The visitor IP from CF-Connecting-IP, or null when absent or malformed. */
-export function visitorIp(request: Request | null): string | null {
-  const ip = request?.headers.get("cf-connecting-ip")?.trim() ?? "";
-  return CLIENT_IP.test(ip) && (ip.includes(".") || ip.includes(":")) ? ip : null;
-}

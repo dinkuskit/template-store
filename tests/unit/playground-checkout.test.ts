@@ -55,14 +55,14 @@ describe("sandbox checkout notice", () => {
   });
 
   it("renders both notices on the cart and checkout and never pre-fills card fields", () => {
-    const notice = readFileSync("src/features/playground-checkout/SandboxCheckoutNotice.astro", "utf8");
-    expect(notice).toContain("{SANDBOX_TEST_CARD_NOTICE}");
-    expect(notice).toContain("{SANDBOX_RATE_LIMIT_NOTICE}");
+    const notice = readFileSync("src/features/guest-cart/TestCheckoutNotice.astro", "utf8");
+    expect(notice).toContain("{notice.card}");
+    expect(notice).toContain("{notice.limit}");
     expect(notice).not.toMatch(/<input|<form/);
     const cart = readFileSync("src/pages/cart.astro", "utf8");
-    expect(cart).toContain("{sandboxCheckout && <SandboxCheckoutNotice />}");
+    expect(cart).toContain("{testCheckoutNotice && <TestCheckoutNotice notice={testCheckoutNotice} />}");
     const checkout = readFileSync("src/pages/checkout/index.astro", "utf8");
-    expect(checkout).toContain("{sandboxCheckout && <SandboxCheckoutNotice />}");
+    expect(checkout).toContain("{testCheckoutNotice && <TestCheckoutNotice notice={testCheckoutNotice} />}");
     for (const file of [
       "src/pages/cart.astro",
       "src/pages/checkout/index.astro",

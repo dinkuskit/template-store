@@ -11,7 +11,7 @@ import {
 import {
   cartErrorText,
   cartKeyId,
-  isPlayground,
+  isDemoStore,
   readCartKey,
   readContactRequirements,
   readServerCart,
@@ -86,8 +86,8 @@ function buildServerCartPage(
     cartId: cartKeyId(readCartKey(ctx.cookies)),
     reviewToken: (result.ok && result.reviewToken) || null,
     paymentHeld: paymentHoldsCart(result),
-    continuePayment: paymentHoldsCart(result) && !isPlayground(ctx.locals),
-    openPayment: isPlayground(ctx.locals) ? openPaymentUrl(result) : null,
+    continuePayment: paymentHoldsCart(result) && !isDemoStore(ctx.locals),
+    openPayment: isDemoStore(ctx.locals) ? openPaymentUrl(result) : null,
     notice: added && /^\d{1,2}$/u.test(added) ? "Added to your cart."
       : ctx.url.searchParams.has("stopped") ? "Done. You won't get cart reminder emails from this store again." : null,
     askStop: stop && cartKeyId(stop) === stop ? stop : null,
@@ -136,7 +136,6 @@ export function reviewError(page: ServerCartPage, reviewToken: string): string |
 
 export type CheckoutSsrData<TCouponBox> = Readonly<{
   checkoutAdmission: GuestCheckoutAdmission;
-  effectiveAdmission: GuestCheckoutAdmission;
   admitted: boolean;
   page: ServerCartPage;
   contactRequirements: GuestCheckoutContactRequirements;
@@ -153,12 +152,11 @@ export type CheckoutSsrData<TCouponBox> = Readonly<{
  */
 export async function loadGuestCheckoutSsrData<TCouponBox>(input: Readonly<{
   cartContext: ServerCartContext;
-  playgroundAdmission: GuestCheckoutAdmission;
   couponsOff: TCouponBox;
   loadAdmission?: () => Promise<GuestCheckoutAdmission>;
   loadCouponBox: () => Promise<TCouponBox>;
 }>): Promise<CheckoutSsrData<TCouponBox>> {
-  const { cartContext, playgroundAdmission, couponsOff, loadAdmission, loadCouponBox } = input;
+  const { cartContext, couponsOff, loadAdmission, loadCouponBox } = input;
 
   // Skip the couponBox subrequest when no cart key exists: readServerCart will exit synchronously
   // with NO_CART and coupons will always be couponsOff, so the subrequest is wasted.
@@ -178,8 +176,7 @@ export async function loadGuestCheckoutSsrData<TCouponBox>(input: Readonly<{
 
   const checkoutAdmission: GuestCheckoutAdmission =
     admissionSettled.status === "fulfilled" ? admissionSettled.value : null;
-  const effectiveAdmission = playgroundAdmission ?? checkoutAdmission;
-  const admitted = Boolean(effectiveAdmission);
+  const admitted = Boolean(checkoutAdmission);
 
   const rawResult: ServerCartResult =
     cartSettled.status === "fulfilled"
@@ -234,7 +231,7 @@ export async function loadGuestCheckoutSsrData<TCouponBox>(input: Readonly<{
         : couponsOff
       : couponsOff;
 
-  return { checkoutAdmission, effectiveAdmission, admitted, page, contactRequirements, coupons };
+  return { checkoutAdmission, admitted, page, contactRequirements, coupons };
 }
 
 export type ShippingCountryOption = Readonly<{ code: string; name: string }>;

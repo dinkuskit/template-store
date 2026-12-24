@@ -12,7 +12,9 @@ vi.mock("emdash", async (original) => ({
   ...await original<typeof import("emdash")>(), after: (work: () => Promise<void>) => { later.work = work().catch(later.failed); },
 }));
 vi.mock("astro:middleware", () => ({ defineMiddleware: (handler: unknown) => handler }));
-vi.mock("@dinkuskit/host", () => ({ createStoreHost: () => ({ webhook: async () => null, scheduled: () => undefined }) }));
+vi.mock("@dinkuskit/host", async (original) => ({
+  ...await original<typeof import("@dinkuskit/host")>(), createStoreHost: () => ({ webhook: async () => null, scheduled: () => undefined }),
+}));
 vi.mock("@astrojs/cloudflare/entrypoints/server", () => ({ default: { fetch: vi.fn() } }));
 vi.mock("@emdash-cms/cloudflare/worker", () => ({ createScheduledHandler: () => () => undefined, PluginBridge: class PluginBridge {} }));
 vi.mock("../../src/features/site-visibility/index.js", async (original) => ({
@@ -22,6 +24,7 @@ vi.mock("../../src/features/site-visibility/index.js", async (original) => ({
 import astroEntry from "@astrojs/cloudflare/entrypoints/server";
 import { CATALOG_SHOWN_OPTION, clearPagesWhenCatalogChanged, offerSharedPage } from "../../src/features/page-caching/index.js";
 import { PRIVATE_PAGE, SHARED_BROWSER_PAGE, SHARED_EDGE_PAGE, isPrivateLabel, settleEdgeCaching } from "../../src/features/page-caching/labels.js";
+import { providePlaygroundStore } from "../../src/features/playground/store-services.js";
 import { onRequest } from "../../src/middleware.js";
 import worker from "../../src/worker.js";
 
@@ -116,7 +119,9 @@ describe("which storefront pages are shared", () => {
     const early = await open("/");
     expect([early.label, early.response.headers.get("X-Robots-Tag")]).toEqual([PRIVATE_PAGE, "noindex, nofollow"]);
     staging.mockResolvedValue(false);
-    expect((await open("/", {}, {}, { locals: { __playgroundDb: {} } })).label).toBe(PRIVATE_PAGE);
+    const visitor = { __playgroundDb: {} };
+    providePlaygroundStore(visitor);
+    expect((await open("/", {}, {}, { locals: visitor })).label).toBe(PRIVATE_PAGE);
     vi.stubEnv("DINKUS_STOREFRONT_PROFILE", "proof");
     expect((await open("/")).label).toBe(PRIVATE_PAGE);
   });

@@ -1,4 +1,4 @@
-import { visitorIp } from "../playground-checkout/index.js";
+import { visitorIp } from "@dinkuskit/host";
 import { cartKeyId, readCartKey, trustedStoreOrigin, type ServerCartContext } from "../guest-cart/server-cart.js";
 import type { ServerCartPage } from "../guest-cart/server-view.js";
 import { askCoupons, COUPON_LINE_CATEGORIES_MAX, couponsInstalled, releaseCoupons, type AddonAnswer, type CouponResult } from "./index.js";
@@ -28,8 +28,8 @@ export const INCOMPLETE_COLLECTION_MEMBERSHIP = "incomplete_collection_membershi
 export const INCOMPLETE_COLLECTION_MESSAGE =
   "This code is unavailable because a product is in more collections than can be checked. Continue to check out without it.";
 
-export async function couponBoxOn(isPlayground: boolean): Promise<CouponBox> {
-  return !isPlayground && await couponsInstalled() ? { ...COUPONS_OFF, on: true } : COUPONS_OFF;
+export async function couponBoxOn(isDemoStore: boolean): Promise<CouponBox> {
+  return !isDemoStore && await couponsInstalled() ? { ...COUPONS_OFF, on: true } : COUPONS_OFF;
 }
 
 /** A miss against a shortened collection list is not a refusal for the items in the cart. */

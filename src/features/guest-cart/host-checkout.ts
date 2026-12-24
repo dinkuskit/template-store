@@ -1,6 +1,7 @@
 import { PAY_PAGE_PATH, type StartCheckoutInput, type StartCheckoutResult } from "@dinkuskit/host";
 import type { AddonAnswer } from "../coupons/index.js";
 import { checkoutIsOpen, storeHost } from "../store-host/index.js";
+import { storeServices } from "../store-host/services.js";
 import { isDemoStoreNoticeEnabled } from "../store-shell/checkout-copy.js";
 import { readStorefrontProfile } from "../store-shell/profile.js";
 import type { TaxAnswer } from "../tax/index.js";
@@ -11,7 +12,7 @@ import {
   cartErrorText,
   cartKeyId,
   checkoutRequest,
-  isPlayground,
+  isDemoStore,
   readCartKey,
   releaseUnpaidCoupons,
   rememberHold,
@@ -109,7 +110,7 @@ export async function startServerCheckout(
   contact: GuestCheckoutContact,
   { reviewToken, held, news = false, addons = [] }: StartTerms,
 ): Promise<CheckoutStep> {
-  if (isPlayground(ctx.locals)) {
+  if (isDemoStore(ctx.locals)) {
     const started = await startPlaygroundCheckout(ctx, contact, news, addons, reviewToken);
     if (!started.ok) return { ok: false, error: started.error };
     if (started.checkout.state === "paid") return go(PAGES.successUrl);
@@ -148,7 +149,7 @@ export type PayPage = Readonly<{ form: Readonly<{ action: string; origin: string
 /** Authorize.net's form for the checkout under way, asked for again on every visit, or where the shopper belongs instead. */
 export async function loadPayPage(ctx: ServerCartContext): Promise<PayPage> {
   const cartKey = readCartKey(ctx.cookies);
-  if (!cartKey || isPlayground(ctx.locals)) return { location: "/cart" };
+  if (!cartKey || isDemoStore(ctx.locals)) return { location: "/cart" };
   const result = await resume(ctx, cartKey);
   if (result.status !== "form") {
     const next = nextStep(result);
@@ -163,11 +164,13 @@ export async function loadPayPage(ctx: ServerCartContext): Promise<PayPage> {
 
 /**
  * Whether the shopper may start a checkout: the store can take payments, and Commerce is ready for one. A demo or proof
- * storefront says that nobody pays real money, so there a live account keeps checkout closed. Never in the playground:
- * only its own switch opens checkout there (playgroundCheckoutAdmission), whatever its Commerce last said.
+ * storefront says that nobody pays real money, so there a live account keeps checkout closed. A demo store has a switch
+ * of its own (DemoCheckout.admission), and only that opens checkout there, whatever its Commerce last said.
  */
 export async function acquireCheckoutAdmission({ locals, request }: Pick<ServerCartContext, "locals" | "request">): Promise<GuestCheckoutAdmission> {
-  if (isPlayground(locals) || !await checkoutIsOpen()) return null;
+  const { isDemoStore: demo, demoCheckout } = storeServices.resolve(locals);
+  if (demo) return demoCheckout?.admission(locals) ?? null;
+  if (!await checkoutIsOpen()) return null;
   const admission = await acquireGuestCheckoutAdmission({ runtime: locals.emdash as never, request });
   return admission?.mode === "live" && saysNobodyPays(locals) ? null : admission;
 }

@@ -10,6 +10,7 @@ import {
   storeBannerText,
 } from "../../src/features/store-shell/checkout-copy.js";
 import { STORE_TITLE, resolveStoreBrandTitle } from "../../src/features/store-shell/index.js";
+import { providePlaygroundStore } from "../../src/features/playground/store-services.js";
 
 const STOREFRONT_PAGES = [
   "src/pages/index.astro",
@@ -35,16 +36,19 @@ describe("storefront checkout wording", () => {
   });
 
   it("gates demo and test-checkout banners behind playground, demo, proof, or test mode", () => {
-    expect(showsDemoStoreNotice({ profile: "shipping", isPlayground: false })).toBe(false);
-    expect(showsDemoStoreNotice({ profile: "shipping", isPlayground: true })).toBe(true);
-    expect(showsDemoStoreNotice({ profile: "proof", isPlayground: false })).toBe(true);
-    expect(showsDemoStoreNotice({ profile: "shipping", isPlayground: false, isDemo: true })).toBe(true);
-    expect(showsDemoStoreNotice({ profile: "shipping", isPlayground: false, proofMode: true })).toBe(true);
-    expect(showsDemoStoreNotice({ profile: "shipping", isPlayground: false, testMode: true })).toBe(true);
+    expect(showsDemoStoreNotice({ profile: "shipping", isDemoStore: false })).toBe(false);
+    expect(showsDemoStoreNotice({ profile: "shipping", isDemoStore: true })).toBe(true);
+    expect(showsDemoStoreNotice({ profile: "proof", isDemoStore: false })).toBe(true);
+    expect(showsDemoStoreNotice({ profile: "shipping", isDemoStore: false, isDemo: true })).toBe(true);
+    expect(showsDemoStoreNotice({ profile: "shipping", isDemoStore: false, proofMode: true })).toBe(true);
+    expect(showsDemoStoreNotice({ profile: "shipping", isDemoStore: false, testMode: true })).toBe(true);
 
     expect(isDemoStoreNoticeEnabled("shipping", {}, {})).toBe(false);
     expect(isDemoStoreNoticeEnabled("shipping", {}, { DINKUS_PROOF_MODE: "0" })).toBe(false);
-    expect(isDemoStoreNoticeEnabled("shipping", { __playgroundDb: {} }, {})).toBe(true);
+    const playground = { __playgroundDb: {} };
+    expect(isDemoStoreNoticeEnabled("shipping", playground, {})).toBe(false);
+    providePlaygroundStore(playground);
+    expect(isDemoStoreNoticeEnabled("shipping", playground, {})).toBe(true);
     expect(isDemoStoreNoticeEnabled("proof", {}, {})).toBe(true);
     expect(isDemoStoreNoticeEnabled("shipping", {}, { DINKUS_STOREFRONT_PROFILE: "proof" })).toBe(true);
     expect(isDemoStoreNoticeEnabled("shipping", {}, { DINKUS_PROOF_MODE: "1" })).toBe(true);
@@ -56,7 +60,6 @@ describe("storefront checkout wording", () => {
     for (const path of STOREFRONT_PAGES) {
       const page = readFileSync(path, "utf8");
       expect(page, path).toContain("acquireCheckoutAdmission(");
-      expect(page, path).toContain("playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)))");
       expect(page, path).toMatch(/\{showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available=\{String\(/);
       expect(page, path).toContain("{storeBannerText(");
       expect(page, path).not.toContain("Synthetic demonstration. Purchases and checkout are unavailable.");

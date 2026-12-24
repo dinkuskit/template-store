@@ -1,3 +1,5 @@
+import { storeServices } from "../store-host/services.js";
+
 /**
  * Shopper-facing checkout wording. Every storefront page reads the same
  * installed checkout admission the cart uses, so the banner, homepage copy and
@@ -5,7 +7,7 @@
  */
 export interface StoreDemoNoticeInput {
   profile: string;
-  isPlayground: boolean;
+  isDemoStore: boolean;
   isDemo?: boolean;
   proofMode?: boolean;
   testMode?: boolean;
@@ -18,12 +20,12 @@ export interface StoreDemoNoticeInput {
  */
 export function showsDemoStoreNotice({
   profile,
-  isPlayground,
+  isDemoStore,
   isDemo = false,
   proofMode = false,
   testMode = false,
 }: StoreDemoNoticeInput): boolean {
-  return isPlayground || profile === "proof" || isDemo || proofMode || testMode;
+  return isDemoStore || profile === "proof" || isDemo || proofMode || testMode;
 }
 
 export function isDemoStoreNoticeEnabled(
@@ -31,11 +33,11 @@ export function isDemoStoreNoticeEnabled(
   locals: unknown,
   env: Record<string, unknown> = process.env,
 ): boolean {
-  const isPlayground = Boolean((locals as { __playgroundDb?: unknown } | undefined)?.__playgroundDb);
+  const { isDemoStore } = storeServices.resolve(locals);
   const proofMode = env.DINKUS_PROOF_MODE === "1" || env.DINKUS_LOCAL_PROOF === "1";
   const isDemo = env.DINKUS_STOREFRONT_PROFILE === "proof";
   const testMode = env.DINKUS_TEST_MODE === "1";
-  return showsDemoStoreNotice({ profile, isPlayground, isDemo, proofMode, testMode });
+  return showsDemoStoreNotice({ profile, isDemoStore, isDemo, proofMode, testMode });
 }
 
 export function storeBannerText(checkoutAvailable: boolean): string {

@@ -53,6 +53,7 @@ import {
   PAYMENTS_PLAYGROUND_BINDING_REF,
   playgroundPaymentsFetch,
 } from "../../src/features/playground-checkout/payments-port.js";
+import { providePlaygroundStore } from "../../src/features/playground/store-services.js";
 import type { AddonAnswer } from "../../src/features/coupons/index.js";
 
 const mockWithEmDashRuntime = vi.hoisted(() => vi.fn());
@@ -159,6 +160,7 @@ function makePlaygroundContext(options: {
         SUPPORTED_GUEST_CHECKOUT_ROUTES.includes(path as never) ? { public: true, methods: ["POST"] } : null,
     },
   };
+  providePlaygroundStore(locals);
   publishPlaygroundCheckoutBindings(locals, options.bindings);
   return {
     locals: locals as unknown as App.Locals,
@@ -625,6 +627,7 @@ describe("Real @dinkuskit/commerce Playground zero-dollar authority chain", () =
       __playgroundEnv: PLAYGROUND_ENV,
       __playgroundCheckoutLimiter: { limit: async () => ({ success: true }) },
     };
+    providePlaygroundStore(locals);
     publishPlaygroundCheckoutBindings(locals, storeB);
     const mwResponse = await (onRequest as unknown as (c: unknown, n: unknown) => Promise<Response>)(
       {
@@ -682,6 +685,7 @@ describe("Real @dinkuskit/commerce Playground zero-dollar authority chain", () =
         __playgroundEnv: PLAYGROUND_ENV,
         __playgroundCheckoutLimiter: { limit: async () => ({ success: true }) },
       };
+      providePlaygroundStore(locals);
       publishPlaygroundCheckoutBindings(locals, bindings);
       const next = vi.fn(async () =>
         Response.json(await trackedDispatch(COMMERCE_REGISTRY_RUNTIME_ID, "POST", route, req.clone())),
@@ -800,6 +804,7 @@ describe("Real @dinkuskit/commerce Playground zero-dollar authority chain", () =
         __playgroundEnv: PLAYGROUND_ENV,
         __playgroundCheckoutLimiter: { limit: async () => ({ success: true }) },
       };
+      providePlaygroundStore(locals);
       publishPlaygroundCheckoutBindings(locals, storeA);
       const next = vi.fn(async () =>
         Response.json(await flakyProbeDispatch(COMMERCE_REGISTRY_RUNTIME_ID, "POST", "checkout/guest/start", req.clone())),

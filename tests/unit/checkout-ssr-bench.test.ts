@@ -241,7 +241,6 @@ describe("Checkout SSR & Start virtual-clock benchmark and equivalence", () => {
     const h = createHarness({ lineCount: 5, admitted: true, couponsEnabled: true });
     const ssr = await loadGuestCheckoutSsrData({
       cartContext: h.cartContext,
-      playgroundAdmission: null,
       couponsOff: h.couponsOff,
       loadCouponBox: h.loadCouponBox,
     });
@@ -290,7 +289,6 @@ describe("Checkout SSR & Start virtual-clock benchmark and equivalence", () => {
     const he = createHarness({ empty: true, couponsEnabled: true });
     const emptySsr = await loadGuestCheckoutSsrData({
       cartContext: he.cartContext,
-      playgroundAdmission: null,
       couponsOff: he.couponsOff,
       loadCouponBox: he.loadCouponBox,
     });
@@ -303,7 +301,6 @@ describe("Checkout SSR & Start virtual-clock benchmark and equivalence", () => {
       const hu = createHarness({ lineCount: 3, admitted: false, jitterSeed: seed * 131 });
       const uSsr = await loadGuestCheckoutSsrData({
         cartContext: hu.cartContext,
-        playgroundAdmission: null,
         couponsOff: hu.couponsOff,
         loadCouponBox: hu.loadCouponBox,
       });

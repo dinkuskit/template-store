@@ -12,26 +12,14 @@ import {
   type GuestCheckoutPhoneMode,
   type GuestCheckoutProjection,
 } from "./checkout-protocol.js";
-import { canDispatchInstalledGuestCheckout, readInstalledCheckoutReadiness } from "./checkout-admission.js";
+import { canDispatchInstalledGuestCheckout, readInstalledCheckoutReadiness, type GuestCheckoutAdmission } from "./checkout-admission.js";
 import { readCommerceCatalogSnapshots } from "../commerce-catalog/index.js";
 import { releaseCoupons, withStoreRuntime, type AddonAnswer } from "../coupons/index.js";
 import { storeHost } from "../store-host/index.js";
+import { storeServices } from "../store-host/services.js";
 import type { TaxAnswer } from "../tax/index.js";
 import { GUEST_CART_MAX_LINES, GUEST_CART_MAX_QUANTITY } from "./intent.js";
 import { lineBlockReason } from "./present.js";
-import { playgroundSession } from "../playground/contract.js";
-import { checkoutLimited, playgroundCheckoutConfigured, visitorIp } from "../playground-checkout/index.js";
-import { withCheckoutVisitor } from "../playground-checkout/payments-port.js";
-import {
-  bindPlaygroundAttemptIfAbsent,
-  isFreshCheckoutStartState,
-  isZeroDollarCompletedCheckout,
-  playgroundAttemptBelongsToVisitor,
-  playgroundCartStartLockKey,
-  playgroundCheckoutBindingsFromLocals,
-  playgroundNow,
-  type PlaygroundCheckoutAttemptLease,
-} from "../playground-checkout/binding-auth.js";
 
 /**
  * The shopper's cart lives in Commerce (commerce-server-cart-20261113). The store site holds the cart's key in
@@ -114,17 +102,14 @@ function failure(code: string, extra: Partial<Omit<Extract<ServerCartResult, { o
   return { ok: false, error: { code, message: cartErrorText(code) }, ...extra };
 }
 
-function envOf(locals: App.Locals): Record<string, unknown> {
-  return ((locals as { __playgroundEnv?: Record<string, unknown> }).__playgroundEnv ?? process.env) as Record<string, unknown>;
-}
-
-export function isPlayground(locals: App.Locals): boolean {
-  return Boolean((locals as { __playgroundDb?: unknown }).__playgroundDb);
+/** Whether this request's store is a demo, which has a checkout of its own instead of the merchant's. */
+export function isDemoStore(locals: App.Locals): boolean {
+  return storeServices.resolve(locals).isDemoStore;
 }
 
 /** The store's configured web address is the authority, never the request's Host. */
 export function trustedStoreOrigin(ctx: Pick<ServerCartContext, "locals" | "url">): string {
-  const configured = envOf(ctx.locals).EMDASH_SITE_URL;
+  const configured = storeServices.resolve(ctx.locals).env.EMDASH_SITE_URL;
   try {
     if (typeof configured === "string" && configured) return new URL(configured).origin;
   } catch {
@@ -192,30 +177,78 @@ function unwrap(body: unknown): unknown {
     : body;
 }
 
-type CommerceAnswer =
+/** `otherVisitor`: the cart's order is another demo visitor's, so this browser needs a cart of its own. */
+type CommerceRefusal = Readonly<{ ok: false; code: string; message?: string; otherVisitor?: true }>;
+export type CommerceAnswer =
   | Readonly<{ ok: true; capability?: string; contactRequirements?: GuestCheckoutContactRequirements; reviewToken?: string; cart: ServerCart | null; checkout: GuestCheckoutProjection }>
-  | Readonly<{ ok: false; code: string; message?: string; playgroundBindingDenied?: true }>;
+  | CommerceRefusal;
 
-/** One in-process call to a Commerce guest route; the answer is size-bounded and validated like the old relay. */
+/** One call to a Commerce guest route, for a demo store's checkout to stand around. */
+export type CommerceCall = Readonly<{
+  route: "prepare" | "cart" | "start" | "addons";
+  /** The shopper's cart key, when the call has one. */
+  key: string | null;
+  send(): Promise<CommerceAnswer>;
+  /** The checkout of the same cart as it is now. Nothing is changed. */
+  readCheckout(): Promise<Readonly<{ ok: true; checkout: GuestCheckoutProjection }> | CommerceRefusal>;
+}>;
+
+/**
+ * A demo store's own checkout (StorefrontServices.demoCheckout). It takes test payments through Commerce's public start,
+ * and keeps each visitor's orders from the others. A merchant's checkout is @dinkuskit/host's and has none of this.
+ */
+export interface DemoCheckout {
+  /** Lets the demo's pages offer checkout, or null while the demo keeps it closed. */
+  admission(locals: App.Locals): GuestCheckoutAdmission;
+  /** What delivery costs, shown before checkout starts. */
+  shipping: Readonly<{ mode: "flat" | "free"; amount: Readonly<{ minor: string }> }>;
+  /** Names the visitor, so that what is remembered for one is never given to another, or "" when nobody can tell. */
+  visitor(ctx: ServerCartContext): string;
+  /** Stands around each call the visitor's cart makes to Commerce; `call.send` makes it. */
+  guard(ctx: ServerCartContext, call: CommerceCall): Promise<CommerceAnswer>;
+  /** Why the visitor may not start a checkout now, as a CART_ERROR_TEXT code, or null when they may. */
+  refuseStart(ctx: ServerCartContext): Promise<string | null>;
+}
+
+const UNAVAILABLE: CommerceRefusal = { ok: false, code: "UNAVAILABLE" };
+
+/** What Commerce answers to one request; the answer is size-bounded and validated like the old relay. */
+async function readAnswer(dispatch: () => Promise<unknown>, maxBytes: number) {
+  let raw: unknown;
+  try {
+    const text = JSON.stringify(await dispatch());
+    if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > maxBytes) return UNAVAILABLE;
+    raw = JSON.parse(text);
+  } catch {
+    return UNAVAILABLE;
+  }
+  const parsed = parseGuestCheckoutWireResult(raw);
+  if (!parsed) return UNAVAILABLE;
+  if (!parsed.ok) return { ok: false, code: parsed.error.code, message: parsed.error.message } as const;
+  return { ok: true, raw, parsed } as const;
+}
+
+/** One in-process call to a Commerce guest route. */
 async function callCommerce(
   ctx: ServerCartContext,
-  route: "prepare" | "cart" | "start" | "addons",
+  route: CommerceCall["route"],
   body: unknown,
   key: string | null,
 ): Promise<CommerceAnswer> {
   const runtime = ctx.locals.emdash as unknown as { handlePublicPluginApiRoute?: PublicDispatcher } | undefined;
   if (!runtime || typeof runtime.handlePublicPluginApiRoute !== "function" ||
       !canDispatchInstalledGuestCheckout({ runtime: runtime as never, request: ctx.request })) {
-    return { ok: false, code: "UNAVAILABLE" };
+    return UNAVAILABLE;
   }
   const origin = trustedStoreOrigin(ctx);
   // The add-ons door is private: only the store's own code, with nobody signed in, may use it
   // (commerce-addons-door-20261124). It runs exactly what the public start runs.
   const path = route === "addons" ? "checkout/addons/start" : `checkout/guest/${route}`;
+  const sendPublic = runtime.handlePublicPluginApiRoute.bind(runtime);
   const send = route === "addons"
     ? (id: string, method: string, at: string, request: Request) =>
       withStoreRuntime((store) => store.handlePluginApiRoute(id, method, at, request)).then((answer) => answer ?? { success: false, error: { code: "UNAVAILABLE" } })
-    : runtime.handlePublicPluginApiRoute.bind(runtime);
+    : sendPublic;
   const makeRequest = (targetPath: string, payload: unknown) =>
     new Request(new URL(`/_emdash/api/plugins/${COMMERCE_REGISTRY_RUNTIME_ID}/${targetPath}`, origin), {
       method: "POST",
@@ -228,126 +261,36 @@ async function callCommerce(
       },
       body: JSON.stringify(payload),
     });
-  const dispatch = () => send(COMMERCE_REGISTRY_RUNTIME_ID, "POST", path, makeRequest(path, body));
-  const playground = isPlayground(ctx.locals);
-  const isStart = route === "start" || route === "addons";
-  const sessionId = playground ? (playgroundSession(ctx) ?? "") : "";
-  const bindings = playground ? playgroundCheckoutBindingsFromLocals(ctx.locals) : undefined;
-  const env = playground ? envOf(ctx.locals) : undefined;
-  const cartId = playground && isStart ? cartKeyId(key) : null;
-  let startLease: PlaygroundCheckoutAttemptLease | null = null;
-  let canBindZeroDollar = false;
-  let priorAttemptId: string | null = null;
-  try {
-    if (playground && isStart) {
-      if (!bindings || !sessionId || !cartId || !key) {
-        return { ok: false, code: "UNAVAILABLE" };
-      }
-      try {
-        startLease = await bindings.reserve(playgroundCartStartLockKey(cartId), sessionId, playgroundNow(env));
-      } catch {
-        return { ok: false, code: "UNAVAILABLE" };
-      }
-      // Fail closed before touching Commerce when another start holds this cart's lease.
-      if (!startLease) {
-        return { ok: false, code: "UNAVAILABLE" };
-      }
-      let preParsed: ReturnType<typeof parseGuestCheckoutWireResult>;
-      try {
-        const preRaw = await visitorScope(ctx, () =>
-          runtime.handlePublicPluginApiRoute!(
-            COMMERCE_REGISTRY_RUNTIME_ID,
-            "POST",
-            "checkout/guest/cart",
-            makeRequest("checkout/guest/cart", {}),
-          ));
-        const preText = JSON.stringify(preRaw);
-        if (typeof preText !== "string" || new TextEncoder().encode(preText).byteLength > MAX_CHECKOUT_RESPONSE_BYTES) {
-          return { ok: false, code: "UNAVAILABLE" };
-        }
-        preParsed = parseGuestCheckoutWireResult(JSON.parse(preText));
-      } catch {
-        return { ok: false, code: "UNAVAILABLE" };
-      }
-      if (!preParsed) return { ok: false, code: "UNAVAILABLE" };
-      if (!preParsed.ok) return { ok: false, code: preParsed.error.code, message: preParsed.error.message };
-      // Refuse unauthorized terminal replays before invoking Commerce start.
-      if (!(await playgroundSeesCheckout(ctx, preParsed.checkout))) {
-        return { ok: false, code: "UNAVAILABLE" };
-      }
-      if (isFreshCheckoutStartState(preParsed.checkout)) {
-        canBindZeroDollar = true;
-        priorAttemptId = preParsed.checkout.attemptId;
-      }
-    }
-    let raw: unknown;
-    try {
-      raw = await visitorScope(ctx, dispatch);
-      const text = JSON.stringify(raw);
-      const maxBytes = route === "prepare" ? MAX_PREPARE_RESPONSE_BYTES : MAX_CHECKOUT_RESPONSE_BYTES;
-      if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > maxBytes) {
-        return { ok: false, code: "UNAVAILABLE" };
-      }
-      raw = JSON.parse(text);
-    } catch {
-      return { ok: false, code: "UNAVAILABLE" };
-    }
-    const parsed = parseGuestCheckoutWireResult(raw);
-    if (!parsed) return { ok: false, code: "UNAVAILABLE" };
-    if (!parsed.ok) return { ok: false, code: parsed.error.code, message: parsed.error.message };
-    const value = unwrap(raw) as { cart?: unknown };
-    const cart = value.cart === undefined ? null : parseCart(value.cart);
-    if (value.cart !== undefined && !cart) return { ok: false, code: "UNAVAILABLE" };
-    if (playground) {
-      if (
-        canBindZeroDollar &&
-        startLease &&
-        isZeroDollarCompletedCheckout(parsed.checkout) &&
-        parsed.checkout.attemptId &&
-        parsed.checkout.attemptId !== priorAttemptId
-      ) {
-        try {
-          if (await startLease.verify(() => playgroundNow(env))) {
-            await bindPlaygroundAttemptIfAbsent(parsed.checkout.attemptId, sessionId, bindings, env);
-          }
-        } catch {
-          return { ok: false, code: "UNAVAILABLE" };
-        }
-      }
-      if (!(await playgroundSeesCheckout(ctx, parsed.checkout))) {
-        return { ok: false, code: "UNAVAILABLE", playgroundBindingDenied: true };
-      }
-    }
-    return {
-      ok: true,
-      ...(parsed.capability ? { capability: parsed.capability.capability } : {}),
-      ...(parsed.contactRequirements ? { contactRequirements: parsed.contactRequirements } : {}),
-      ...(parsed.reviewToken ? { reviewToken: parsed.reviewToken } : {}),
-      cart,
-      checkout: parsed.checkout,
-    };
-  } finally {
-    if (startLease) await startLease.release().catch(() => {});
-  }
-}
-
-/** The playground's Payments calls carry the visitor's IP and session, as its plugin-route guard gives them. */
-function visitorScope<T>(ctx: ServerCartContext, run: () => Promise<T>): Promise<T> {
-  if (!isPlayground(ctx.locals) || !playgroundCheckoutConfigured(envOf(ctx.locals))) return run();
-  return withCheckoutVisitor(visitorIp(ctx.request) ?? "", playgroundSession(ctx) ?? "", run,
-    playgroundCheckoutBindingsFromLocals(ctx.locals));
-}
-
-/** A finished playground payment is shown only to the visitor session that started it. */
-async function playgroundSeesCheckout(ctx: ServerCartContext, checkout: GuestCheckoutProjection): Promise<boolean> {
-  const terminal = checkout.state === "paid" || checkout.order !== null;
-  if (!terminal) return true;
-  return Boolean(checkout.attemptId) && await playgroundAttemptBelongsToVisitor(
-    checkout.attemptId!,
-    playgroundSession(ctx) ?? "",
-    playgroundCheckoutBindingsFromLocals(ctx.locals),
-    envOf(ctx.locals),
-  );
+  const call: CommerceCall = {
+    route,
+    key,
+    async send() {
+      const answer = await readAnswer(() => send(COMMERCE_REGISTRY_RUNTIME_ID, "POST", path, makeRequest(path, body)),
+        route === "prepare" ? MAX_PREPARE_RESPONSE_BYTES : MAX_CHECKOUT_RESPONSE_BYTES);
+      if (!answer.ok) return answer;
+      const { parsed } = answer;
+      const value = unwrap(answer.raw) as { cart?: unknown };
+      const cart = value.cart === undefined ? null : parseCart(value.cart);
+      if (value.cart !== undefined && !cart) return UNAVAILABLE;
+      return {
+        ok: true,
+        ...(parsed.capability ? { capability: parsed.capability.capability } : {}),
+        ...(parsed.contactRequirements ? { contactRequirements: parsed.contactRequirements } : {}),
+        ...(parsed.reviewToken ? { reviewToken: parsed.reviewToken } : {}),
+        cart,
+        checkout: parsed.checkout,
+      };
+    },
+    async readCheckout() {
+      const cartPath = "checkout/guest/cart";
+      const answer = await readAnswer(() => sendPublic(COMMERCE_REGISTRY_RUNTIME_ID, "POST", cartPath, makeRequest(cartPath, {})), MAX_CHECKOUT_RESPONSE_BYTES);
+      return answer.ok ? { ok: true, checkout: answer.parsed.checkout } : answer;
+    },
+  };
+  const { isDemoStore: demo, demoCheckout } = storeServices.resolve(ctx.locals);
+  if (!demo) return call.send();
+  // A demo without its guard could show one visitor another's order.
+  return demoCheckout ? demoCheckout.guard(ctx, call) : UNAVAILABLE;
 }
 
 function emptyCart(): ServerCart {
@@ -422,11 +365,10 @@ export function resetContactRequirementsCacheForTest(): void {
 
 function contactRequirementsCacheKey(ctx: ServerCartContext): string | null {
   const origin = trustedStoreOrigin(ctx);
-  if (isPlayground(ctx.locals)) {
-    const session = playgroundSession(ctx) ?? "";
-    return session ? `playground:${origin}:${session}` : null;
-  }
-  return `store:${origin}`;
+  const { isDemoStore: demo, demoCheckout } = storeServices.resolve(ctx.locals);
+  if (!demo) return `store:${origin}`;
+  const visitor = demoCheckout?.visitor(ctx);
+  return visitor ? `demo:${origin}:${visitor}` : null;
 }
 
 function readContactRequirementsCache(ctx: ServerCartContext, now = Date.now()): GuestCheckoutContactRequirements | null {
@@ -587,7 +529,7 @@ export async function changeServerCart(
       const read = await callCommerce(ctx, "cart", {}, key);
       if (read.ok && read.checkout.state === "paid") key = null;
       else if (read.ok) current = read.cart ?? emptyCart();
-      else if (read.code === "CAPABILITY_DENIED" || read.playgroundBindingDenied) key = null;
+      else if (read.code === "CAPABILITY_DENIED" || read.otherVisitor) key = null;
       else return failure(read.code);
     }
     if (!key) {
@@ -628,7 +570,7 @@ export async function changeServerCart(
     if (!answer.ok && answer.code === "CONTENTION" && options.version === undefined && tries === 0) continue;
     // Held by a checkout that may be over by now: its payment page can run out or be paid without Commerce having heard.
     let refusal = answer.ok ? null : answer.code;
-    if (refusal === "CHECKOUT_FROZEN" && tries === 0 && !isPlayground(ctx.locals)) {
+    if (refusal === "CHECKOUT_FROZEN" && tries === 0 && !isDemoStore(ctx.locals)) {
       const { status } = await settleCart(ctx, key);
       if (status === "ended" || status === "paid") {
         if (options.version === undefined) continue;
@@ -731,11 +673,8 @@ export async function startPlaygroundCheckout(
 ): Promise<ServerCartResult> {
   const key = readCartKey(ctx.cookies);
   if (!key) return failure("NO_CART");
-  if (isPlayground(ctx.locals) && playgroundCheckoutConfigured(envOf(ctx.locals))) {
-    if (!visitorIp(ctx.request)) return failure("UNAVAILABLE");
-    const limiter = (ctx.locals as { __playgroundCheckoutLimiter?: unknown }).__playgroundCheckoutLimiter;
-    if (await checkoutLimited(ctx.request, limiter)) return failure("RATE_LIMITED");
-  }
+  const refusal = await storeServices.resolve(ctx.locals).demoCheckout?.refuseStart(ctx);
+  if (refusal) return failure(refusal);
   // With a coupon's or Tax's answer, checkout starts through Commerce's add-ons door, which checks every line's price
   // again, and that a tax answer priced the order's own address.
   const answer = await callCommerce(ctx, addons.length ? "addons" : "start", checkoutRequest(contact, news, addons, reviewToken), key);
@@ -777,7 +716,7 @@ export async function pickUpServerCart(ctx: ServerCartContext, id: string, secre
     if (JSON.stringify(mine.cart?.lines) === JSON.stringify(lines) || ctx.cookies.get(CART_LINK_COOKIE)?.value === tag) return null;
     // The shopper comes back from an open payment to the order behind this key.
     if (mine.checkout.attemptId !== null && mine.checkout.state !== "paid" && mine.checkout.state !== "released-retry") return "CHECKOUT_FROZEN";
-  } else if (mine && mine.code !== "CAPABILITY_DENIED" && !mine.playgroundBindingDenied) {
+  } else if (mine && mine.code !== "CAPABILITY_DENIED" && !mine.otherVisitor) {
     // A cart that can't be read just now may still be the shopper's.
     return mine.code;
   }
@@ -986,7 +925,7 @@ export function wantsJson(request: Request, url: URL): boolean {
 }
 
 /** The cart as the page script and agents read it. */
-export function cartJson(result: ServerCartResult, playground = false) {
+export function cartJson(result: ServerCartResult, demoStore = false) {
   const cart = result.cart ?? emptyCart();
   const { attemptId = null, state = null } = result.checkout ?? {};
   const open = attemptId !== null && state !== "released-retry" && state !== "paid";
@@ -998,7 +937,7 @@ export function cartJson(result: ServerCartResult, playground = false) {
         state: result.checkout.state,
         open,
         // The store's own page goes on to the payment: a provider's address may have run out by now.
-        continueUrl: playground ? result.checkout.redirectUrl : open ? "/checkout" : null,
+        continueUrl: demoStore ? result.checkout.redirectUrl : open ? "/checkout" : null,
       },
     } : {}),
     ...(result.ok ? {} : { error: result.error }),

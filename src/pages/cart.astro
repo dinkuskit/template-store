@@ -5,29 +5,21 @@ import { GuestCart } from "../features/guest-cart/ui.ts";
 import { loadServerCartPage } from "../features/guest-cart/server-view.js";
 import { acquireCheckoutAdmission } from "../features/guest-cart/host-checkout.js";
 import { STORE_TITLE, readStorefrontProfile } from "../features/store-shell/index.js";
-import SandboxCheckoutNotice from "../features/playground-checkout/SandboxCheckoutNotice.astro";
-import { isCheckoutEnabled, playgroundCheckoutAdmission, showsSandboxCheckoutNotice } from "../features/playground-checkout/index.js";
-import { playgroundCheckoutConfigured, playgroundEnvOf } from "../features/playground-checkout/payments-port.js";
-import { isDemoCatalogProfile } from "../features/playground/demo-products.js";
+import TestCheckoutNotice from "../features/guest-cart/TestCheckoutNotice.astro";
+import { storeServices } from "../features/store-host/services.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
 import "../features/store-shell/global.css";
 
 const profile = readStorefrontProfile();
 Astro.response.headers.set("Cache-Control", "no-store");
 const checkoutAdmission = await acquireCheckoutAdmission(Astro).catch(() => null);
-const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
-const gate = { profile, isPlayground, isDemo: isDemoCatalogProfile(), checkoutEnabled: isCheckoutEnabled() };
-const sandboxCheckout = showsSandboxCheckoutNotice(gate);
+const { testCheckoutNotice } = storeServices.resolve(Astro.locals);
 const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
-// Only a configured playground session admits checkout; everything else stays closed.
-const playgroundAdmission = playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)));
-const effectiveAdmission = playgroundAdmission ?? checkoutAdmission;
-const cartAdmission = playgroundAdmission ?? (isPlayground ? undefined : checkoutAdmission ?? undefined);
 // Read here, not inside the cart component: reading the cart may correct the cart cookies, which only the page's
 // own frontmatter can still do once the response starts streaming.
 const cartPage = await loadServerCartPage(
   { locals: Astro.locals, request: Astro.request, url: Astro.url, cookies: Astro.cookies },
-  Boolean(cartAdmission),
+  Boolean(checkoutAdmission),
 );
 ---
 <!doctype html>
@@ -38,11 +30,11 @@ const cartPage = await loadServerCartPage(
     <title>Cart | {STORE_TITLE}</title>
   </head>
   <body data-storefront-profile={profile}>
-    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(Boolean(effectiveAdmission))} role="status">{storeBannerText(Boolean(effectiveAdmission))}</div>}
+    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(Boolean(checkoutAdmission))} role="status">{storeBannerText(Boolean(checkoutAdmission))}</div>}
     <StoreHeader profile={profile} />
     <main id="main-content" tabindex="-1">
-      {sandboxCheckout && <SandboxCheckoutNotice />}
-      <GuestCart checkoutAdmission={cartAdmission} page={cartPage} />
+      {testCheckoutNotice && <TestCheckoutNotice notice={testCheckoutNotice} />}
+      <GuestCart checkoutAdmission={checkoutAdmission ?? undefined} page={cartPage} />
     </main>
     <StoreFooter profile={profile} />
   </body>

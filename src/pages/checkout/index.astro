@@ -4,11 +4,8 @@ import StoreHeader from "../../features/store-shell/StoreHeader.astro";
 import { GuestCheckout } from "../../features/guest-cart/ui.ts";
 import { acquireCheckoutAdmission, continueServerCheckout, leaveReplacedCart, startServerCheckout } from "../../features/guest-cart/host-checkout.js";
 import { STORE_TITLE, readStorefrontProfile } from "../../features/store-shell/index.js";
-import SandboxCheckoutNotice from "../../features/playground-checkout/SandboxCheckoutNotice.astro";
-import { isCheckoutEnabled, playgroundCheckoutAdmission, showsSandboxCheckoutNotice } from "../../features/playground-checkout/index.js";
-import { playgroundCheckoutConfigured, playgroundEnvOf } from "../../features/playground-checkout/payments-port.js";
-import { isDemoCatalogProfile } from "../../features/playground/demo-products.js";
-import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../../features/playground/flat-rate-shipping.js";
+import TestCheckoutNotice from "../../features/guest-cart/TestCheckoutNotice.astro";
+import { storeServices } from "../../features/store-host/services.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { loadGuestCheckoutSsrData, loadServerCartPage, reviewError } from "../../features/guest-cart/server-view.js";
 import { cartErrorText, checkoutStartError, readBoundedForm, readContactForm, releaseUnpaidCoupons, sameStoreRequest, seeOther, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
@@ -19,26 +16,21 @@ import "../../features/store-shell/global.css";
 
 const profile = readStorefrontProfile();
 Astro.response.headers.set("Cache-Control", "no-store");
-const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
-const gate = { profile, isPlayground, isDemo: isDemoCatalogProfile(), checkoutEnabled: isCheckoutEnabled() };
-const sandboxCheckout = showsSandboxCheckoutNotice(gate);
+const { isDemoStore, demoCheckout, testCheckoutNotice } = storeServices.resolve(Astro.locals);
 const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
-// Only a configured playground session admits checkout; everything else stays closed.
-const playgroundAdmission = playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)));
-// The playground shows its flat rate before checkout starts; elsewhere Commerce prices shipping when checkout
+// A demo store shows its flat rate before checkout starts; elsewhere Commerce prices shipping when checkout
 // starts (Commerce keeps no policy records: GrillTrack policy-pages-content-20261031).
-const shipping = isPlayground ? PLAYGROUND_FLAT_RATE_SHIPPING : null;
+const shipping = demoCheckout?.shipping ?? null;
 const shippingMode = shipping?.mode === "flat" || shipping?.mode === "free" ? shipping.mode : null;
 const shippingMinor = shipping?.amount?.minor ?? null;
 const cartContext = { locals: Astro.locals, request: Astro.request, url: Astro.url, cookies: Astro.cookies };
 const ssr = await loadGuestCheckoutSsrData({
   cartContext,
-  playgroundAdmission,
   couponsOff: COUPONS_OFF,
   loadAdmission: () => acquireCheckoutAdmission(cartContext).catch(() => null),
-  loadCouponBox: () => couponBoxOn(isPlayground),
+  loadCouponBox: () => couponBoxOn(isDemoStore),
 });
-const { checkoutAdmission, effectiveAdmission, admitted, contactRequirements } = ssr;
+const { checkoutAdmission, admitted, contactRequirements } = ssr;
 let page = ssr.page;
 let values: ContactFormValues | null = null;
 let error: ContactFieldError | { field: null; message: string } | null = null;
@@ -54,7 +46,7 @@ if (Astro.request.method === "POST") {
   // Always parse the posted coupon fields, even while Coupons is unavailable: a code the shopper already
   // applied must never drop into a full-price checkout (template-store#286).
   const typed = form ? readCouponForm(form) : null;
-  const intent = isPlayground ? null : form?.get("intent");
+  const intent = isDemoStore ? null : form?.get("intent");
   if (form && intent === "new-cart") {
     await leaveReplacedCart(cartContext, form.get("cart"));
     return seeOther("/cart");
@@ -159,12 +151,12 @@ if (Astro.request.method === "POST") {
     <title>Checkout | {STORE_TITLE}</title>
   </head>
   <body data-storefront-profile={profile}>
-    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(Boolean(effectiveAdmission))} role="status">{storeBannerText(Boolean(effectiveAdmission))}</div>}
+    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(admitted)} role="status">{storeBannerText(admitted)}</div>}
     <StoreHeader profile={profile} />
     <main id="main-content" tabindex="-1">
-      {sandboxCheckout && <SandboxCheckoutNotice />}
+      {testCheckoutNotice && <TestCheckoutNotice notice={testCheckoutNotice} />}
       <GuestCheckout
-        checkoutAdmission={playgroundAdmission ?? (isPlayground ? undefined : checkoutAdmission ?? undefined)}
+        checkoutAdmission={checkoutAdmission ?? undefined}
         shippingMode={shippingMode}
         shippingMinor={shippingMinor}
         phoneMode={contactRequirements.phoneMode}

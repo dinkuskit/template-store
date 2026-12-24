@@ -50,7 +50,8 @@ if [ "$*" = "$FAIL_AT" ]; then exit 9; fi
     "pnpm prepare:sources",
     `node --test ${globSync("tests/workflows/*.test.mjs").sort().join(" ")}`,
     "pnpm exec vitest run --project store --project host-unit",
-    "node scripts/check-features.mjs", "node scripts/check-worktree-text.mjs", "node scripts/verify-media-mapping.mjs",
+    "node scripts/check-features.mjs", "node scripts/check-import-boundaries.mjs", "node scripts/check-worktree-text.mjs",
+    "node scripts/verify-media-mapping.mjs",
     "git diff --check",
   ];
   const runtime = ["pnpm exec vitest run --project runtime"];
