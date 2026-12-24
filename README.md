@@ -54,7 +54,7 @@ not as merchant products. Production readiness remains a release gate.
 
 ## Separate integration demonstrations
 
-Run `DINKUS_STOREFRONT_PROFILE=proof pnpm dev` to view the demonstrations.
+Run `DINKUS_STOREFRONT_PROFILE=proof pnpm exec astro dev --config apps/proof/astro.config.mjs` from the repository root to load the proof overlay and view the demonstrations (including `/proof`).
 The default profile keeps them off the home and excludes connected fixture
 products from collection and product routes. This remains a native source pilot.
 
@@ -185,9 +185,9 @@ and `starter/package.json`, run `pnpm install` and `pnpm starter:lock`, and depl
 the admin.
 
 `pnpm dev` runs in `starter/`, and keeps the store in `starter/.artifacts/dev` between runs. Only
-`pnpm dev:reset` deletes it. A store you kept in the old `.artifacts/dev` opens again once you move that folder there.
+`pnpm dev:reset` deletes it. To relocate an existing checkout from the old root layout, back up both `.artifacts/dev` (database and uploads) and `.env` (including the existing `EMDASH_ENCRYPTION_KEY`, `EMDASH_SITE_URL`, and `DINKUS_EMAIL_FROM`) before starting the store, then move or copy them to `starter/.artifacts/dev` and `starter/.env` without generating a replacement `EMDASH_ENCRYPTION_KEY` (encrypted plugin settings in the moved database require the original key).
 
-`.env` may hold `DINKUS_STOREFRONT_PROFILE`, `EMDASH_SITE_URL` and
+`starter/.env` may hold `DINKUS_STOREFRONT_PROFILE`, `EMDASH_SITE_URL` and
 `DINKUS_EMAIL_FROM` beside `EMDASH_ENCRYPTION_KEY`. A value already set in the
 shell wins, and `pnpm run deploy` takes these from `starter/wrangler.jsonc` instead.
 
