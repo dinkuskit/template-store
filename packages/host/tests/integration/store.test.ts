@@ -411,6 +411,34 @@ describe("paying with Stripe", () => {
     expect(await store.ledger().then((rows) => rows.filter((row) => "orderId" in started && row.orderId === started.orderId))).toEqual([]);
   });
 
+  test("a cart that changed since the shopper was shown it buys nothing, not even for $0, until they are shown it again", async () => {
+    const price = (id: string, minor: string) => store.product(id, { price: minor, fulfillment: "digital" });
+    for (const [id, minor] of [["east-map", "0"], ["west-map", "0"], ["route-guide", "900"]] as const) await price(id, minor);
+    type Save = (...items: string[]) => Promise<unknown>;
+    const changes: Array<[string, string[], (save: Save) => Promise<unknown>, string[]]> = [
+      ["another tab removes the only paid item", ["east-map", "route-guide"], (save) => save("east-map"), ["east-map"]],
+      ["another tab swaps one free item for another", ["east-map"], (save) => save("west-map"), ["west-map"]],
+      ["the store makes the item free", ["route-guide"], () => price("route-guide", "0"), ["route-guide"]],
+    ];
+    for (const [name, shown, change, bought] of changes) {
+      const cartKey = await store.cart(shown[0]!), read = () => store.readCart(cartKey);
+      const save: Save = async (...items) => store.post("commerce", "checkout/guest/cart",
+        { version: (await read()).cart.version, lines: items.map((catalogItemId) => ({ catalogItemId, quantity: 1 })) }, { headers: { "x-commerce-guest-capability": cartKey } });
+      const pay = (reviewToken: string) => host.startCheckout({ cartKey, checkout: { contact: { email: CONTACT.email, billing: CONTACT.billing }, reviewToken }, ...urls });
+      const made = async () => [(await store.orders()).length, stripe.sessions.size];
+
+      await save(...shown);
+      const { reviewToken } = await read(), [orders, pages] = await made();
+      await change(save);
+      expect(await pay(reviewToken), name).toMatchObject({ status: "refused", code: "REVIEWED_CART_MISMATCH" });
+      expect((await read()).checkout.attemptId, name).toBeNull();
+      expect(await made(), name).toEqual([orders, pages]);
+
+      expect(await pay((await read()).reviewToken), name).toMatchObject({ status: "paid", checkout: { order: { lines: bought.map((catalogItemId) => ({ catalogItemId })) } } });
+      expect(await made(), name).toEqual([orders! + 1, pages]);
+    }
+  });
+
   test("a cart Commerce refuses comes back with its words for the shopper", async () => {
     const cartKey = await store.cart("mug");
     expect(await host.startCheckout({ cartKey, checkout: { contact: { email: "not an address" } }, ...urls })).toMatchObject({ status: "refused", code: "INVALID_CART" });

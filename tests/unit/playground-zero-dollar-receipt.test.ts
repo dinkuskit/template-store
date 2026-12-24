@@ -32,6 +32,7 @@ import {
   startPlaygroundCheckout,
   type ServerCartContext,
 } from "../../src/features/guest-cart/server-cart.js";
+import { startServerCheckout } from "../../src/features/guest-cart/host-checkout.js";
 import { loadCheckoutReturn } from "../../src/features/guest-cart/server-return.js";
 import {
   ZERO_DOLLAR_BINDING_TTL_MS,
@@ -542,6 +543,25 @@ describe("Real @dinkuskit/commerce Playground zero-dollar authority chain", () =
         contact,
       ),
     ).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  });
+
+  it("places a $0 order only for the cart the visitor was shown (template-store#287)", async () => {
+    const jar = fakeCookies({ emdash_playground: "visitor-a" });
+    const visit = () => makePlaygroundContext({ sessionId: "visitor-a", jar, bindings: storeA, dispatch: harness.dispatch });
+    const shown = async () => {
+      const read = await readServerCart(visit());
+      if (!read.ok || !read.reviewToken) throw new Error("Commerce gave the cart no review token");
+      return read.reviewToken;
+    };
+    await addToServerCart(visit(), { catalogItemId: harness.freeItemId, quantity: 1 });
+    const first = await shown();
+    // Another tab adds a second one. The total is $0.00 as before.
+    await addToServerCart(visit(), { catalogItemId: harness.freeItemId, quantity: 1 });
+    expect(await startServerCheckout(visit(), contact, { reviewToken: first, held: null })).toMatchObject({ ok: false, error: { code: "REVIEWED_CART_MISMATCH" } });
+    expect(await readServerCart(visit())).toMatchObject({ ok: true, cart: { itemCount: 2 }, checkout: { attemptId: null } });
+
+    expect(await startServerCheckout(visit(), contact, { reviewToken: await shown(), held: null })).toEqual({ ok: true, location: "/checkout/success" });
+    expect(paymentsUpstream).not.toHaveBeenCalled();
   });
 
   it("refuses Visitor B replaying a completed-but-unbound real Commerce $0 order on both server-cart and middleware", async () => {

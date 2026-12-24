@@ -57,9 +57,13 @@ export function blockCouponPay(
 
 /**
  * Asks Coupons about the codes for this cart. With `hold`, as checkout starts, each code that applies holds a use
- * for this cart and the answer goes to Commerce; `ok` is false when a code was refused, a collection check was
- * incomplete, or Coupons did not answer, so checkout waits for the shopper. A positive match is kept even when a
+ * and the answer goes to Commerce; `ok` is false when a code was refused, a collection check was incomplete, or
+ * Coupons did not answer, so checkout waits for the shopper and nothing stays held. A positive match is kept even when a
  * line's collections were cut to the wire cap, because the collection that matched was among the slugs sent.
+ *
+ * `held` is the name the uses are held under. Coupons can release only everything held for one `cart` value, so every
+ * Pay gets a value of its own, even the same form sent twice: what one gives back is never what another pays with
+ * (template-store#282).
  */
 export async function checkCoupons(
   ctx: ServerCartContext,
@@ -67,15 +71,11 @@ export async function checkCoupons(
   codes: readonly string[],
   email: string | undefined,
   hold: boolean,
-): Promise<Readonly<{ box: CouponBox; answer: AddonAnswer | null; ok: boolean }>> {
+): Promise<Readonly<{ box: CouponBox; answer: AddonAnswer | null; ok: boolean; held: string | null }>> {
   const origin = trustedStoreOrigin(ctx);
-  // Only a cart key Commerce just accepted names a cart here, so a foreign or revoked key cannot hold or release uses.
+  // Only a cart key Commerce just accepted names a cart here, so a foreign or revoked key cannot hold uses.
   const cart = page.result.ok ? cartKeyId(readCartKey(ctx.cookies)) : null;
-  if (!cart) return { box: { ...COUPONS_OFF, on: true }, answer: null, ok: !codes.length };
-  if (!codes.length) {
-    if (hold) await releaseCoupons(origin, cart);
-    return { box: { ...COUPONS_OFF, on: true }, answer: null, ok: true };
-  }
+  if (!cart || !codes.length) return { box: { ...COUPONS_OFF, on: true }, answer: null, ok: !codes.length, held: null };
   const lines = await couponLines(page, { runtime: ctx.locals.emdash as never, request: ctx.request });
   const truncated = lines?.filter((line) => line.truncatedCategories).map((line) => line.item) ?? [];
   if (truncated.length) {
@@ -83,20 +83,29 @@ export async function checkCoupons(
       items: truncated, limit: COUPON_LINE_CATEGORIES_MAX, truncatedCategories: true,
     });
   }
+  const name = hold ? `${cart}.${crypto.randomUUID()}` : null;
   const asked = lines ? await askCoupons(origin, {
-    cart,
+    cart: name ?? cart,
     ...(visitorIp(ctx.request) ? { connection: visitorIp(ctx.request)! } : {}),
     ...(email ? { email } : {}),
     codes,
     lines,
     hold,
   }) : null;
-  if (!asked) return { box: { ...COUPONS_OFF, on: true, codes, message: UNAVAILABLE }, answer: null, ok: false };
+  if (!asked) {
+    // Coupons may hold the uses all the same, when only its answer got lost.
+    if (name && lines) await releaseCoupons(origin, name);
+    return { box: { ...COUPONS_OFF, on: true, codes, message: UNAVAILABLE }, answer: null, ok: false, held: null };
+  }
   const results = resultsForShopper(asked.codes, truncated.length > 0);
   const applied = results.filter((result) => result.ok);
   const incomplete = results.some((result) => !result.ok && result.reason === INCOMPLETE_COLLECTION_MEMBERSHIP);
   const otherRefusal = results.some((result) => !result.ok && result.reason !== INCOMPLETE_COLLECTION_MEMBERSHIP);
   const discount = applied.reduce((sum, result) => sum + BigInt(result.ok ? result.off : "0"), 0n);
+  // Every code asked has its own result, every one applies, and an applying code comes with the answer Commerce
+  // prices: anything less waits for the shopper rather than starting checkout without the discount shown.
+  const ok = results.length === codes.length && applied.length === codes.length && (!applied.length || asked.answer !== null);
+  if (name && !ok && asked.answer) await releaseCoupons(origin, name);
   return {
     box: {
       on: true,
@@ -107,9 +116,8 @@ export async function checkCoupons(
       message: incomplete && !otherRefusal ? INCOMPLETE_COLLECTION_MESSAGE : null,
     },
     answer: asked.answer,
-    // Every code asked has its own result, every one applies, and an applying code comes with the answer Commerce
-    // prices: anything less waits for the shopper rather than starting checkout without the discount shown.
-    ok: results.length === codes.length && applied.length === codes.length && (!applied.length || asked.answer !== null),
+    ok,
+    held: ok ? name : null,
   };
 }
 
