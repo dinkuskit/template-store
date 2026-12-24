@@ -40,33 +40,85 @@ This repository does not change a store's live Cloudflare Access applications.
 
 ## Rule
 
-These rules are for a store that keeps `/_emdash*` behind Cloudflare Access. If Access covers the whole hostname, the two
-payment notice addresses above need an exact `POST` bypass each, or Stripe and Authorize.net can't reach the store. If your
-order emails show a logo, `/_emdash/api/plugins/r_u4r5iuhb2q7onxac/logo` needs an exact `GET` bypass too: a customer's mail
-app fetches it. The checklist below covers Commerce and Payments, not Email.
+**You need these rules only if you put Cloudflare Access in front of `/_emdash*`.** EmDash's own sign-in already lets
+visitors reach the public addresses below, and keeps everything else for signed-in people. Access works before EmDash
+does: it sends every visitor it doesn't know to its own login page (a `302`), including DinkusKit.com, a customer's mail
+app and a shopper's browser. So each public address your store uses needs an Access application of its own, with a
+**Bypass** policy.
 
-1. With `PAYMENTS_UNAVAILABLE=1` (the shipping default), keep all of
-   `/_emdash*` behind Access. There are no exceptions, and nothing needs to be
-   generated. The generator proves this mode: `--checkout=off` always emits
-   `bypasses: []`.
-2. When checkout is enabled, add only the exact routes marked `public` by the
-   **installed** Commerce and Payments artifacts (the Commerce shopper cart,
-   checkout and order-status routes). Payments has no public plugin route: its provider
-   notices arrive at the store's own `/webhooks/payments/` addresses. Never create a plugin-wide exception: no trailing
-   wildcard under the plugins prefix, and no trailing wildcard under a single
-   named plugin either. One bypass per exact path, nothing else.
+If Access covers the whole hostname, the two payment notice addresses above need an exact `POST` bypass each as well, or
+Stripe and Authorize.net can't reach the store.
+
+### For checkout
+
+Add these when checkout is on. With `PAYMENTS_UNAVAILABLE=1` (the shipping default) add none of them; `--checkout=off`
+always gives `bypasses: []`.
+
+| Plugin | Method | Exact path |
+| --- | --- | --- |
+| Commerce | `GET` | `/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public` |
+| Commerce | `GET` | `/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public/item` |
+| Commerce | `POST` | `/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/cart` |
+| Commerce | `POST` | `/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/prepare` |
+| Commerce | `GET` | `/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/readiness` |
+| Commerce | `POST` | `/_emdash/api/plugins/r_gshdrqaldna3r7sn/orders/lookup` |
+
+The store's own pages ask Commerce inside the Worker, so shoppers can browse, pay and look up an order without these.
+They let in callers from outside, such as a shopping agent following the store's `/agents.md`.
+
+Commerce also declares `checkout/guest/start` public. The store's Worker refuses it, so it needs no bypass: checkout
+starts only on `/checkout`.
+
+### For a feature you use
+
+Add one of these only if the last column is true for your store, whether checkout is on or off.
+
+| For | Method | Path | Add it if |
+| --- | --- | --- | --- |
+| DinkusKit Ship | `GET` | `/_emdash/api/plugins/r_ehdlg5cxkb3ffqvr/store-proof` | You installed Ship. DinkusKit.com reads it when you press **Connect**, so Connect fails without it. |
+| DinkusKit Email | `GET` | `/_emdash/api/plugins/r_u4r5iuhb2q7onxac/logo` | Your store emails show a logo. The customer's mail app loads it. |
+| Uploaded pictures | `GET` | `/_emdash/api/media/file/*` | Your store shows pictures from the Media library. Product pages and feeds link to them here; the smaller sizes from `/_image` are outside `/_emdash`. |
+| Instant search | `GET` | `/_emdash/api/search` | You want results to drop down while a shopper types. The `/search` page works without it. |
+
+### DinkusKit Payments, and older releases
+
+The Payments this store runs has no public plugin route, so it needs no bypass here. Its provider notices arrive at the
+store's own `/webhooks/payments/` addresses. A store that runs an older release needs that release's extra route:
+
+| Release | Method | Exact path | Why |
+| --- | --- | --- | --- |
+| Payments 0.6 | `GET` | `/_emdash/api/plugins/r_3brsc2on3bu673rn/store-proof` | DinkusKit.com reads it when you press **Connect**. |
+| Commerce 0.9 | `GET` | `/_emdash/api/plugins/r_gshdrqaldna3r7sn/store-proof` | DinkusKit.com reads it when you press **Connect**. |
+
+### Entering them in Cloudflare
+
+- Make one Access application per path. Zero Trust's **Path** box puts in the first `/` itself, so paste the path without it.
+- Access matches a path, not a method. The method above is what the address answers.
+- A more specific path wins over a broader one, and a path with no rule of its own takes the rule of the path above it
+  ([Cloudflare: application paths](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/)).
+  So the `/_emdash/api/search` bypass also opens search's admin addresses under it at the edge. EmDash still asks for
+  sign-in there. To keep them behind Access too, add an application for `/_emdash/api/search/*` with your usual policy.
+- Never bypass a whole plugin: no trailing wildcard under the plugins prefix, and none under a single named plugin. That
+  would open its admin routes at the edge.
+- Keep everything else behind Access: `/_emdash/admin`, sign-in and setup, content, schema, settings, and
+  `/_emdash/api/dinkus/health`, which only an Administrator may read.
 
 ## Generating the exact bypass checklist
 
 ```sh
-# Checkout off: zero bypasses.
+pnpm access:bypasses   # the whole list above, from the plugins themselves
+# Checkout off: zero checkout bypasses.
 node scripts/verify-access-routes.mjs --checkout=off
 # Checkout on, from installed-artifact route manifests (deterministic, sorted):
 node scripts/verify-access-routes.mjs --checkout=on \
   --commerce-manifest=path/to/commerce-route-manifest.json \
   --payments-manifest=path/to/payments-route-manifest.json
-pnpm access:bypasses   # human checklist for both modes
 ```
+
+`pnpm access:bypasses` reads Commerce, Payments and Email from the installed npm packages. A store doesn't come with
+Ship, so its routes are read from the Registry release `package.json` pins, which the command packs first. In the JSON,
+`bypasses` holds the checkout routes and `conditional` the ones for a feature you use. If Ship's release has not been
+packed, the output says so and `--check` fails.
 
 Each manifest route is `{ "path", "public", "method" | "methods", "surface",
 "auth" }`. The shared policy in `scripts/lib/access-policy.mjs` treats
@@ -103,15 +155,20 @@ The sitemap check compares each listed URL with the response at that exact
 URL. Linked product views such as older review pages are still checked for
 Product structured data, but cannot replace the sitemap-listed response.
 
+Run it after EmDash's **Settings > General > Go live**. A new store starts in
+staging, where every page asks search engines to stay away, so `verify-site`
+reports the products and categories its sitemap lists as noindex failures.
+
 With `--check-access`, `verify-site` probes `/_emdash/api/plugins/__probe__`,
 pinned Commerce and Payments admin routes, and every installed or policy plugin
-route that is not an allowlisted exact public path, including when checkout is
+route that is not an allowlisted exact public path (Ship's and Email's private routes included), including when checkout is
 off and the bypass list is empty. A bypass of a plugin-wide prefix therefore
 fails even if the sentinel path stays protected. Protected probes must be
 Access-protected (`302` to `https://*.cloudflareaccess.com` or a Cloudflare
 Access `403` proven by Access headers or a Cloudflare Access HTML block page; a
 bare or Worker JSON `403` fails closed), and allowlisted public routes must
-reach the Worker without `5xx` edge/server errors. Policies with
+reach the Worker without `5xx` edge/server errors. The routes in `conditional`
+are not checked either way, since a store may rightly leave each out. Policies with
 `deploymentReady: false` are refused before any request. Without
 `--check-access` the check is `SKIP`, so loopback preview runs stay valid.
 
@@ -134,20 +191,10 @@ runs, and binds it to that package's version, bytes and digest. It reports
 `authority.kind: "installed-manifest"`. A store that installs another Commerce
 from the Registry needs that one's manifest instead.
 
-Routes of the current release:
+The script fails if the package declares a route without saying whether it is
+public. A workflow test keeps the tables under [Rule](#rule) the same as the
+script's list.
 
-   - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public` (`GET`)
-   - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog/public/item` (`GET`)
-   - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/prepare` (`POST`)
-   - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/cart` (`POST`)
-   - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/readiness` (`GET`)
-   - `/_emdash/api/plugins/r_gshdrqaldna3r7sn/orders/lookup` (`POST`)
-
-   Commerce also declares `checkout/guest/start` public. The store's Worker
-   refuses it, so it needs no bypass: checkout starts only on `/checkout`.
-
-   The list above is only a review snapshot. The script fails if the package
-   declares a route without saying whether it is public.
 Payments publishes no public plugin route. Its provider notices arrive at the
 store's own `/webhooks/payments/stripe` and `/webhooks/payments/authorize-net`,
 outside `/_emdash`. A route manifest for them can go through the same checker:
@@ -163,10 +210,11 @@ Each manifest route is
 The checker treats the manifest as untrusted: a public route becomes a bypass
 only when its path is one exact literal path (no `*`, `{...}`, `<...>`, query or
 trailing slash), it names explicit HTTP methods, a `registry` route sits under
-one named plugin, and a public Payments route belongs to `dinkus-payments`.
+one named plugin, and a public Payments route belongs to Payments.
 Hosted Payments routes are limited to those two addresses and to the hosted
 service's `/webhooks/stripe` and `/webhooks/authorize-net/<site-id>`. Every
-public Payments route must declare exactly `auth: "provider-signature"`.
+public Payments route must declare exactly `auth: "provider-signature"`, except
+the read-only `GET` `store-proof` of Payments 0.6.
 Anything else is listed as refused and fails `--check`.
 
 ### Previewing a Commerce checkout (not deployment authority)
