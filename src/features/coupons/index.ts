@@ -108,7 +108,7 @@ export type AddonAnswer = Readonly<{ from: string; ref?: string; codes: readonly
 export type CouponAnswer = Readonly<{ codes: readonly CouponResult[]; answer: AddonAnswer | null }>;
 
 export type CouponAsk = Readonly<{
-  /** The cart key's public half; Coupons keeps only a hash of it. */
+  /** The cart key's public half, or the name a Pay holds its uses under (`holdName`); Coupons keeps only a hash of it. */
   cart: string;
   connection?: string;
   email?: string;
@@ -195,7 +195,17 @@ export function readCouponForm(form: FormData): Readonly<{ codes: string[]; appl
   return { codes, applying: form.get("intent") === "apply" || removed.length > 0, draft: removed ? typed.slice(0, COUPON_CODE_MAX) : "" };
 }
 
-/** Gives a cart's held uses back: checkout starts with no code, or ended with nothing to pay. Holds lapse on their own after an hour. */
+/**
+ * The name one Pay holds its uses under. Coupons knows a hold only by the `cart` it was asked for, so with a name of its
+ * own a Pay that comes to nothing gives back what it held itself, never what another Pay for the same cart holds
+ * (template-store#282). `pay` is everything the shopper sent: the same form sent twice is one Pay.
+ */
+export async function holdName(cart: string, pay: unknown): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(pay)));
+  return `${cart}.${Array.from(new Uint8Array(digest, 0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** Gives back the uses held for a cart, or under a Pay's own name. Holds lapse on their own after an hour. */
 export async function releaseCoupons(origin: string, cart: string): Promise<void> {
   await withStoreRuntime(async (runtime) => {
     const id = await couponsPluginId(runtime);

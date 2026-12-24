@@ -362,24 +362,33 @@ export async function readServerCart(ctx: ServerCartContext): Promise<ServerCart
   return { ok: true, cart, checkout: answer.checkout, ...(answer.reviewToken ? { reviewToken: answer.reviewToken } : {}) };
 }
 
+/** The name of the hold behind the last checkout this browser started, for as long as Coupons keeps a hold. */
+export const HOLD_COOKIE = "dk_coupon_hold";
+const HOLD_SECONDS = 60 * 60;
+
+export function rememberHold(ctx: ServerCartContext, hold: string): void {
+  ctx.cookies.set(HOLD_COOKIE, hold, { path: "/", sameSite: "lax", secure: secureCookies(ctx), httpOnly: true, maxAge: HOLD_SECONDS });
+}
+
 /**
- * Gives back the discount uses a cart holds once no payment can come of them (template-store#282): its checkout was
- * refused before anything was locked, or ended unpaid. Coupons knows a hold only by its cart, so Commerce is asked here,
- * at the last moment, whether the cart is free. A checkout another tab has started, one nobody can speak for yet and a
- * paid order, whose use Coupons has still to count, all keep theirs.
+ * Gives back the discount uses one Pay holds, `hold` or else the last one that went on to a payment, once no payment
+ * can come of them (template-store#282). Commerce says whether the cart is free: a payment that is open or that nobody
+ * can speak for yet keeps its uses, and so does a paid order until Coupons has counted them. Another Pay's uses have
+ * another name (`holdName`), so whatever starts meanwhile keeps its own.
  */
-export async function releaseUnpaidCoupons(ctx: ServerCartContext, cartKey: string): Promise<void> {
-  const cart = cartKeyId(cartKey);
+export async function releaseUnpaidCoupons(ctx: ServerCartContext, hold = ctx.cookies.get(HOLD_COOKIE)?.value): Promise<void> {
+  const cartKey = readCartKey(ctx.cookies);
+  if (!cartKey || !hold?.startsWith(`${cartKeyId(cartKey)}.`)) return;
   const now = await callCommerce(ctx, "cart", {}, cartKey);
-  if (cart && now.ok && (now.checkout.attemptId === null || now.checkout.state === "released-retry")) {
-    await releaseCoupons(trustedStoreOrigin(ctx), cart);
+  if (now.ok && (now.checkout.attemptId === null || now.checkout.state === "released-retry")) {
+    await releaseCoupons(trustedStoreOrigin(ctx), hold);
   }
 }
 
 /** Asks what became of the cart's checkout. One that is over gives back the discount uses it held. */
 export async function settleCart(ctx: ServerCartContext, cartKey: string): Promise<SettleCheckoutResult> {
   const settled = await storeHost.settleCheckout({ cartKey });
-  if (settled.status === "ended") await releaseUnpaidCoupons(ctx, cartKey);
+  if (settled.status === "ended") await releaseUnpaidCoupons(ctx);
   return settled;
 }
 

@@ -1,7 +1,7 @@
 import { visitorIp } from "../playground-checkout/index.js";
 import { cartKeyId, readCartKey, trustedStoreOrigin, type ServerCartContext } from "../guest-cart/server-cart.js";
 import type { ServerCartPage } from "../guest-cart/server-view.js";
-import { askCoupons, COUPON_LINE_CATEGORIES_MAX, couponsInstalled, releaseCoupons, type AddonAnswer, type CouponResult } from "./index.js";
+import { askCoupons, COUPON_LINE_CATEGORIES_MAX, couponsInstalled, type AddonAnswer, type CouponResult } from "./index.js";
 import { couponLines } from "./lines.js";
 
 /** What the coupon box shows: whether it takes codes, each code's result, and what the codes take off. */
@@ -56,8 +56,8 @@ export function blockCouponPay(
 }
 
 /**
- * Asks Coupons about the codes for this cart. With `hold`, as checkout starts, each code that applies holds a use
- * for this cart and the answer goes to Commerce; `ok` is false when a code was refused, a collection check was
+ * Asks Coupons about the codes for this cart. With `hold`, this Pay's own name (`holdName`), each code that applies
+ * holds a use under it and the answer goes to Commerce; `ok` is false when a code was refused, a collection check was
  * incomplete, or Coupons did not answer, so checkout waits for the shopper. A positive match is kept even when a
  * line's collections were cut to the wire cap, because the collection that matched was among the slugs sent.
  */
@@ -66,16 +66,13 @@ export async function checkCoupons(
   page: ServerCartPage,
   codes: readonly string[],
   email: string | undefined,
-  hold: boolean,
+  hold: string | false,
 ): Promise<Readonly<{ box: CouponBox; answer: AddonAnswer | null; ok: boolean }>> {
   const origin = trustedStoreOrigin(ctx);
-  // Only a cart key Commerce just accepted names a cart here, so a foreign or revoked key cannot hold or release uses.
+  // Only a cart key Commerce just accepted names a cart here, so a foreign or revoked key cannot hold uses.
   const cart = page.result.ok ? cartKeyId(readCartKey(ctx.cookies)) : null;
   if (!cart) return { box: { ...COUPONS_OFF, on: true }, answer: null, ok: !codes.length };
-  if (!codes.length) {
-    if (hold) await releaseCoupons(origin, cart);
-    return { box: { ...COUPONS_OFF, on: true }, answer: null, ok: true };
-  }
+  if (!codes.length) return { box: { ...COUPONS_OFF, on: true }, answer: null, ok: true };
   const lines = await couponLines(page, { runtime: ctx.locals.emdash as never, request: ctx.request });
   const truncated = lines?.filter((line) => line.truncatedCategories).map((line) => line.item) ?? [];
   if (truncated.length) {
@@ -84,12 +81,12 @@ export async function checkCoupons(
     });
   }
   const asked = lines ? await askCoupons(origin, {
-    cart,
+    cart: hold || cart,
     ...(visitorIp(ctx.request) ? { connection: visitorIp(ctx.request)! } : {}),
     ...(email ? { email } : {}),
     codes,
     lines,
-    hold,
+    hold: Boolean(hold),
   }) : null;
   if (!asked) return { box: { ...COUPONS_OFF, on: true, codes, message: UNAVAILABLE }, answer: null, ok: false };
   const results = resultsForShopper(asked.codes, truncated.length > 0);

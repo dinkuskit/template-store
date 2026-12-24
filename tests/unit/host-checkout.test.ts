@@ -12,7 +12,7 @@ import { GUEST_CHECKOUT_PROJECTION_SCHEMA } from "../../src/features/guest-cart/
 import {
   acquireCheckoutAdmission, continueServerCheckout, leaveReplacedCart, loadPayPage, startServerCheckout,
 } from "../../src/features/guest-cart/host-checkout.js";
-import { CART_COOKIE, type ServerCartContext } from "../../src/features/guest-cart/server-cart.js";
+import { CART_COOKIE, HOLD_COOKIE, releaseUnpaidCoupons, type ServerCartContext } from "../../src/features/guest-cart/server-cart.js";
 import { loadCheckoutReturn } from "../../src/features/guest-cart/server-return.js";
 import { providerOfWebhook } from "../../src/features/store-host/webhook-paths.js";
 import { GET as readHealth } from "../../src/features/store-host/health.js";
@@ -84,65 +84,80 @@ describe("starting a checkout", () => {
   });
 });
 
-describe("the discount uses a cart holds (template-store#282)", () => {
-  /** Commerce, answering a cart read. */
-  const commerce = (data: unknown) => context({ locals: { emdash: { handlePublicPluginApiRoute: async () => ({ success: true, data }) } } }).ctx;
-  const cart = (state: string, attemptId: string | null = "a1") => commerce({
+describe("the discount uses a Pay holds (template-store#282)", () => {
+  const HOLD = "cart1.this-pay", EARLIER = "cart1.earlier";
+  /** Commerce, answering a cart read, and the hold this browser remembers. */
+  function commerce(data: unknown, remembered?: string) {
+    const read = vi.fn(async () => ({ success: true, data })), { jar, ctx } = context({ locals: { emdash: { handlePublicPluginApiRoute: read } } });
+    if (remembered) jar.set(HOLD_COOKIE, remembered);
+    return { jar, ctx, read };
+  }
+  const cart = (state: string, attemptId: string | null = "a1", remembered?: string) => commerce({
     ok: true, capabilityId: "cart1", cart: { lines: [{ catalogItemId: "mug", quantity: 1 }], version: "v1", expiresAt: 1_900_000_000 },
     checkout: {
       schema: GUEST_CHECKOUT_PROJECTION_SCHEMA, state, attemptId, redirectUrl: null, retryAfter: state === "released-retry" ? attemptId : null,
       order: state === "paid" ? { orderId: "order:a1", receiptId: "receipt:a1", lines: [{ catalogItemId: "mug", quantity: 1 }] } : null,
     },
-  });
-  const free = () => cart("pending", null);
-  const given = () => releaseCoupons.mock.calls;
-  const back = [["https://shop.test", "cart1"]];
+  }, remembered);
+  const free = (remembered?: string) => cart("pending", null, remembered);
+  const pay = (ctx: ServerCartContext) => startServerCheckout(ctx, CONTACT, REVIEWED, false, [], HOLD);
+  const given = () => releaseCoupons.mock.calls.map(([, hold]) => hold);
 
-  const starts: Array<[boolean, StartCheckoutResult]> = [
-    [true, { status: "refused", code: "INVALID_CART", message: "The store does not ship to this country" }],
-    [true, { status: "closed", readiness }],
-    [true, { status: "ended", orderId: "order:a1" }],
-    [false, { status: "pending", orderId: "order:a1", code: "STRIPE_UNAVAILABLE" }],
+  const starts: Array<[string, StartCheckoutResult]> = [
+    ["given back", { status: "refused", code: "INVALID_CART", message: "The store does not ship to this country" }],
+    ["given back", { status: "closed", readiness }],
+    ["given back", { status: "ended", orderId: "order:a1" }],
+    ["kept", { status: "pending", orderId: "order:a1", code: "STRIPE_UNAVAILABLE" }],
     // Nobody can say whether Commerce heard this one.
-    [false, { status: "pending", orderId: null, code: "CALL_FAILED" }],
-    [false, { status: "redirect", orderId: "order:a1", url: "https://checkout.stripe.com/c/pay/1" }],
-    [false, { status: "form", orderId: "order:a1", payPage: "https://shop.test/checkout/pay", hostedUrl: "https://test.authorize.net/payment/payment", formToken: "t" }],
-    [false, { status: "paid", orderId: "order:a1", checkout: null }],
+    ["kept", { status: "pending", orderId: null, code: "CALL_FAILED" }],
+    ["kept", { status: "redirect", orderId: "order:a1", url: "https://checkout.stripe.com/c/pay/1" }],
+    ["kept", { status: "form", orderId: "order:a1", payPage: "https://shop.test/checkout/pay", hostedUrl: "https://test.authorize.net/payment/payment", formToken: "t" }],
+    ["kept", { status: "paid", orderId: "order:a1", checkout: null }],
   ];
-  it.each(starts)("go back: %s, when a start answers %o", async (goesBack, result) => {
+  it.each(starts)("are %s when a start answers %o", async (outcome, result) => {
     host.startCheckout.mockResolvedValue(result);
-    await startServerCheckout(free(), CONTACT, REVIEWED);
-    expect(given()).toEqual(goesBack ? back : []);
+    const { ctx, jar } = free(EARLIER);
+    await pay(ctx);
+    // Its own and no other. What is kept is what this browser remembers from here on.
+    expect([given(), jar.get(HOLD_COOKIE)]).toEqual(outcome === "kept" ? [[], HOLD] : [[HOLD], EARLIER]);
   });
 
-  const states: Array<[string, boolean, () => ServerCartContext]> = [
-    ["no checkout was ever started", true, free],
-    ["the last one ended", true, () => cart("released-retry")],
-    ["another tab's payment is open", false, () => cart("pending")],
-    ["nobody can speak for its payment", false, () => cart("recoverable-failure")],
-    ["it is paid, and Coupons has still to count the use", false, () => cart("paid")],
-    ["it refuses the cart's key", false, () => commerce({ ok: false, error: { code: "CAPABILITY_DENIED", message: "no" } })],
-    ["it doesn't answer", false, () => context().ctx],
+  const states: Array<[string, string, () => ServerCartContext]> = [
+    ["no checkout was ever started", "given back", () => free().ctx],
+    ["the last one ended", "given back", () => cart("released-retry").ctx],
+    ["a payment is open", "kept", () => cart("pending").ctx],
+    ["nobody can speak for its payment", "kept", () => cart("recoverable-failure").ctx],
+    ["it is paid, and Coupons has still to count the use", "kept", () => cart("paid").ctx],
+    ["it refuses the cart's key", "kept", () => commerce({ ok: false, error: { code: "CAPABILITY_DENIED", message: "no" } }).ctx],
+    ["it doesn't answer", "kept", () => context().ctx],
   ];
-  it.each(states)("after a refusal, when Commerce says %s: %s", async (_label, goesBack, ctx) => {
+  it.each(states)("after a refusal, when Commerce says %s: %s", async (_label, outcome, ctx) => {
     host.startCheckout.mockResolvedValue({ status: "refused", code: "REVIEWED_CART_MISMATCH", message: "changed" });
-    await startServerCheckout(ctx(), CONTACT, REVIEWED);
-    expect(given()).toEqual(goesBack ? back : []);
+    await pay(ctx());
+    expect(given()).toEqual(outcome === "kept" ? [] : [HOLD]);
   });
 
   const visits: Array<[string, (ctx: ServerCartContext) => Promise<unknown>]> = [
     ["Continue to payment", continueServerCheckout], ["the pay page", loadPayPage], ["the return page", loadCheckoutReturn], ["Start a new cart", (ctx) => leaveReplacedCart(ctx, "cart1")],
   ];
-  it.each(visits)("go back when %s finds the checkout over, and only then", async (_label, visit) => {
+  it.each(visits)("are given back when %s finds the checkout over, and only then", async (_label, visit) => {
     host.startCheckout.mockResolvedValue({ status: "redirect", orderId: "order:a1", url: "https://checkout.stripe.com/c/pay/1" });
     for (const settled of [{ status: "unpaid", orderId: "order:a1" }, { status: "pending", orderId: "order:a1", code: "PAYMENT_UNKNOWN" }, { status: "paid", orderId: "order:a1", checkout: null }]) {
       host.settleCheckout.mockResolvedValue(settled);
-      await visit(cart("released-retry"));
+      await visit(cart("released-retry", "a1", EARLIER).ctx);
       expect(given(), settled.status).toEqual([]);
     }
     host.settleCheckout.mockResolvedValue({ status: "ended", orderId: "order:a1" });
-    await visit(cart("released-retry"));
-    expect(given()).toEqual(back);
+    await visit(cart("released-retry", "a1", EARLIER).ctx);
+    expect(given()).toEqual([EARLIER]);
+  });
+
+  it("are never another cart's, and without one nobody is asked", async () => {
+    for (const remembered of ["cart2.this-pay", "cart11.this-pay", "cart1", undefined]) {
+      const { ctx, read } = free(remembered);
+      await releaseUnpaidCoupons(ctx);
+      expect([given(), read.mock.calls.length], remembered).toEqual([[], 0]);
+    }
   });
 });
 

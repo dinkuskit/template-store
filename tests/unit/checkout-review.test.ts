@@ -51,17 +51,13 @@ describe("the cart a checkout form was drawn from", () => {
 
 describe("the checkout page", () => {
   const page = readFileSync("src/pages/checkout/index.astro", "utf8");
-  it("looks at the posted cart before Tax or Coupons is asked, and starts checkout with that one", () => {
-    const steps = ["reviewError(page, reviewToken)", "} else if (unreviewed) {", "} else if (read.error) {", "await checkTax(", "read.contact.email, true)", "startServerCheckout(cartContext, read.contact, reviewToken,"];
+  it("looks at the posted cart before Tax or Coupons is asked, and starts checkout with that one and this Pay's own hold", () => {
+    const steps = ["if (read) await releaseUnpaidCoupons(cartContext);", "reviewError(page, reviewToken)", "} else if (unreviewed) {", "} else if (read.error) {", "await checkTax(",
+      "await holdName(page.cartId, [reviewToken, read.contact, typed.codes])", "read.contact.email, hold)", "startServerCheckout(cartContext, read.contact, reviewToken,", "hold || undefined)", "if (checked && hold) await releaseUnpaidCoupons(cartContext, hold);"];
     const found = steps.map((step) => page.indexOf(step));
     expect(found).not.toContain(-1);
     expect(found).toEqual([...found].sort((a, b) => a - b));
     // The posted one, never the one just read.
     expect(page).toContain('const reviewToken = String(form?.get("reviewToken") ?? "");');
-  });
-
-  it("draws it into the form beside the cart's name", () => {
-    expect(readFileSync("src/features/guest-cart/GuestCheckout.astro", "utf8"))
-      .toContain('{page.reviewToken && <input type="hidden" name="reviewToken" value={page.reviewToken} />}');
   });
 });

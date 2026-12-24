@@ -1,14 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const calls: string[] = [];
+const calls: Array<[cart: string, hold: boolean]> = [];
 vi.mock("../../src/features/coupons/index.js", async (original) => ({
   ...(await original<typeof import("../../src/features/coupons/index.js")>()),
-  askCoupons: vi.fn(async () => { calls.push("ask"); return null; }),
-  releaseCoupons: vi.fn(async () => { calls.push("release"); }),
+  askCoupons: vi.fn(async (_origin: string, { cart, hold }: { cart: string; hold: boolean }) => { calls.push([cart, hold]); return null; }),
 }));
 vi.mock("../../src/features/coupons/lines.js", () => ({ couponLines: vi.fn(async () => [{ item: "mug", product: "mug", price: "1800", quantity: 1, sale: false, categories: [] }]) }));
 
 const { checkCoupons } = await import("../../src/features/coupons/checkout.js");
+const { holdName } = await import("../../src/features/coupons/index.js");
 
 const ctx = (key: string) => ({
   locals: {}, request: new Request("https://store.example/checkout", { method: "POST" }), url: new URL("https://store.example/checkout"),
@@ -19,17 +19,29 @@ const page = (ok: boolean) => ({ result: ok ? { ok: true, cart: { lines: [{ cata
 describe("the coupon box only asks for a cart Commerce accepted", () => {
   beforeEach(() => { calls.length = 0; });
 
-  it("never holds or releases uses for a key Commerce refused, and Pay with a code then waits", async () => {
+  it("never holds uses for a key Commerce refused, and Pay with a code then waits", async () => {
     const key = "cap-victim." + "s".repeat(64);
-    expect(await checkCoupons(ctx(key), page(false), [], undefined, true)).toMatchObject({ ok: true, answer: null });
-    expect(await checkCoupons(ctx(key), page(false), ["SAVE10"], "sam@example.test", true)).toMatchObject({ ok: false, answer: null });
+    expect(await checkCoupons(ctx(key), page(false), [], undefined, false)).toMatchObject({ ok: true, answer: null });
+    expect(await checkCoupons(ctx(key), page(false), ["SAVE10"], "sam@example.test", "cap-victim.pay")).toMatchObject({ ok: false, answer: null });
     expect(calls).toEqual([]);
   });
 
-  it("asks and releases for the cart behind an accepted key", async () => {
+  it("asks for the cart behind an accepted key, and holds under this Pay's own name", async () => {
     const key = "cap-mine." + "s".repeat(64);
-    await checkCoupons(ctx(key), page(true), [], undefined, true);
+    await checkCoupons(ctx(key), page(true), [], undefined, false);
     await checkCoupons(ctx(key), page(true), ["SAVE10"], undefined, false);
-    expect(calls).toEqual(["release", "ask"]);
+    await checkCoupons(ctx(key), page(true), ["SAVE10"], undefined, "cap-mine.pay");
+    expect(calls).toEqual([["cap-mine", false], ["cap-mine.pay", true]]);
+  });
+
+  it("names a Pay by everything the shopper sent, so only the same form is the same Pay", async () => {
+    const pay = ["review:1", { email: "sam@example.test", billing: { country: "US" } }, ["SAVE10"]];
+    const name = await holdName("cap-mine", pay);
+    expect(name).toMatch(/^cap-mine\.[0-9a-f]{32}$/u);
+    expect(await holdName("cap-mine", structuredClone(pay))).toBe(name);
+    for (const other of [["review:2", pay[1], pay[2]], [pay[0], { email: "sam@example.test", billing: { country: "CA" } }, pay[2]], [pay[0], pay[1], ["SAVE20"]]]) {
+      expect(await holdName("cap-mine", other)).not.toBe(name);
+    }
+    expect(await holdName("cap-other", pay)).not.toBe(name);
   });
 });

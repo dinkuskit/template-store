@@ -42,7 +42,7 @@ async function paySequence(
   if (openPayment) return { status: 303, redirect: openPayment, blocked: null, starts, checked: null };
   const blocked = blockCouponPay(typed, boxOn, null);
   if (blocked) return { status: 422, redirect: null, blocked, starts, checked: null };
-  const checked = await checkCoupons(ctx, page, typed.codes, email, true);
+  const checked = await checkCoupons(ctx, page, typed.codes, email, "cap-mine.pay");
   const started = !checked.ok ? null : (starts.push(checked.answer ? [checked.answer] : []), true);
   return { status: started ? 303 : 422, redirect: started ? "https://checkout.stripe.com/c/pay/new" : null, blocked: null, starts, checked };
 }
@@ -149,7 +149,7 @@ describe("Pay with discount codes while Coupons is unavailable (#286)", () => {
     const pageAstro = readFileSync("src/pages/checkout/index.astro", "utf8");
     const openRedirectIdx = pageAstro.indexOf("else if (page.openPayment)");
     const blockIdx = pageAstro.indexOf("blockCouponPay(");
-    const checkIdx = pageAstro.indexOf("await checkCoupons(cartContext, page, typed.codes, read.contact.email, true)");
+    const checkIdx = pageAstro.indexOf("await checkCoupons(cartContext, page, typed.codes, read.contact.email, hold)");
     const startIdx = pageAstro.indexOf("startServerCheckout(");
     expect(openRedirectIdx).toBeGreaterThan(-1);
     expect(pageAstro).toContain("return Astro.redirect(page.openPayment, 303);");
