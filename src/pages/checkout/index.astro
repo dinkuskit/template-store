@@ -13,7 +13,7 @@ import { isDemoStoreNoticeEnabled, storeBannerText } from "../../features/store-
 import { loadGuestCheckoutSsrData, loadServerCartPage, reviewError } from "../../features/guest-cart/server-view.js";
 import { cartErrorText, checkoutStartError, readBoundedForm, readContactForm, releaseUnpaidCoupons, sameStoreRequest, seeOther, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
 import { COUPONS_OFF, blockCouponPay, checkCoupons, couponBoxOn, redrawCouponsAfterStop, type CouponBox } from "../../features/coupons/checkout.js";
-import { holdName, readCouponForm } from "../../features/coupons/index.js";
+import { readCouponForm } from "../../features/coupons/index.js";
 import { TAX_UNAVAILABLE, checkTax } from "../../features/tax/index.js";
 import "../../features/store-shell/global.css";
 
@@ -115,17 +115,16 @@ if (Astro.request.method === "POST") {
       // it goes to Commerce beside the coupon's answer, and a Tax that does not answer stops checkout, so no order is
       // ever paid without the tax it owes. Tax is asked first, so a checkout it stops holds no coupon use.
       const tax = await checkTax(cartContext, page, read.contact);
-      // Each code is checked again and holds a use under this Pay's own name; a code refused now stops here, so the
-      // shopper sees why.
-      const hold = page.cartId && typed?.codes.length ? await holdName(page.cartId, [reviewToken, read.contact, typed.codes]) : false;
-      const checked = typed && tax.kind !== "unavailable" ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, hold) : null;
+      // Each code is checked again and holds a use for this Pay; a code refused now stops here, so the shopper sees why.
+      const checked = typed && tax.kind !== "unavailable" ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true) : null;
       if (checked) coupons = checked.box;
       const started = tax.kind === "unavailable" || (checked && !checked.ok)
         ? null
-        : await startServerCheckout(cartContext, read.contact, reviewToken, read.news, [...(checked?.answer ? [checked.answer] : []), ...(tax.kind === "answer" ? [tax.answer] : [])], hold || undefined);
+        : await startServerCheckout(cartContext, read.contact, {
+          reviewToken, held: checked?.held ?? null, news: read.news,
+          addons: [...(checked?.answer ? [checked.answer] : []), ...(tax.kind === "answer" ? [tax.answer] : [])],
+        });
       if (!started) {
-        // Coupons can hold a use and its answer still not reach the store.
-        if (checked && hold) await releaseUnpaidCoupons(cartContext, hold);
         values = read.values;
         error = { field: null, message: tax.kind === "unavailable" ? TAX_UNAVAILABLE : coupons.message ?? "Check your discount codes, then continue." };
       } else {

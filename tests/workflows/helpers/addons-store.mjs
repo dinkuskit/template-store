@@ -90,7 +90,8 @@ const { loadServerCartPage } = await import("../../../src/features/guest-cart/se
 const { loadCheckoutReturn } = await import("../../../src/features/guest-cart/server-return.ts");
 const { reconcilePayments } = await import("../../../packages/host/src/reconcile.ts");
 const { checkCoupons, couponBoxOn } = await import("../../../src/features/coupons/checkout.ts");
-const { COUPONS_RUNTIME_ID: COUPONS, COUPONS_SLUG, holdName, releaseCoupons } = await import("../../../src/features/coupons/index.ts");
+const { askCoupons, COUPONS_RUNTIME_ID: COUPONS, COUPONS_SLUG, releaseCoupons } = await import("../../../src/features/coupons/index.ts");
+const { couponLines } = await import("../../../src/features/coupons/lines.ts");
 const { checkTax, TAX_RUNTIME_ID: TAX, TAX_SLUG } = await import("../../../src/features/tax/index.ts");
 const { callCommerceRoute } = await import("../../../src/features/playground/demo-registry-seed.ts");
 const { ensureCommerceStorageIndexes } = await import("../../../src/features/playground/demo-commerce-seed.ts");
@@ -116,7 +117,8 @@ const TAX_CODE = `export default { routes: { "checkout/answer": { handler: async
 } } } };`;
 const COUPONS_CODE = `export default { routes: {
   "checkout/answer": { handler: async ({ input }, ctx) => {
-    const off = (line) => String(Number(line.price) * line.quantity / 10), { items } = await ctx.storage.holds.query({});
+    const off = (line) => String(Number(line.price) * line.quantity / 10), now = new Date().toISOString();
+    const items = (await ctx.storage.holds.query({})).items.filter(({ data }) => data.until > now);
     const taken = (code) => code === "${ONE_USE}" && items.some(({ data }) => data.codes.includes(code) && data.cart !== input.cart);
     if (input.codes.some(taken)) return { codes: input.codes.map((code) => ({ code, ok: false, reason: "used_up", message: "This code has been used up." })), answer: null };
     // The same codes again keep the cart's hold.
@@ -141,7 +143,7 @@ export const taxPlugin = taxDir ? built(await pairedTaxDescriptor(taxDir), TAX) 
 };
 export const couponsPlugin = couponsDir ? built(await pairedCouponsDescriptor(couponsDir), COUPONS) : {
   id: COUPONS, version: "0.0.1", options: {}, capabilities: [], allowedHosts: [], hooks: [], code: COUPONS_CODE,
-  storage: { holds: { indexes: ["cart"] } }, routes: [post("checkout/answer"), post("checkout/release")],
+  storage: { holds: { indexes: ["cart", "until"] } }, routes: [post("checkout/answer"), post("checkout/release")],
 };
 const commercePlugin = built(await pairedCommerceDescriptor(commerceDir, COMMERCE), COMMERCE);
 const payments = await pinnedPlugin("payments");
@@ -196,10 +198,11 @@ export async function openStore({ mounts = [], installs = [] }) {
       const invokeRoute = plugin.invokeRoute.bind(plugin);
       plugin.invokeRoute = async (route, input, ...rest) => {
         const call = route === "checkout/answer" && input?.hold ? "hold" : route.replace(/^checkout\//u, "");
-        ran.push({ id: manifest.id, call });
         const step = before.get(call);
         before.delete(call);
-        const then = await step?.(), answer = await invokeRoute(route, input, ...rest);
+        const then = await step?.();
+        ran.push({ id: manifest.id, call });
+        const answer = await invokeRoute(route, input, ...rest);
         await then?.();
         return answer;
       };
@@ -309,14 +312,14 @@ export async function openStore({ mounts = [], installs = [] }) {
     const look = (ctx) => loadServerCartPage(ctx, true);
     /** What src/pages/checkout/index.astro does with Pay, in its order. `reviewToken`: the cart the form was drawn from, when that was an earlier one. */
     const pay = async (ctx, codes = [CODE], { contact = CONTACT, reviewToken } = {}) => {
-      const page = await look(ctx), shown = reviewToken ?? page.reviewToken ?? "";
+      const page = await look(ctx);
       await releaseUnpaidCoupons(ctx);
       const tax = await checkTax(ctx, page, contact);
-      const hold = page.cartId && codes.length ? await holdName(page.cartId, [shown, contact, codes]) : false;
-      const coupons = tax.kind === "unavailable" ? null : await checkCoupons(ctx, page, codes, EMAIL, hold);
-      const started = tax.kind === "unavailable" || !coupons.ok ? null
-        : await startServerCheckout(ctx, contact, shown, false, [...(coupons.answer ? [coupons.answer] : []), ...(tax.kind === "answer" ? [tax.answer] : [])], hold || undefined);
-      if (!started && coupons && hold) await releaseUnpaidCoupons(ctx, hold);
+      const coupons = tax.kind === "unavailable" ? null : await checkCoupons(ctx, page, codes, EMAIL, true);
+      const started = tax.kind === "unavailable" || !coupons.ok ? null : await startServerCheckout(ctx, contact, {
+        reviewToken: reviewToken ?? page.reviewToken ?? "", held: coupons.held,
+        addons: [...(coupons.answer ? [coupons.answer] : []), ...(tax.kind === "answer" ? [tax.answer] : [])],
+      });
       const read = started?.ok ? await readServerCart(ctx) : null;
       return { page, tax, coupons, started, pricing: read?.checkout.pricing };
     };
@@ -332,17 +335,29 @@ export async function openStore({ mounts = [], installs = [] }) {
       setQuantity: (ctx, name, quantity) => setServerCartQuantity(ctx, items[name], quantity),
       orders: async () => (await collection(COMMERCE, "orders").query({ limit: 100 })).items.map(({ data }) => data.paidOrder),
       couponBoxOn: async () => (await couponBoxOn(false)).on,
+      /** Pay in the store's version before template-store#282: it held uses for the cart itself, and no browser kept their name. */
+      payAsBefore: async (ctx, codes) => {
+        const page = await look(ctx), lines = await couponLines(page, { runtime: locals.emdash, request: ctx.request });
+        const { answer } = await askCoupons(ORIGIN, { cart: page.cartId, email: EMAIL, codes, lines, hold: true });
+        return startServerCheckout(ctx, CONTACT, { reviewToken: page.reviewToken, held: null, addons: [answer] });
+      },
       /** Checks codes for the visitor's cart as Pay does, holding a use, which their browser remembers. */
       holdCodes: async (ctx, codes) => {
-        const page = await look(ctx), hold = await holdName(page.cartId, codes), checked = await checkCoupons(ctx, page, codes, EMAIL, hold);
-        if (checked.ok) rememberHold(ctx, hold);
+        const checked = await checkCoupons(ctx, await look(ctx), codes, EMAIL, true);
+        if (checked.held) rememberHold(ctx, checked.held);
         return checked;
       },
       /** What the store does about the hold this browser remembers, once a checkout may be over. */
       giveBack: (ctx) => releaseUnpaidCoupons(ctx),
+      giveBackAs: (held) => releaseCoupons(ORIGIN, held),
       /** Gives that hold back, whatever became of the checkout. */
       release: async (ctx) => { const hold = ctx.cookies.get(HOLD_COOKIE)?.value; if (hold) await releaseCoupons(ORIGIN, hold); },
-      holds: () => collection(COUPONS, "holds").count(),
+      holds: () => collection(COUPONS, "holds", ["until"]).count({ until: { gt: new Date().toISOString() } }),
+      /** An hour passes for every hold there is. */
+      lapse: async () => {
+        const holds = collection(COUPONS, "holds");
+        for (const { id, data } of (await holds.query({ limit: 100 })).items) await holds.put(id, { ...data, until: new Date(0).toISOString() });
+      },
       forget: () => { ran.length = 0; charged.length = 0; },
       row: async (id) => ({ ...await db.selectFrom("_plugin_state").select(["plugin_id", "source", "status"]).where("plugin_id", "=", id).executeTakeFirst() }),
       /** Changes a row as another server or isolate does: this one's runtime has not looked again yet. */

@@ -23,7 +23,7 @@ EmDash plugins cannot call each other, so the store's own server code does the a
 The store finds Coupons by its own id (`dinkus-coupons`), by its Registry id (`r_7cua2iofljiwi4na`) when the store's config mounts it, or as the active Registry install whose slug is `dinkus-coupons`. It reads EmDash's `_plugin_state` rows on each ask: a config mount whose own row is not `config` and `active`, or a Registry install the owner turned off, is sent no answer, hold or release call, even on a server that still has it loaded.
 
 1. `POST checkout/answer` on Coupons with the cart key's public half, the visitor's connection, the email when one was typed, the codes, and the cart's lines. The lines come in Commerce's line order (cart lines sorted by catalog item id). Each line has its unit price in cents, the product it belongs to, whether it is on sale (Commerce's public catalog flags a Sale price with `onSale: true`, Commerce `commerce-sale-flag-20261124`; the store never works it out from prices), and its product page's categories.
-2. On Pay the same call carries `hold: true`, so each code that applies holds a use. In place of the cart it gives a name of this Pay's own: the cart key's public half and a digest of what the shopper sent.
+2. On Pay the same call carries `hold: true`, so each code that applies holds a use. In place of the cart it gives a name of this Pay's own: the cart key's public half and a random id.
 3. Coupons' `answer` goes to Commerce's private `checkout/addons/start` door (Commerce `commerce-addons-door-20261124`). Commerce checks the items, prices and quantities once more against the saved cart and does the totals.
 
 Only a cart key that Commerce has just accepted names a cart to Coupons. A refused or revoked key never asks, holds or releases anything.
@@ -39,15 +39,16 @@ A hold lapses on its own after an hour. The store calls Coupons' `checkout/relea
 - **Checkout never started.** Commerce refused it (it doesn't ship to that country, or the cart changed), the store can't take payments now, or Coupons' own answer got lost.
 - **Checkout ended unpaid.** Payments is certain that no payment page was made, or the page ran out. The store learns this on Pay, on the return page, on Continue to payment, when the shopper changes the cart, or from the next checkout form they send.
 
-Before each release the store asks Commerce whether the cart is free. The hold stays while a payment is open, while nobody can say what became of one, and when the order is paid, because Coupons has still to count the use. A payment that comes in late still makes its order with the discount.
+When Coupons' answer got lost, nothing was started, and that Pay's hold goes back at once. In every other case the store first asks Commerce whether the cart is free. The hold stays while a payment is open, while nobody can say what became of one, and when the order is paid, because Coupons has still to count the use. A payment that comes in late still makes its order with the discount.
 
-Coupons can release only everything held for one `cart` value, and two tabs can pay for the same cart at once. That is why each Pay holds under its own name: whatever starts between Commerce's answer and the release has another name and keeps its hold. The same form sent twice is one Pay. The name of the last Pay that went on to a payment stays in the HttpOnly `dk_coupon_hold` cookie for the hour, so a later page can give that hold back.
+Coupons can release only everything held for one `cart` value, and two tabs can pay for the same cart at once. That is why each Pay holds under its own name, even the same form sent twice: whatever starts between Commerce's answer and the release has another name and keeps its hold. The name of the last Pay that went on to a payment stays in the HttpOnly `dk_coupon_hold` cookie for the hour, so a later page can give that hold back.
 
-Three things follow from this:
+Four things follow from this:
 
 - **The shopper never comes back.** The one-minute timer frees the cart in Commerce, but nothing tells it which hold that was, so the hold lapses after its hour.
-- **Two Pays for one cart overlap.** Each holds a use of its own. With one use left, the second is told the code is used up, and works once the first has given it back. When both lead to the same payment, the spare hold lapses after its hour.
+- **Two Pays for one cart overlap.** Each holds a use of its own. With one use left, the second is told the code is used up. Its next try finds the first one's payment open, or the code free again if that one came to nothing. With more uses left, and the first one's payment open, a spare hold stays until its hour is over. The page's own script stops a double click from sending the form twice.
 - **Wrong codes sent with Pay** no longer add up per cart in Coupons, as they do with Apply. Its limit per connection counts them all.
+- **Holds from before template-store#282** were made for the cart itself. They keep their code for the rest of their hour, also from the shopper who made them.
 
 ## A line's categories
 

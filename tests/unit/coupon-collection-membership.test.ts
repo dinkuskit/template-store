@@ -78,7 +78,7 @@ describe("collection membership at the Coupons wire cap", () => {
   it("matches z-sale when it was on page 1 and the 51st collection is on page 2", async () => {
     fiftyOneCollections();
     state.answer = priced("ZSALE");
-    const checked = await checkCoupons(ctx, page, ["ZSALE"], "sam@example.test", "cap-mine.pay");
+    const checked = await checkCoupons(ctx, page, ["ZSALE"], "sam@example.test", true);
     const sent = state.asks[0]?.lines[0];
     expect(sent?.categories).toContain("z-sale");
     expect(sent?.categories).not.toContain("cat-49");
@@ -94,7 +94,7 @@ describe("collection membership at the Coupons wire cap", () => {
   it("reports an incomplete check when Coupons misses a collection left off the wire cap", async () => {
     fiftyOneCollections();
     state.answer = missed("CAT49");
-    const checked = await checkCoupons(ctx, page, ["CAT49"], "sam@example.test", "cap-mine.pay");
+    const checked = await checkCoupons(ctx, page, ["CAT49"], "sam@example.test", true);
     const sent = state.asks[0]?.lines[0];
     expect(sent?.categories).not.toContain("cat-49");
     expect(sent?.truncatedCategories).toBe(true);
@@ -116,7 +116,7 @@ describe("collection membership at the Coupons wire cap", () => {
   it("still shows a real refusal when the code itself is expired, even on a truncated line", async () => {
     fiftyOneCollections();
     state.answer = { codes: [{ code: "OLD", ok: false, reason: "expired", message: "This code has expired." }], answer: null };
-    const checked = await checkCoupons(ctx, page, ["OLD"], undefined, "cap-mine.pay");
+    const checked = await checkCoupons(ctx, page, ["OLD"], undefined, true);
     expect(checked.ok).toBe(false);
     expect(checked.box.message).toBeNull();
     expect(checked.box.results).toEqual([{ code: "OLD", ok: false, reason: "expired", message: "This code has expired." }]);

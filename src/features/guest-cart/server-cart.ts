@@ -373,8 +373,8 @@ export function rememberHold(ctx: ServerCartContext, hold: string): void {
 /**
  * Gives back the discount uses one Pay holds, `hold` or else the last one that went on to a payment, once no payment
  * can come of them (template-store#282). Commerce says whether the cart is free: a payment that is open or that nobody
- * can speak for yet keeps its uses, and so does a paid order until Coupons has counted them. Another Pay's uses have
- * another name (`holdName`), so whatever starts meanwhile keeps its own.
+ * can speak for yet keeps its uses, and so does a paid order until Coupons has counted them. No other Pay shares the
+ * name, so whatever starts meanwhile keeps its own.
  */
 export async function releaseUnpaidCoupons(ctx: ServerCartContext, hold = ctx.cookies.get(HOLD_COOKIE)?.value): Promise<void> {
   const cartKey = readCartKey(ctx.cookies);

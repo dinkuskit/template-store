@@ -103,37 +103,59 @@ test("another cart's refusal never touches the code this cart holds", async () =
   await nextShopperIsRefused();
 });
 
-test("a Pay that comes to nothing never gives back what a later one for the same cart holds", async () => {
+/** The first Pay of a cart comes to nothing. Right before its release runs, a second one goes all the way to Stripe. */
+const overtake = async (codes, first) => {
   const ctx = await shopper();
-  // The refused Pay has already read the cart as free. Another tab's Pay runs to its payment page before the release does.
-  let other;
-  store.before.set("release", async () => { other = await store.pay(ctx, [CODE]); });
-  const { started } = await store.pay(ctx, [CODE], { contact: ABROAD });
-  assert.deepEqual([started.error.code, STRIPE.test(other.started.location)], ["INVALID_CART", true]);
-  assert.equal(await store.holds(), 1, "the open payment keeps its hold");
+  let second;
+  store.forget();
+  store.before.set("release", async () => { second = await store.pay(ctx, codes); });
+  const { started } = await first(ctx, codes);
+  return { ctx, first: started?.error.code ?? null, second: second.started?.location ?? second.coupons.box.results[0].reason, holds: await store.holds(), ran: store.addonRan() };
+};
+const refusedAddress = (ctx, codes) => store.pay(ctx, codes, { contact: ABROAD });
+/** Coupons holds the use, and its answer never reaches the store. */
+const lostAnswer = (ctx, codes) => {
+  store.before.set("hold", async () => () => { throw new Error("the sandbox went away"); });
+  return store.pay(ctx, codes);
+};
 
-  // With a code's last use, the other tab waits its turn instead: the use is never promised twice.
-  const last = await shopper();
-  store.before.set("release", async () => { other = await pay(last); });
-  assert.equal(await pay(last, { contact: ABROAD }), "INVALID_CART");
-  assert.equal(other, "used_up");
-  assert.match(await pay(last), STRIPE);
-  await nextShopperIsRefused();
-});
+for (const [name, first, code] of [["whose address Commerce refused", refusedAddress, "INVALID_CART"], ["sent as the very same form, whose answer from Coupons got lost", lostAnswer, null]]) {
+  test(`an open payment keeps its hold when an overlapping Pay for its cart comes to nothing: one ${name}`, async () => {
+    const many = await overtake([CODE], first);
+    assert.deepEqual([many.first, STRIPE.test(many.second), many.holds], [code, true, 1]);
+    assert.deepEqual(many.ran, ["coupons hold", "coupons hold", "coupons release"], "the release runs last");
+    console.log("overlapping Pay proof", JSON.stringify({ first: name, ran: many.ran, second: "at Stripe", holds: many.holds }));
+    await store.release(many.ctx);
+
+    // A code's last use is never promised twice: the second Pay is told so, and works as soon as the first has let go.
+    const last = await overtake([ONE_USE], first);
+    assert.deepEqual([last.first, last.second, last.holds], [code, "used_up", 0]);
+    assert.match(await pay(last.ctx), STRIPE);
+    await nextShopperIsRefused();
+  });
+}
 
 test("a use Coupons held goes back when its answer never reaches the store", async () => {
-  store.before.set("hold", async () => () => { throw new Error("the sandbox went away"); });
-  assert.equal((await store.pay(await shopper(), [ONE_USE])).started, null);
+  assert.equal((await lostAnswer(await shopper(), [ONE_USE])).started, null);
   assert.equal(await store.holds(), 0);
   await nextShopperPays();
 });
 
-test("the same form sent twice is one Pay with one hold", async () => {
+test("the same form sent twice at once opens one payment page", async () => {
   const ctx = await shopper(), pages = store.stripe.sessions.size;
-  const [first, again] = await Promise.all([pay(ctx), pay(ctx)]);
+  const sent = await Promise.all([store.pay(ctx, [CODE]), store.pay(ctx, [CODE])]);
+  assert.match(sent[0].started.location, STRIPE);
+  assert.equal(sent[1].started.location, sent[0].started.location);
+  assert.equal(store.stripe.sessions.size, pages + 1);
+  for (const { coupons } of sent) await store.giveBackAs(coupons.held);
+
+  // A code's last use is the first one's. The next form this shopper sends finds that payment open.
+  const last = await shopper();
+  let first;
+  store.before.set("hold", async () => { first = await pay(last); });
+  assert.equal(await pay(last), "used_up");
   assert.match(first, STRIPE);
-  assert.equal(again, first);
-  assert.deepEqual([await store.holds(), store.stripe.sessions.size], [1, pages + 1]);
+  assert.equal((await store.look(last)).continuePayment, true);
 });
 
 test("a shopper whose payment page ran out while they were away can use their code again", async () => {
@@ -146,6 +168,18 @@ test("a shopper whose payment page ran out while they were away can use their co
   await nextShopperIsRefused();
   assert.match(await pay(ctx), STRIPE);
   assert.equal(await store.holds(), 1);
+});
+
+test("a hold from the store's version before this keeps its code for its hour, whoever asks", async () => {
+  const ctx = await shopper();
+  assert.match((await store.payAsBefore(ctx, [ONE_USE])).location, STRIPE);
+  await nextShopperIsRefused();
+  store.stripe.expire();
+  assert.equal((await store.comeBack(ctx)).kind, "not-paid");
+  assert.equal(await store.holds(), 1, "nothing names it, so nothing gives it back early");
+  assert.equal(await pay(ctx), "used_up");
+  await store.lapse();
+  assert.match(await pay(ctx), STRIPE);
 });
 
 test("a payment page that ran out gives the code back, and a payment that still comes in keeps its discount", async () => {

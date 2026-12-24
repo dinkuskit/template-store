@@ -22,8 +22,8 @@ import { ALL as receiveNotice } from "../../src/pages/webhooks/payments/[provide
 // packages/host, and the whole way through a real store in tests/host-checkout.
 const CONTACT = { email: "shopper@example.test" };
 const PAGES = { successUrl: "/checkout/success", cancelUrl: "/cart" };
-/** The cart as the shopper was shown it. */
-const REVIEWED = `review:${"a".repeat(64)}:1`;
+/** The cart as the shopper was shown it, and no discount held. */
+const REVIEWED = `review:${"a".repeat(64)}:1`, SHOWN = { reviewToken: REVIEWED, held: null };
 const readiness = { state: "missing", checkoutOpen: false, code: "PAYMENTS_NOT_CONNECTED" } as const;
 
 function context({ key = "cart1.secret" as string | null, path = "/checkout", locals = {} } = {}) {
@@ -41,8 +41,8 @@ describe("starting a checkout", () => {
     host.startCheckout.mockResolvedValue({ status: "redirect", orderId: "order:1", url: "https://checkout.stripe.com/c/pay/1" });
     host.settleCheckout.mockResolvedValue({ status: "unpaid", orderId: "order:1" });
     const addons = [{ from: "dinkus-coupons", codes: ["SAVE10"], lines: [] }];
-    expect(await startServerCheckout(context().ctx, CONTACT, REVIEWED, true, addons)).toEqual({ ok: true, location: "https://checkout.stripe.com/c/pay/1" });
-    await startServerCheckout(context().ctx, CONTACT, REVIEWED);
+    expect(await startServerCheckout(context().ctx, CONTACT, { ...SHOWN, news: true, addons })).toEqual({ ok: true, location: "https://checkout.stripe.com/c/pay/1" });
+    await startServerCheckout(context().ctx, CONTACT, SHOWN);
     await continueServerCheckout(context().ctx);
     expect(host.startCheckout.mock.calls.map(([input]) => input)).toEqual([
       { cartKey: "cart1.secret", checkout: { contact: CONTACT, news: true, addons, reviewToken: REVIEWED }, ...PAGES },
@@ -53,7 +53,7 @@ describe("starting a checkout", () => {
 
   it("never drops an empty review token: Commerce refuses it, but starts a checkout that sends none", async () => {
     host.startCheckout.mockResolvedValue({ status: "refused", code: "INVALID_CART", message: "Invalid cart" });
-    await startServerCheckout(context().ctx, CONTACT, "");
+    await startServerCheckout(context().ctx, CONTACT, { reviewToken: "", held: null });
     expect(host.startCheckout.mock.calls[0]![0].checkout).toEqual({ contact: CONTACT, reviewToken: "" });
   });
 
@@ -73,7 +73,7 @@ describe("starting a checkout", () => {
   ];
   it.each(steps)("%s", async (_label, result, step) => {
     host.startCheckout.mockResolvedValue(result);
-    expect(await startServerCheckout(context().ctx, CONTACT, REVIEWED)).toEqual(step);
+    expect(await startServerCheckout(context().ctx, CONTACT, SHOWN)).toEqual(step);
   });
 
   it("asks what happened before it sends a shopper to pay again", async () => {
@@ -100,7 +100,7 @@ describe("the discount uses a Pay holds (template-store#282)", () => {
     },
   }, remembered);
   const free = (remembered?: string) => cart("pending", null, remembered);
-  const pay = (ctx: ServerCartContext) => startServerCheckout(ctx, CONTACT, REVIEWED, false, [], HOLD);
+  const pay = (ctx: ServerCartContext) => startServerCheckout(ctx, CONTACT, { ...SHOWN, held: HOLD });
   const given = () => releaseCoupons.mock.calls.map(([, hold]) => hold);
 
   const starts: Array<[string, StartCheckoutResult]> = [
@@ -260,11 +260,11 @@ describe("a storefront that says nobody pays real money", () => {
     vi.stubEnv("DINKUS_STOREFRONT_PROFILE", "proof");
     const liveDisallowed = { state: "incompatible", checkoutOpen: false, code: "LIVE_PAYMENTS_DISALLOWED" } as const;
     host.startCheckout.mockResolvedValueOnce({ status: "redirect", orderId: "order:1", url: "https://checkout.stripe.com/c/pay/1" });
-    expect(await startServerCheckout(context().ctx, CONTACT, REVIEWED)).toMatchObject({ ok: true });
+    expect(await startServerCheckout(context().ctx, CONTACT, SHOWN)).toMatchObject({ ok: true });
     expect(host.startCheckout).toHaveBeenLastCalledWith(expect.objectContaining({ cartKey: "cart1.secret", ...PAGES, requiredMode: "test" }));
 
     host.startCheckout.mockResolvedValueOnce({ status: "closed", readiness: liveDisallowed });
-    expect(await startServerCheckout(context().ctx, CONTACT, REVIEWED)).toMatchObject({ ok: false, error: { code: "PAYMENTS_UNAVAILABLE" } });
+    expect(await startServerCheckout(context().ctx, CONTACT, SHOWN)).toMatchObject({ ok: false, error: { code: "PAYMENTS_UNAVAILABLE" } });
 
     host.settleCheckout.mockResolvedValue({ status: "unpaid", orderId: "order:1" });
     host.startCheckout.mockResolvedValueOnce({ status: "closed", readiness: liveDisallowed });

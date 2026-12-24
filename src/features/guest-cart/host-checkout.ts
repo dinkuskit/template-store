@@ -71,16 +71,16 @@ function nextStep(result: StartCheckoutResult): CheckoutStep {
 
 const saysNobodyPays = (locals: App.Locals) => isDemoStoreNoticeEnabled(readStorefrontProfile(), locals);
 
-/** Opens the payment page, or finds the one already open. `hold` names the discount uses held for it. */
-async function open(ctx: ServerCartContext, input: Pick<StartCheckoutInput, "cartKey" | "checkout">, hold?: string): Promise<StartCheckoutResult> {
+/** Opens the payment page, or finds the one already open. `held` names the discount uses this Pay holds. */
+async function open(ctx: ServerCartContext, input: Pick<StartCheckoutInput, "cartKey" | "checkout">, held?: string): Promise<StartCheckoutResult> {
   const started = await storeHost.startCheckout({
     ...input,
     ...PAGES,
     ...(saysNobodyPays(ctx.locals) ? { requiredMode: "test" as const } : {}),
   });
   // No page was opened. `pending` is not one of these: nobody knows yet, so its uses stay held.
-  if (started.status === "refused" || started.status === "closed" || started.status === "ended") await releaseUnpaidCoupons(ctx, hold);
-  else if (hold) rememberHold(ctx, hold);
+  if (started.status === "refused" || started.status === "closed" || started.status === "ended") await releaseUnpaidCoupons(ctx, held);
+  else if (held) rememberHold(ctx, held);
   return started;
 }
 
@@ -93,17 +93,21 @@ async function resume(ctx: ServerCartContext, cartKey: string): Promise<StartChe
   return settled.status === "unpaid" ? open(ctx, { cartKey }) : settled;
 }
 
-/**
- * Starts checkout from the saved cart with the shopper's contact. `reviewToken` names the cart they were shown, and
- * Commerce locks only that one (template-store#287). `hold` names the discount uses this Pay holds.
- */
+/** What a checkout starts with besides the saved cart and the shopper's contact. */
+export type StartTerms = Readonly<{
+  /** The cart the shopper was shown. Commerce locks only that one (template-store#287). */
+  reviewToken: string;
+  /** The name this Pay holds discount uses under, or null (template-store#282). */
+  held: string | null;
+  news?: boolean;
+  addons?: readonly (AddonAnswer | TaxAnswer)[];
+}>;
+
+/** Starts checkout from the saved cart with the shopper's contact. */
 export async function startServerCheckout(
   ctx: ServerCartContext,
   contact: GuestCheckoutContact,
-  reviewToken: string,
-  news = false,
-  addons: readonly (AddonAnswer | TaxAnswer)[] = [],
-  hold?: string,
+  { reviewToken, held, news = false, addons = [] }: StartTerms,
 ): Promise<CheckoutStep> {
   if (isPlayground(ctx.locals)) {
     const started = await startPlaygroundCheckout(ctx, contact, news, addons, reviewToken);
@@ -114,7 +118,7 @@ export async function startServerCheckout(
   }
   const cartKey = readCartKey(ctx.cookies);
   if (!cartKey) return stop("NO_CART");
-  return nextStep(await open(ctx, { cartKey, checkout: checkoutRequest(contact, news, addons, reviewToken) }, hold));
+  return nextStep(await open(ctx, { cartKey, checkout: checkoutRequest(contact, news, addons, reviewToken) }, held ?? undefined));
 }
 
 /** Goes on with the checkout already under way: to its payment page, or to what became of it. Nothing new is bought. */

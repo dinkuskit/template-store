@@ -21,21 +21,21 @@ const priced = { from: "dinkus-coupons", ref: "h_1.c_2", codes: ["SPRING25"], li
 describe("Pay starts with codes only when Coupons answered every one", () => {
   it("starts when every code applies and the answer for Commerce came with them", async () => {
     answer = { codes: [spring], answer: priced };
-    expect(await checkCoupons(ctx, page, ["SPRING25"], "sam@example.test", "cap-mine.pay")).toMatchObject({ ok: true, answer: priced });
+    expect(await checkCoupons(ctx, page, ["SPRING25"], "sam@example.test", true)).toMatchObject({ ok: true, answer: priced });
   });
 
   it("waits when Coupons answered no result for a code, so checkout never starts at full price", async () => {
     answer = { codes: [], answer: null };
-    expect((await checkCoupons(ctx, page, ["SPRING25"], "sam@example.test", "cap-mine.pay")).ok).toBe(false);
+    expect((await checkCoupons(ctx, page, ["SPRING25"], "sam@example.test", true)).ok).toBe(false);
   });
 
   it("waits when a code applies but no answer for Commerce came with it", async () => {
     answer = { codes: [spring], answer: null };
-    expect((await checkCoupons(ctx, page, ["SPRING25"], "sam@example.test", "cap-mine.pay")).ok).toBe(false);
+    expect((await checkCoupons(ctx, page, ["SPRING25"], "sam@example.test", true)).ok).toBe(false);
   });
 
   it("waits when one of two codes has no result", async () => {
     answer = { codes: [spring], answer: priced };
-    expect((await checkCoupons(ctx, page, ["SPRING25", "FREESHIP"], "sam@example.test", "cap-mine.pay")).ok).toBe(false);
+    expect((await checkCoupons(ctx, page, ["SPRING25", "FREESHIP"], "sam@example.test", true)).ok).toBe(false);
   });
 });

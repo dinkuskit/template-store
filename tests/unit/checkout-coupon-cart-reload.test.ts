@@ -144,7 +144,7 @@ describe("checkout rechecks coupons without holding after a failed start reloads
     const typed = formWith([["coupon", "SAVE10"]]);
     const oldPage = cartPage(1, "10000");
     // Step 1: Pay checks & holds SAVE10 against the stale $100 cart (-$10).
-    const initial = await checkCoupons(ctx, oldPage, typed.codes, "shopper@example.test", "cap-mine.pay");
+    const initial = await checkCoupons(ctx, oldPage, typed.codes, "shopper@example.test", true);
     expect(initial.ok).toBe(true);
     expect(initial.box.discountMinor).toBe("1000");
 
@@ -203,7 +203,7 @@ describe("checkout rechecks coupons without holding after a failed start reloads
 
     const typed = formWith([["coupon", "MIN50"]]);
     const oldPage = cartPage(1, "10000");
-    const initial = await checkCoupons(ctx, oldPage, typed.codes, "shopper@example.test", "cap-mine.pay");
+    const initial = await checkCoupons(ctx, oldPage, typed.codes, "shopper@example.test", true);
     expect(initial.ok).toBe(true);
     expect(initial.box.discountMinor).toBe("1000");
     expect(initial.box.freeShipping).toBe(true);
@@ -259,7 +259,7 @@ describe("checkout rechecks coupons without holding after a failed start reloads
     };
 
     const typed = formWith([["coupon", "SAVE10"]]);
-    const initial = await checkCoupons(ctx, cartPage(1, "10000"), typed.codes, "shopper@example.test", "cap-mine.pay");
+    const initial = await checkCoupons(ctx, cartPage(1, "10000"), typed.codes, "shopper@example.test", true);
     const updatedBox = await redrawCouponsAfterStop(
       ctx,
       cartPage(2, "10000"),

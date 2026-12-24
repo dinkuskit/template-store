@@ -557,10 +557,10 @@ describe("Real @dinkuskit/commerce Playground zero-dollar authority chain", () =
     const first = await shown();
     // Another tab adds a second one. The total is $0.00 as before.
     await addToServerCart(visit(), { catalogItemId: harness.freeItemId, quantity: 1 });
-    expect(await startServerCheckout(visit(), contact, first)).toMatchObject({ ok: false, error: { code: "REVIEWED_CART_MISMATCH" } });
+    expect(await startServerCheckout(visit(), contact, { reviewToken: first, held: null })).toMatchObject({ ok: false, error: { code: "REVIEWED_CART_MISMATCH" } });
     expect(await readServerCart(visit())).toMatchObject({ ok: true, cart: { itemCount: 2 }, checkout: { attemptId: null } });
 
-    expect(await startServerCheckout(visit(), contact, await shown())).toEqual({ ok: true, location: "/checkout/success" });
+    expect(await startServerCheckout(visit(), contact, { reviewToken: await shown(), held: null })).toEqual({ ok: true, location: "/checkout/success" });
     expect(paymentsUpstream).not.toHaveBeenCalled();
   });
 
