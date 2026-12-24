@@ -3,7 +3,7 @@ import { request } from "@playwright/test";
 /**
  * Wait for the proof store's demo catalog before any test starts.
  *
- * The demo seed runs on a signed-in request (src/middleware.ts). A fresh
+ * The demo seed runs on a signed-in request (starter/src/middleware.ts). A fresh
  * store builds Commerce's unique indexes on its first requests, so the first
  * attempts are refused ("catalog commandId unique index inactive") and the
  * seed is tried again on the next signed-in request. When every browser test

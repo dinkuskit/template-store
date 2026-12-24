@@ -36,9 +36,9 @@ const {
   pinnedPaymentsDiscovery,
   planAccessProbes,
 } = await import("../scripts/lib/access-policy.mjs");
-const { DEMO_PRODUCTS } = await import("../scripts/demo-seed-policy.ts");
-const { demoPlaceholderImage, demoProductKind } = await import("../src/features/playground/demo-products.ts");
-const { buildMerchCollections } = await import("../src/features/store-shell/merch-catalog.ts");
+const { DEMO_PRODUCTS } = await import("../starter/src/features/demo-catalog/demo-seed-policy.ts");
+const { demoPlaceholderImage, demoProductKind } = await import("../starter/src/features/demo-catalog/demo-products.ts");
+const { buildMerchCollections } = await import("../starter/src/features/store-shell/merch-catalog.ts");
 
 // Only the TypeScript imports above need the .js resolution fallback.
 hooks.deregister();
@@ -49,7 +49,7 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 
 function deriveProductImagePaths() {
   const paths = new Set();
-  const seed = JSON.parse(readFileSync(new URL("../seed/seed.json", import.meta.url), "utf8"));
+  const seed = JSON.parse(readFileSync(new URL("../starter/seed/seed.json", import.meta.url), "utf8"));
   const collections = buildMerchCollections(seed.content?.products ?? [], seed.content?.categories ?? []);
   for (const collection of collections) {
     for (const item of collection.items) {

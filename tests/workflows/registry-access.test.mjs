@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { access } from "@emdash-cms/cloudflare";
 import { authenticate } from "@emdash-cms/cloudflare/auth";
-import { registryAccessOptions, selectedRegistryAccessOptions } from "../../scripts/registry-access.mjs";
+import { registryAccessOptions, selectedRegistryAccessOptions } from "../../starter/scripts/registry-access.mjs";
 
 const enabled = {
   DINKUS_REGISTRY_ACCESS_ENABLED: "1",
@@ -13,7 +13,7 @@ const enabled = {
 
 test("only a selected Registry Cloudflare build enables Access", () => {
   assert.equal(selectedRegistryAccessOptions({}), undefined);
-  assert.equal(selectedRegistryAccessOptions({ ...enabled, DINKUS_WRANGLER_CONFIG: "wrangler.playground.jsonc" }), undefined);
+  assert.equal(selectedRegistryAccessOptions({ ...enabled, DINKUS_WRANGLER_CONFIG: "apps/playground/wrangler.playground.jsonc" }), undefined);
   assert.equal(selectedRegistryAccessOptions({ ...enabled, DINKUS_HOSTING_PROFILE: "node" }), undefined);
   assert.equal(selectedRegistryAccessOptions({ ...enabled, DINKUS_REGISTRY_ACCESS_ENABLED: "0" }), undefined);
   assert.deepEqual(selectedRegistryAccessOptions(enabled), registryAccessOptions(enabled));

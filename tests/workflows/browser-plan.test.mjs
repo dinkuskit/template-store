@@ -7,7 +7,7 @@ test("record-only changes skip the browser tests", () => {
 });
 
 test("any other change, or no readable change, runs the browser tests", () => {
-  assert.equal(needsBrowser(["README.md", "src/pages/index.astro"]), true);
+  assert.equal(needsBrowser(["README.md", "starter/src/pages/index.astro"]), true);
   assert.equal(needsBrowser(["skills/store-verification/SKILL.md"]), true);
   assert.equal(needsBrowser(["proof/registry-host-preparation-20261012/README.md"]), true);
   assert.equal(needsBrowser([".github/workflows/ci.yml"]), true);

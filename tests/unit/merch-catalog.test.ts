@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildMerchCollections, publicMerchCollections, categoryAnchor, categoryPath, productPath } from "../../src/features/store-shell/merch-catalog.js";
+import { buildMerchCollections, publicMerchCollections, categoryAnchor, categoryPath, productPath } from "../../starter/src/features/store-shell/merch-catalog.js";
 
 const categories = [
   { id: "tees", data: { title: "Tees" } },

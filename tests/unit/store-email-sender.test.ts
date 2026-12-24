@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createCloudflareEmailDeliver } from "@emdash-cms/cloudflare/plugins/cloudflare-email";
 
-import { CLOUDFLARE_EMAIL_PLUGIN_ID, createPlugin, guardedDeliver, isCartEmail, MARKETING_BLOCKED } from "../../src/features/store-email/cloudflare-email.js";
-import { storeCloudflareEmail, storeEmailFrom } from "../../src/features/store-email/sender.mjs";
+import { CLOUDFLARE_EMAIL_PLUGIN_ID, createPlugin, guardedDeliver, isCartEmail, MARKETING_BLOCKED } from "../../starter/src/features/store-email/cloudflare-email.js";
+import { storeCloudflareEmail, storeEmailFrom } from "../../starter/src/features/store-email/sender.mjs";
 
 // store-email-sender-20261122: Cloudflare sends the store's transactional email from its own address and refuses the
 // abandoned cart email, the only email that carries a cart link's stop link.

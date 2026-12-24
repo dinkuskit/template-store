@@ -1,6 +1,6 @@
 import { expect, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 
-import { pairedCommerceRuntimeId } from "../../../scripts/lib/paired-commerce.mjs";
+import { pairedCommerceRuntimeId } from "../../../starter/scripts/lib/paired-commerce.mjs";
 import { pluginUniqueIndexName } from "./plugin-index";
 
 // Commerce sells a product from its Content > Products page: the page's Dinkus Commerce panel adds price and
@@ -9,7 +9,7 @@ import { pluginUniqueIndexName } from "./plugin-index";
 const headers = { "X-EmDash-Request": "1" };
 /**
  * The installed Commerce: the npm release under its Registry runtime id, as every store mounts it
- * (template-one-build-registry-20261031). DINKUS_COMMERCE_PROFILE picks another package, as in astro.config.mjs.
+ * (template-one-build-registry-20261031). DINKUS_COMMERCE_PROFILE picks another package, as in starter/astro.config.mjs.
  */
 export const COMMERCE_ID: string = pairedCommerceRuntimeId();
 export const COMMERCE_API = `/_emdash/api/plugins/${COMMERCE_ID}`;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { DEMO_PRODUCTS, DEMO_SKUS, isDemoSku } from "../../scripts/demo-seed-policy.js";
+import { DEMO_PRODUCTS, DEMO_SKUS, isDemoSku } from "../../starter/src/features/demo-catalog/demo-seed-policy.js";
 
 describe("demo catalog data", () => {
   it("keeps the demo write set to the shipped hosted SKUs", () => {

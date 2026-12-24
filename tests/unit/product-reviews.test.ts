@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ratingText, readProductReviews, readPublishedProductRatings, reviewsHeading, reviewsJsonLd, reviewsPageHref, starFill } from "../../src/features/product-reviews/index.js";
-import { REVIEWS_REGISTRY_RUNTIME_ID } from "../../src/features/review-form/index.js";
+import { ratingText, readProductReviews, readPublishedProductRatings, reviewsHeading, reviewsJsonLd, reviewsPageHref, starFill } from "../../starter/src/features/product-reviews/index.js";
+import { REVIEWS_REGISTRY_RUNTIME_ID } from "../../starter/src/features/review-form/index.js";
 
 const PAGE = "https://store.example.test/products/camp-mug";
 const REVIEW = { id: "review-1", stars: 5, body: "Keeps coffee hot.", name: "Sam T.", createdAt: "2026-11-20T15:04:05.000Z", verifiedBuyer: true };

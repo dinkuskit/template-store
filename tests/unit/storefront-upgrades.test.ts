@@ -7,14 +7,14 @@ import { OptionsRepository, SchemaRegistry } from "emdash";
 import { runMigrations } from "emdash/db";
 import { createDialect } from "emdash/db/sqlite";
 import { applySeed } from "emdash/seed";
-import { PAGE_URL_PATTERN, PRODUCT_CATEGORY_FIELD_INPUT, STORE_FOLDER_GROUP, VISUAL_LABEL_FIELD_LABEL } from "../../src/features/store-shell/product-schema-upgrade.js";
+import { PAGE_URL_PATTERN, PRODUCT_CATEGORY_FIELD_INPUT, STORE_FOLDER_GROUP, VISUAL_LABEL_FIELD_LABEL } from "../../starter/src/features/store-shell/product-schema-upgrade.js";
 import {
   STOREFRONT_UPGRADES,
   STOREFRONT_UPGRADES_OPTION,
   storeIsSetUp,
   storefrontUpgrader,
   upgradeStorefront,
-} from "../../src/features/store-shell/storefront-upgrades.js";
+} from "../../starter/src/features/store-shell/storefront-upgrades.js";
 
 const options = { includeContent: true, onConflict: "skip", skipMediaDownload: true } as const;
 const ALL = STOREFRONT_UPGRADES.map((upgrade) => upgrade.name);
@@ -189,7 +189,7 @@ describe("a fresh store from the current seed", () => {
     const db = new Kysely<never>({ dialect: createDialect({ url: ":memory:" }) });
     try {
       await runMigrations(db as never);
-      await applySeed(db as never, JSON.parse(readFileSync("seed/seed.json", "utf8")), options);
+      await applySeed(db as never, JSON.parse(readFileSync("starter/seed/seed.json", "utf8")), options);
       const rows = (await sql<{ slug: string; nav_group: string | null; has_seo: number }>`
         select slug, nav_group, has_seo from _emdash_collections order by slug`.execute(db)).rows;
       expect(Object.fromEntries(rows.map((row) => [row.slug, row.nav_group]))).toMatchObject({

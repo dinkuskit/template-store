@@ -1,0 +1,8 @@
+# pnpm's settings for this store. It is one package, not a workspace.
+engineStrict: true
+allowBuilds:
+  esbuild: true
+  workerd: true
+# pnpm holds back releases less than a day old. DinkusKit's own are pinned in package.json, so take them at once.
+minimumReleaseAgeExclude:
+  - '@dinkuskit/*'

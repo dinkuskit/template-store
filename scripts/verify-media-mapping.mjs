@@ -4,7 +4,7 @@
  * Media Library & Commerce Media Mapping guard for EmDash + DinkusKit storefronts.
  *
  * Static mode (default in CI / `pnpm verify:media-mapping`):
- *   1. Verifies every seeded product in `seed/seed.json` and `scripts/demo-seed-policy.ts`
+ *   1. Verifies every seeded product in `starter/seed/seed.json` and `starter/src/features/demo-catalog/demo-seed-policy.ts`
  *      has an explicit media asset or seed-upload mapping that resolves on disk or in `seed.media`.
  *   2. Scans `src/` to catch unguarded static `/images/...` references that bypass EmDash
  *      Media Library / Commerce `image` fields, while permitting explicit fallback-only usage
@@ -32,7 +32,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { commerceProfile } from "../src/features/commerce-profile/profiles.mjs";
+import { commerceProfile } from "../starter/src/features/commerce-profile/profiles.mjs";
 
 const DEFAULT_ROOT = resolve(import.meta.dirname, "..");
 const SOURCE_EXTENSIONS = new Set([".astro", ".ts", ".tsx", ".js", ".jsx", ".mjs"]);
@@ -422,7 +422,7 @@ function validateSeedFile({ rootDir, seedPath, publicDir }) {
       const stem = data.visual_label.trim().toLowerCase();
       if (!SAFE_SEGMENT.test(stem) || !hasPublicAsset(publicDir, `merch/${stem}.svg`)) {
         failures.push(
-          `seed product "${productLabel}" visual_label "${data.visual_label}" is missing required asset "public/merch/${stem}.svg"`,
+          `seed product "${productLabel}" visual_label "${data.visual_label}" is missing required asset "starter/public/merch/${stem}.svg"`,
         );
       }
       continue;
@@ -477,7 +477,7 @@ async function validateDemoSeedPolicy({ rootDir, demoSeedPath, publicDir, requir
 
     const stem = demoProductAssetStem(product);
     if (!SAFE_SEGMENT.test(stem) || !hasPublicAsset(publicDir, `images/products/${stem}.svg`)) {
-      failures.push(`demo seed product "${sku}" is missing media asset "public/images/products/${stem}.svg"`);
+      failures.push(`demo seed product "${sku}" is missing media asset "starter/public/images/products/${stem}.svg"`);
     }
   }
 
@@ -632,8 +632,8 @@ function findStringLiterals(source) {
   return literals;
 }
 
-function scanStorefrontSources({ rootDir, srcDir }) {
-  const files = listSourceFiles(srcDir);
+function scanStorefrontSources({ rootDir, srcDirs }) {
+  const files = srcDirs.flatMap((srcDir) => listSourceFiles(srcDir));
   const failures = [];
   const exportedPlaceholderHelpers = new Set();
   const strippedByFile = new Map();
@@ -726,15 +726,16 @@ function scanStorefrontSources({ rootDir, srcDir }) {
  */
 export async function verifyStaticMediaMapping(options = {}) {
   const rootDir = resolve(options.rootDir ?? DEFAULT_ROOT);
-  const seedPath = resolve(rootDir, options.seedPath ?? "seed/seed.json");
-  const demoSeedPath = resolve(rootDir, options.demoSeedPath ?? "scripts/demo-seed-policy.ts");
-  const publicDir = resolve(rootDir, options.publicDir ?? "public");
-  const srcDir = resolve(rootDir, options.srcDir ?? "src");
+  const seedPath = resolve(rootDir, options.seedPath ?? "starter/seed/seed.json");
+  const demoSeedPath = resolve(rootDir, options.demoSeedPath ?? "starter/src/features/demo-catalog/demo-seed-policy.ts");
+  const publicDir = resolve(rootDir, options.publicDir ?? "starter/public");
+  // The store's pages, and what the playground and the proof store add to them.
+  const srcDirs = (options.srcDirs ?? ["starter/src", "apps"]).map((dir) => resolve(rootDir, dir));
   const requireDemoSeed = Boolean(options.demoSeedPath);
 
   const seedResult = validateSeedFile({ rootDir, seedPath, publicDir });
   const demoResult = await validateDemoSeedPolicy({ rootDir, demoSeedPath, publicDir, requireDemoSeed });
-  const srcResult = scanStorefrontSources({ rootDir, srcDir });
+  const srcResult = scanStorefrontSources({ rootDir, srcDirs });
 
   const failures = [...seedResult.failures, ...demoResult.failures, ...srcResult.failures];
   return {
@@ -905,7 +906,7 @@ function validProjectedDimension(value) {
 }
 
 /**
- * Validate a projected Commerce image against `readCommerceImage` (`src/features/commerce-catalog/media.ts`)
+ * Validate a projected Commerce image against `readCommerceImage` (`starter/src/features/commerce-catalog/media.ts`)
  * AND require `placeholder === false`.
  */
 export function validateProjectedCommerceImage(value, productName, label) {

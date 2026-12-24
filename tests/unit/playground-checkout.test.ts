@@ -16,8 +16,8 @@ import {
   showsSandboxCheckoutNotice,
   validateCheckoutBody,
   visitorIp,
-} from "../../src/features/playground-checkout/index.js";
-import { COMMERCE_REGISTRY_RUNTIME_ID } from "../../src/features/guest-cart/checkout-protocol.js";
+} from "../../apps/playground/src/features/playground-checkout/index.js";
+import { COMMERCE_REGISTRY_RUNTIME_ID } from "../../starter/src/features/guest-cart/checkout-protocol.js";
 
 const startPath = `/_emdash/api/plugins/${COMMERCE_REGISTRY_RUNTIME_ID}/checkout/guest/start`;
 
@@ -55,20 +55,20 @@ describe("sandbox checkout notice", () => {
   });
 
   it("renders both notices on the cart and checkout and never pre-fills card fields", () => {
-    const notice = readFileSync("src/features/guest-cart/TestCheckoutNotice.astro", "utf8");
+    const notice = readFileSync("starter/src/features/guest-cart/TestCheckoutNotice.astro", "utf8");
     expect(notice).toContain("{notice.card}");
     expect(notice).toContain("{notice.limit}");
     expect(notice).not.toMatch(/<input|<form/);
-    const cart = readFileSync("src/pages/cart.astro", "utf8");
+    const cart = readFileSync("starter/src/pages/cart.astro", "utf8");
     expect(cart).toContain("{testCheckoutNotice && <TestCheckoutNotice notice={testCheckoutNotice} />}");
-    const checkout = readFileSync("src/pages/checkout/index.astro", "utf8");
+    const checkout = readFileSync("starter/src/pages/checkout/index.astro", "utf8");
     expect(checkout).toContain("{testCheckoutNotice && <TestCheckoutNotice notice={testCheckoutNotice} />}");
     for (const file of [
-      "src/pages/cart.astro",
-      "src/pages/checkout/index.astro",
-      "src/features/guest-cart/GuestCart.astro",
-      "src/features/guest-cart/GuestCheckout.astro",
-      "src/features/playground-checkout/index.ts",
+      "starter/src/pages/cart.astro",
+      "starter/src/pages/checkout/index.astro",
+      "starter/src/features/guest-cart/GuestCart.astro",
+      "starter/src/features/guest-cart/GuestCheckout.astro",
+      "apps/playground/src/features/playground-checkout/index.ts",
     ]) {
       expect(readFileSync(file, "utf8")).not.toMatch(/cc-number|card-number|value="4242/i);
     }
@@ -143,9 +143,9 @@ describe("checkout body validation", () => {
   });
 
   it("guards checkout routes in middleware before seeding the playground DB", () => {
-    const middleware = readFileSync("src/middleware.ts", "utf8");
+    const middleware = readFileSync("apps/playground/src/store-middleware.ts", "utf8");
     expect(middleware.indexOf("guardSandboxCheckout(context.request"))
-      .toBeLessThan(middleware.indexOf("await ensurePlaygroundDemoCatalog(db, { runtime, origin: context.url.origin })"));
+      .toBeLessThan(middleware.indexOf("await seedVisitorStore("));
     expect(middleware.indexOf("guardSandboxCheckout(context.request"))
       .toBeLessThan(middleware.indexOf("withCheckoutVisitor("));
   });
@@ -206,25 +206,25 @@ describe("Payments config and store pass", () => {
     expect(visitorIp(new Request("https://p.test/"))).toBeNull();
     expect(visitorIp(new Request("https://p.test/", { headers: { "cf-connecting-ip": "not an ip" } }))).toBeNull();
     expect(visitorIp(new Request("https://p.test/", { headers: { "cf-connecting-ip": "2001:db8::1" } }))).toBe("2001:db8::1");
-    const middleware = readFileSync("src/middleware.ts", "utf8");
+    const middleware = readFileSync("apps/playground/src/store-middleware.ts", "utf8");
     expect(middleware).toContain("checkoutJsonError(429, SANDBOX_RATE_LIMITED_MESSAGE)");
-    expect(middleware).toMatch(/kind === "start" && isPlayground && !visitorIp\(request\)\) \{\s*return checkoutJsonError\(400, SANDBOX_CLIENT_IP_MESSAGE\)/);
+    expect(middleware).toMatch(/kind === "start" && !visitorIp\(request\)\) \{\s*return checkoutJsonError\(400, SANDBOX_CLIENT_IP_MESSAGE\)/);
   });
 
   it("success page confirms only through Commerce's paid order for the cart cookie", () => {
-    const page = readFileSync("src/pages/checkout/success.astro", "utf8");
+    const page = readFileSync("starter/src/pages/checkout/success.astro", "utf8");
     expect(page).toContain("<GuestCheckoutReturn result={result} contactHref={contactHref} />");
     expect(page).toContain("loadCheckoutReturn(");
     // No caller-selected Stripe session id is looked up under the shared playground credential.
     expect(page).not.toMatch(/session_id|lookupCheckoutReceipt|PAYMENTS_STORE_KEY|getStorePass/);
     expect(page).not.toMatch(/wakes\?|ackWake|wake-client/);
-    expect(readFileSync("src/features/playground-checkout/index.ts", "utf8")).not.toContain("/v1/checkout/receipt");
+    expect(readFileSync("apps/playground/src/features/playground-checkout/index.ts", "utf8")).not.toContain("/v1/checkout/receipt");
   });
 });
 
 describe("playground flat-rate shipping", () => {
   it("is a flat USD Commerce shipping configuration (no Ship labels)", async () => {
-    const source = readFileSync("src/features/playground/flat-rate-shipping.ts", "utf8");
+    const source = readFileSync("apps/playground/src/features/playground/flat-rate-shipping.ts", "utf8");
     expect(source).toMatch(/PLAYGROUND_FLAT_RATE_SHIPPING = Object\.freeze\(\{\s*configurationId: "playground-flat-rate",\s*revision: 1,\s*mode: "flat" as const,\s*amount: Object\.freeze\(\{ currency: "USD" as const, minor: "500" \}\)/);
   });
 });

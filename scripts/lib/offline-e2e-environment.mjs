@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
-import { PAIRED_COMMERCE_DIR_ENV, resolvePairedCommerceDir } from "./paired-commerce.mjs";
-import { PAIRED_REVIEWS_DIR_ENV, resolvePairedReviewsDir } from "./paired-reviews.mjs";
+import { PAIRED_COMMERCE_DIR_ENV, resolvePairedCommerceDir } from "../../starter/scripts/lib/paired-commerce.mjs";
+import { PAIRED_REVIEWS_DIR_ENV } from "../../starter/scripts/lib/paired-reviews.mjs";
+import { resolvePairedReviewsDir } from "./paired-reviews.mjs";
 
 const ROOTS = Object.freeze({
   proof: ".artifacts/e2e",

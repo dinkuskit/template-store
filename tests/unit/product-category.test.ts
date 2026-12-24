@@ -5,9 +5,9 @@ import {
   lookupStandardCategory,
   productCategoryId,
   standardCategory,
-} from "../../src/features/product-category/index.js";
+} from "../../starter/src/features/product-category/index.js";
 
-const table = JSON.parse(readFileSync("src/features/product-category/taxonomy.json", "utf8"));
+const table = JSON.parse(readFileSync("starter/src/features/product-category/taxonomy.json", "utf8"));
 
 // template-product-category-list-20261124: Shopify's Standard Product Taxonomy, pinned 2026-11.
 describe("standard product category lookup", () => {

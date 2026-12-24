@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { readStorefrontSearchPage } from "../../src/features/store-shell/search-result-page.js";
+import { readStorefrontSearchPage } from "../../starter/src/features/store-shell/search-result-page.js";
 
 type Search = (cursor?: string) => Promise<{ items: string[]; nextCursor?: string }>;
 const visible = async (items: string[]) => items.filter(item => !item.startsWith("off-shop"));

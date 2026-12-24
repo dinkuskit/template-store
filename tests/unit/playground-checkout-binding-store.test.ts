@@ -7,7 +7,7 @@ import {
   sharedPlaygroundCheckoutBindingStore,
   type SharedCheckoutDoNamespace,
   type SharedCheckoutSqlStub,
-} from "../../src/features/playground-checkout/binding-store.js";
+} from "../../apps/playground/src/features/playground-checkout/binding-store.js";
 
 const SCHEMA_QUERY_PATTERN =
   /^\s*(?:CREATE TABLE|PRAGMA table_info|ALTER TABLE|UPDATE playground_checkout_bindings SET revision = 'legacy-v0')/iu;

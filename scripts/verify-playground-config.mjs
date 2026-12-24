@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-const config = readFileSync("wrangler.playground.jsonc", "utf8");
+const config = readFileSync("apps/playground/wrangler.playground.jsonc", "utf8");
 const forbidden = /\b(?:secret|payments?|coupons?|stripe)\b/i;
 
 if (forbidden.test(config)) {

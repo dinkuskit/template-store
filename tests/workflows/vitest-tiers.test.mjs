@@ -32,7 +32,7 @@ test("verify-web runs the required commands once in each mode and propagates fai
     writeFileSync(join(dir, tool), `#!/bin/sh
 echo "${tool} $*"
 case "$*" in
-  "exec astro build"|"exec playwright test") echo "ENV($*): db=\${DINKUS_TEMPLATE_DB_URL:-} profile=\${DINKUS_STOREFRONT_PROFILE:-}" ;;
+  "exec astro build --config apps/proof/astro.config.mjs"|"exec playwright test") echo "ENV($*): db=\${DINKUS_TEMPLATE_DB_URL:-} profile=\${DINKUS_STOREFRONT_PROFILE:-}" ;;
 esac
 case "$0" in
   */curl) case "$*" in *"http://127.0.0.1:4640/"*) echo "Dinkus Demo Heavyweight T-Shirt" ;; esac ;;
@@ -47,7 +47,7 @@ if [ "$*" = "$FAIL_AT" ]; then exit 9; fi
     });
   }
   const quick = [
-    "pnpm prepare:sources",
+    "pnpm prepare:sources", "pnpm exec astro sync --root starter",
     `node --test ${globSync("tests/workflows/*.test.mjs").sort().join(" ")}`,
     "pnpm exec vitest run --project store --project host-unit",
     "node scripts/check-features.mjs", "node scripts/check-import-boundaries.mjs", "node scripts/check-worktree-text.mjs",
@@ -56,7 +56,7 @@ if [ "$*" = "$FAIL_AT" ]; then exit 9; fi
   ];
   const runtime = ["pnpm exec vitest run --project runtime"];
   const reviews = "node scripts/prepare-paired-reviews.mjs";
-  const build = "pnpm exec astro build";
+  const build = "pnpm exec astro build --config apps/proof/astro.config.mjs";
   const browser = "pnpm exec playwright test";
   const crawl = "node bin/verify-site http://127.0.0.1:4640 --strict-crawl --demo-host";
   for (const [mode, commands] of Object.entries({
@@ -72,7 +72,7 @@ if [ "$*" = "$FAIL_AT" ]; then exit 9; fi
     assert.equal(observed.filter((line) => line === typecheck).length, commands.includes(quick[0]) ? 1 : 0, mode);
     assert.deepEqual(observed.filter((line) => line !== typecheck), commands, mode);
     if (mode === "checks" || mode === "full") {
-      assert.match(result.stdout, /ENV\(exec astro build\): db=file:.*\.artifacts\/verify-site\/content\.db profile=proof/u, mode);
+      assert.match(result.stdout, /ENV\(exec astro build --config apps\/proof\/astro\.config\.mjs\): db=file:.*\.artifacts\/verify-site\/content\.db profile=proof/u, mode);
     }
     if (mode === "full") {
       assert.match(result.stdout, /ENV\(exec playwright test\): db= profile=$/mu, mode);

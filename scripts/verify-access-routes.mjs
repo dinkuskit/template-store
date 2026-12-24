@@ -67,7 +67,7 @@ function wildcardBypassExists() {
     ? resolve(process.env.ACCESS_ROUTES_POLICY_ROOT)
     : root;
   // The committed Worker configs: a store's own, which `pnpm run deploy` completes, and the playground's.
-  const policyFiles = ["docs/DEPLOY.md", "wrangler.jsonc", "wrangler.playground.jsonc"];
+  const policyFiles = ["starter/docs/DEPLOY.md", "starter/wrangler.jsonc", "apps/playground/wrangler.playground.jsonc"];
   const wildcard = /\/_emdash\/api\/plugins\/(?:\*|(?:[a-z0-9_-]+|<plugin>|\{plugin\})\/\*)/u;
   return policyFiles.some((file) => {
     const path = resolve(policyRoot, file);

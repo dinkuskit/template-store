@@ -96,6 +96,16 @@ test("production builds and restores the playground with CI's exact steps", () =
   );
 });
 
+test("previews and production record the starter commit they are built on", () => {
+  for (const workflow of [ci, production]) {
+    const body = jobBody(workflow, "deploy-playground");
+    assert.match(body, /ref: \$\{\{ env\.SOURCE_SHA \}\}\n(?: +#.*\n)? +fetch-depth: 0\n/u);
+    assert.match(body, /starter_commit="\$\(git log -1 --format=%H "\$SOURCE_SHA" -- starter\)"\n +test -n "\$starter_commit"\n/u);
+    assert.match(body, /message="template-store=\$\{SOURCE_SHA\} starter=\$\{starter_commit\} commerce=\$\{commerce_commit\}"/u);
+    assert.match(body, /--message "\$\{\{ steps\.commits\.outputs\.message \}\}"/u);
+  }
+});
+
 test("every workflow action is pinned to a full commit, the same one everywhere", () => {
   const pins = new Map();
   for (const name of readdirSync(workflows)) {

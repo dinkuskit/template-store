@@ -8,11 +8,9 @@ import {
   PAIRED_REVIEWS_DIR_ENV,
   REVIEWS_REGISTRY_RUNTIME_ID,
   hasReviewsBuild,
-  pairedReviewsDefaultDir,
   pairedReviewsDescriptor,
-  pairedReviewsPin,
-  resolvePairedReviewsDir,
-} from "../../scripts/lib/paired-reviews.mjs";
+} from "../../starter/scripts/lib/paired-reviews.mjs";
+import { pairedReviewsDefaultDir, pairedReviewsPin, resolvePairedReviewsDir } from "../../scripts/lib/paired-reviews.mjs";
 
 const PIN = { repository: "https://github.com/dinkuskit/reviews.git", commit: "d6d2133bd4824e474e3002787c34f150ea662f24" };
 
@@ -70,6 +68,6 @@ test("the mounted Reviews is the developer's checkout, else the pin's build, els
 });
 
 test("the page and the proof store name the same Reviews id", () => {
-  const page = readFileSync(resolve(import.meta.dirname, "../../src/features/review-form/index.ts"), "utf8");
+  const page = readFileSync(resolve(import.meta.dirname, "../../starter/src/features/review-form/index.ts"), "utf8");
   assert.ok(page.includes(`"${REVIEWS_REGISTRY_RUNTIME_ID}"`));
 });

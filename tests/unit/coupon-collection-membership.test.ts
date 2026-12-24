@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CouponAnswer, CouponAsk } from "../../src/features/coupons/index.js";
+import type { CouponAnswer, CouponAsk } from "../../starter/src/features/coupons/index.js";
 
 type RefEntry = { id: string; data: { status: string } };
 type RefPage = { entries: RefEntry[]; nextCursor?: string };
@@ -15,7 +15,7 @@ const state: { refPages: RefPage[]; asks: CouponAsk[]; answer: CouponAnswer | nu
   answer: null,
 };
 
-vi.mock("../../src/features/commerce-catalog/index.js", () => ({
+vi.mock("../../starter/src/features/commerce-catalog/index.js", () => ({
   readCommerceCatalog: vi.fn(async () => [{ id: "prod-mug", page: "page-mug", variants: [{ id: "mug" }] }]),
 }));
 vi.mock("emdash", () => ({
@@ -25,8 +25,8 @@ vi.mock("emdash", () => ({
     return state.refPages[index] ?? { entries: [] };
   }),
 }));
-vi.mock("../../src/features/coupons/index.js", async (original) => {
-  const actual = await original<typeof import("../../src/features/coupons/index.js")>();
+vi.mock("../../starter/src/features/coupons/index.js", async (original) => {
+  const actual = await original<typeof import("../../starter/src/features/coupons/index.js")>();
   return {
     ...actual,
     askCoupons: vi.fn(async (_origin: string, ask: CouponAsk) => {
@@ -37,7 +37,7 @@ vi.mock("../../src/features/coupons/index.js", async (original) => {
   };
 });
 
-const { checkCoupons, INCOMPLETE_COLLECTION_MEMBERSHIP, INCOMPLETE_COLLECTION_MESSAGE } = await import("../../src/features/coupons/checkout.js");
+const { checkCoupons, INCOMPLETE_COLLECTION_MEMBERSHIP, INCOMPLETE_COLLECTION_MESSAGE } = await import("../../starter/src/features/coupons/checkout.js");
 
 const ctx = {
   locals: {},

@@ -7,10 +7,11 @@ import { isDeepStrictEqual } from "node:util";
 const controls = [
   ".github/scripts/playground-build-artifact.mjs", ".github/workflows/ci.yml",
   ".github/workflows/deploy-playground.yml", ".nvmrc",
-  "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "astro.playground.config.mjs",
-  "wrangler.playground.jsonc", "scripts/prepare-source-deps.mjs", "scripts/prepare-playground-plugins.mjs",
-  "scripts/lib/paired-commerce.mjs", "src/features/commerce-profile/profiles.mjs",
-  "src/features/playground-plugins/registry-plugins.mjs",
+  "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "apps/playground/astro.playground.config.mjs",
+  "apps/playground/wrangler.playground.jsonc", "scripts/prepare-source-deps.mjs", "scripts/prepare-playground-plugins.mjs",
+  "scripts/lib/playground-commerce.mjs", "scripts/lib/pinned-build.mjs",
+  "apps/overlay.mjs", "starter/astro.config.mjs", "starter/package.json", "starter/src/features/commerce-profile/profiles.mjs",
+  "apps/playground/src/features/playground-plugins/registry-plugins.mjs",
 ];
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const refuse = (message) => { throw new Error(message); };
@@ -81,7 +82,7 @@ export function buildInputs(root, env) {
   return {
     context: buildContext(env),
     toolchain: { node: process.version, pnpm, platform: process.platform, architecture: process.arch },
-    buildEnvironment: { commerceProfile: profile, wranglerConfig: "wrangler.playground.jsonc", nodeEnv: "production" },
+    buildEnvironment: { commerceProfile: profile, wranglerConfig: "apps/playground/wrangler.playground.jsonc", nodeEnv: "production" },
     pins: pkg.dinkuskit,
     controls: Object.fromEntries(controls.map((path) => [path, digest(readFileSync(join(root, path)))])),
   };

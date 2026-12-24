@@ -16,7 +16,7 @@ export default defineConfig({
   use: { baseURL: `http://127.0.0.1:${port}`, trace: "retain-on-failure", screenshot: "only-on-failure",
     ...(process.env.DINKUS_CHROMIUM_PATH ? { launchOptions: { executablePath: process.env.DINKUS_CHROMIUM_PATH } } : {}) },
   webServer: {
-    command: `pnpm exec astro dev --host 127.0.0.1 --port ${port} --ignore-lock`,
+    command: `pnpm exec astro dev --root starter --host 127.0.0.1 --port ${port} --ignore-lock`,
     env: { ASTRO_DEV_BACKGROUND: "0" },
     cwd: "../..",
     url: `http://127.0.0.1:${port}/_emdash/api/setup/dev-bypass`,

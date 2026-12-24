@@ -24,7 +24,7 @@ const reset = () => {
   });
 };
 
-vi.mock("../../src/features/commerce-catalog/index.js", () => ({
+vi.mock("../../starter/src/features/commerce-catalog/index.js", () => ({
   readCommerceCatalog: vi.fn(async () => {
     if (state.catalogFails) throw new Error("catalog down");
     return [{ id: "prod-mug", page: "page-mug", variants: [{ id: "mug" }] }];
@@ -46,7 +46,7 @@ vi.mock("emdash", () => ({
   }),
 }));
 
-const { couponLines } = await import("../../src/features/coupons/lines.js");
+const { couponLines } = await import("../../starter/src/features/coupons/lines.js");
 
 const page = {
   result: { ok: true, cart: { lines: [{ catalogItemId: "mug", quantity: 2 }] } },

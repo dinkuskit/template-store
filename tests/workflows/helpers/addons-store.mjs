@@ -17,10 +17,10 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 
 import { pinnedPlugin } from "../../../packages/host/tests/integration/plugins.mjs";
-import { pairedHostPlugins } from "../../../scripts/lib/paired-host-plugins.mjs";
-import { pairedCommerceDescriptor, resolvePairedCommerceDir } from "../../../scripts/lib/paired-commerce.mjs";
-import { pairedCouponsDescriptor, resolvePairedCouponsDir } from "../../../scripts/lib/paired-coupons.mjs";
-import { pairedTaxDescriptor, resolvePairedTaxDir } from "../../../scripts/lib/paired-tax.mjs";
+import { pairedHostPlugins } from "../../../starter/scripts/lib/paired-host-plugins.mjs";
+import { pairedCommerceDescriptor, resolvePairedCommerceDir } from "../../../starter/scripts/lib/paired-commerce.mjs";
+import { pairedCouponsDescriptor, resolvePairedCouponsDir } from "../../../starter/scripts/lib/paired-coupons.mjs";
+import { pairedTaxDescriptor, resolvePairedTaxDir } from "../../../starter/scripts/lib/paired-tax.mjs";
 
 const commerceDir = resolvePairedCommerceDir();
 assert.ok(commerceDir, "DINKUS_PAIRED_COMMERCE_DIR is empty; this proof needs Commerce");
@@ -84,18 +84,18 @@ const { emdashLoader } = await import("emdash/runtime");
 const { withEmDashRuntime } = await import("emdash/middleware");
 const { createSandboxRunner } = await import("@emdash-cms/sandbox-workerd/sandbox");
 const { saveMerchantStoreSettings } = await import("@dinkuskit/commerce");
-const { COMMERCE_REGISTRY_RUNTIME_ID: COMMERCE } = await import("../../../src/features/guest-cart/checkout-protocol.ts");
-const { addToServerCart, CART_COOKIE, HOLD_COOKIE, readServerCart, releaseUnpaidCoupons, rememberHold, setServerCartQuantity } = await import("../../../src/features/guest-cart/server-cart.ts");
-const { startServerCheckout } = await import("../../../src/features/guest-cart/host-checkout.ts");
-const { loadServerCartPage } = await import("../../../src/features/guest-cart/server-view.ts");
-const { loadCheckoutReturn } = await import("../../../src/features/guest-cart/server-return.ts");
+const { COMMERCE_REGISTRY_RUNTIME_ID: COMMERCE } = await import("../../../starter/src/features/guest-cart/checkout-protocol.ts");
+const { addToServerCart, CART_COOKIE, HOLD_COOKIE, readServerCart, releaseUnpaidCoupons, rememberHold, setServerCartQuantity } = await import("../../../starter/src/features/guest-cart/server-cart.ts");
+const { startServerCheckout } = await import("../../../starter/src/features/guest-cart/host-checkout.ts");
+const { loadServerCartPage } = await import("../../../starter/src/features/guest-cart/server-view.ts");
+const { loadCheckoutReturn } = await import("../../../starter/src/features/guest-cart/server-return.ts");
 const { reconcilePayments } = await import("../../../packages/host/src/reconcile.ts");
-const { checkCoupons, couponBoxOn } = await import("../../../src/features/coupons/checkout.ts");
-const { askCoupons, COUPONS_RUNTIME_ID: COUPONS, COUPONS_SLUG, releaseCoupons } = await import("../../../src/features/coupons/index.ts");
-const { couponLines } = await import("../../../src/features/coupons/lines.ts");
-const { checkTax, TAX_RUNTIME_ID: TAX, TAX_SLUG } = await import("../../../src/features/tax/index.ts");
-const { callCommerceRoute } = await import("../../../src/features/playground/demo-registry-seed.ts");
-const { ensureCommerceStorageIndexes } = await import("../../../src/features/playground/demo-commerce-seed.ts");
+const { checkCoupons, couponBoxOn } = await import("../../../starter/src/features/coupons/checkout.ts");
+const { askCoupons, COUPONS_RUNTIME_ID: COUPONS, COUPONS_SLUG, releaseCoupons } = await import("../../../starter/src/features/coupons/index.ts");
+const { couponLines } = await import("../../../starter/src/features/coupons/lines.ts");
+const { checkTax, TAX_RUNTIME_ID: TAX, TAX_SLUG } = await import("../../../starter/src/features/tax/index.ts");
+const { callCommerceRoute } = await import("../../../starter/src/features/demo-catalog/demo-registry-seed.ts");
+const { ensureCommerceStorageIndexes } = await import("../../../apps/playground/src/features/playground/demo-commerce-seed.ts");
 
 export { CART_COOKIE, COMMERCE, COUPONS, COUPONS_SLUG, HOLD_COOKIE, TAX, TAX_SLUG };
 export const ORIGIN = "https://store.example.test";
@@ -316,7 +316,7 @@ export async function openStore({ mounts = [], installs = [] }) {
     };
     /** The cart as the checkout page shows it. */
     const look = (ctx) => loadServerCartPage(ctx, true);
-    /** What src/pages/checkout/index.astro does with Pay, in its order. `reviewToken`: the cart the form was drawn from, when that was an earlier one. */
+    /** What starter/src/pages/checkout/index.astro does with Pay, in its order. `reviewToken`: the cart the form was drawn from, when that was an earlier one. */
     const pay = async (ctx, codes = [CODE], { contact = CONTACT, reviewToken } = {}) => {
       const page = await look(ctx);
       await releaseUnpaidCoupons(ctx);

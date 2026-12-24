@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { bundlePlugin } from "@emdash-cms/plugin-cli";
-import { ensurePlaygroundCommerceBuild, playgroundCommercePin } from "./lib/paired-commerce.mjs";
+import { ensurePlaygroundCommerceBuild, playgroundCommercePin } from "./lib/playground-commerce.mjs";
 
 // The playground installs Payments and Ship as Registry plugins, as a real
 // store does. Each comes from its exact release tag and is packed with the

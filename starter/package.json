@@ -1,0 +1,52 @@
+{
+  "name": "dinkuskit-store",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "An EmDash store with DinkusKit Commerce, Payments and Email",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.15.0 <25",
+    "pnpm": ">=11 <12"
+  },
+  "packageManager": "pnpm@11.9.0",
+  "emdash": {
+    "seed": "seed/seed.json"
+  },
+  "scripts": {
+    "dev": "astro dev",
+    "dev:fresh": "bash scripts/dev-fresh.sh",
+    "dev:reset": "rm -rf .artifacts/dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "typecheck": "astro check",
+    "test": "node --test tests/*.test.mjs",
+    "deploy": "node scripts/deploy.mjs",
+    "build:registry": "node scripts/build-registry.mjs",
+    "search:upgrade": "node scripts/upgrade-storefront-search.ts"
+  },
+  "dependencies": {
+    "@astrojs/cloudflare": "14.1.7",
+    "@astrojs/node": "11.0.2",
+    "@astrojs/react": "6.0.1",
+    "@dinkuskit/commerce": "0.10.0-beta.2",
+    "@dinkuskit/courier": "0.2.2",
+    "@dinkuskit/email": "0.2.2",
+    "@dinkuskit/host": "^0.1.0",
+    "@dinkuskit/payments": "0.7.0-beta.2",
+    "@emdash-cms/auth": "1.8.0",
+    "@emdash-cms/cloudflare": "1.8.0",
+    "astro": "7.1.3",
+    "emdash": "1.8.0",
+    "kysely": "0.29.5",
+    "react": "19.2.7",
+    "react-dom": "19.2.7"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.9",
+    "@emdash-cms/sandbox-workerd": "0.9.11",
+    "@types/node": "26.1.1",
+    "typescript": "6.0.3",
+    "wrangler": "4.145.0"
+  }
+}

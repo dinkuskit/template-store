@@ -43,16 +43,28 @@ for (const [name, plugin] of [["@dinkuskit/commerce", "commerce"], ["@dinkuskit/
   if (plugin && manifest.dinkuskit?.sourcePins?.[plugin]?.tag !== `v${version}`) failures.push(`sourcePins.${plugin} must be the source of ${name} ${version}`);
 }
 // One courier in the store: the host brings its own, and two copies would each keep their place in the news.
-const { dependencies: hostDependencies } = JSON.parse(readFileSync(resolve(root, "packages/host/package.json"), "utf8"));
+const { version: hostVersion, dependencies: hostDependencies } = JSON.parse(readFileSync(resolve(root, "packages/host/package.json"), "utf8"));
 if (manifest.dependencies?.["@dinkuskit/courier"] !== hostDependencies?.["@dinkuskit/courier"]) {
   failures.push("the store and @dinkuskit/host must pin the same @dinkuskit/courier version");
 }
 if (manifest.dependencies?.["@dinkuskit/host"] !== "workspace:*") {
   failures.push("the store must use the @dinkuskit/host in packages/host");
 }
+// starter/ installs by itself, so what this repository tests it with has to be what a merchant gets.
+const starter = JSON.parse(readFileSync(resolve(root, "starter/package.json"), "utf8"));
+const tested = { ...manifest.devDependencies, ...manifest.dependencies, "@dinkuskit/host": `^${hostVersion}` };
+for (const [name, range] of Object.entries({ ...starter.dependencies, ...starter.devDependencies })) {
+  if (tested[name] !== range) failures.push(`starter/package.json has ${name} ${range}, but this repository tests ${tested[name] ?? "none"}`);
+}
+if (starter.packageManager !== manifest.packageManager || starter.engines?.node !== manifest.engines.node) {
+  failures.push("starter/package.json must name the pnpm and Node this repository runs");
+}
+if (readFileSync(resolve(root, "starter/.nvmrc"), "utf8") !== readFileSync(resolve(root, ".nvmrc"), "utf8")) {
+  failures.push("starter/.nvmrc must name the Node in .nvmrc");
+}
 
 const managedProductRuntime = readFileSync(
-  resolve(root, "src/features/managed-product-availability/runtime.ts"),
+  resolve(root, "apps/proof/src/features/managed-product-availability/runtime.ts"),
   "utf8",
 );
 for (const officialAction of [
@@ -69,7 +81,7 @@ if (managedProductRuntime.includes("startManagedSkuRegistration")) {
   );
 }
 const unmanagedProductRuntime = readFileSync(
-  resolve(root, "src/features/unmanaged-product-sellability/runtime.ts"),
+  resolve(root, "apps/proof/src/features/unmanaged-product-sellability/runtime.ts"),
   "utf8",
 );
 for (const officialAction of [
@@ -100,33 +112,33 @@ if (
   );
 }
 for (const path of [
-  "src/styles/tokens.css",
-  "src/styles/theme.css",
-  "src/features/store-shell/index.ts",
-  "src/features/store-shell/StoreFooter.astro",
-  "src/features/store-shell/price.ts",
-  "src/pages/proof.astro",
-  "src/pages/search.astro",
-  "scripts/upgrade-storefront-search.ts",
+  "starter/src/styles/tokens.css",
+  "starter/src/styles/theme.css",
+  "starter/src/features/store-shell/index.ts",
+  "starter/src/features/store-shell/StoreFooter.astro",
+  "starter/src/features/store-shell/price.ts",
+  "apps/proof/src/pages/proof.astro",
+  "starter/src/pages/search.astro",
+  "starter/scripts/upgrade-storefront-search.ts",
   "docs/implementation/unpriced-public-home.md",
-  "src/features/managed-product-availability/index.ts",
-  "src/features/unmanaged-product-sellability/index.ts",
-  "src/features/guest-cart/index.ts",
-  "src/features/guest-cart/GuestCheckout.astro",
-  "src/pages/checkout/index.astro",
-  "src/features/order-lookup/index.ts",
-  "src/features/order-lookup/ui.ts",
-  "src/pages/track-order.astro",
-  "src/features/review-form/index.ts",
-  "src/features/review-form/ui.ts",
-  "src/pages/review.astro",
-  "src/features/product-reviews/index.ts",
-  "src/features/product-reviews/ui.ts",
-  "src/pages/account.astro",
-  "src/features/store-host/index.ts",
-  "src/features/guest-cart/host-checkout.ts",
-  "src/pages/checkout/pay.astro",
-  "src/pages/webhooks/payments/[provider].ts",
+  "apps/proof/src/features/managed-product-availability/index.ts",
+  "apps/proof/src/features/unmanaged-product-sellability/index.ts",
+  "starter/src/features/guest-cart/index.ts",
+  "starter/src/features/guest-cart/GuestCheckout.astro",
+  "starter/src/pages/checkout/index.astro",
+  "starter/src/features/order-lookup/index.ts",
+  "starter/src/features/order-lookup/ui.ts",
+  "starter/src/pages/track-order.astro",
+  "starter/src/features/review-form/index.ts",
+  "starter/src/features/review-form/ui.ts",
+  "starter/src/pages/review.astro",
+  "starter/src/features/product-reviews/index.ts",
+  "starter/src/features/product-reviews/ui.ts",
+  "starter/src/pages/account.astro",
+  "starter/src/features/store-host/index.ts",
+  "starter/src/features/guest-cart/host-checkout.ts",
+  "starter/src/pages/checkout/pay.astro",
+  "starter/src/pages/webhooks/payments/[provider].ts",
   "packages/host/README.md",
   "scripts/verify-host-checkout.mjs",
   "bin/verify-web",
@@ -159,7 +171,7 @@ function sourceFiles(directory) {
   });
 }
 
-for (const path of sourceFiles(resolve(root, "src"))) {
+for (const path of ["starter/src", "apps"].flatMap((folder) => sourceFiles(resolve(root, folder)))) {
   const source = readFileSync(path, "utf8");
   if (/from\s+["']@dinkuskit\/(?:blocks|commerce|inventory)\/src\//u.test(source)) {
     failures.push(`${path} imports a Dinkus package internal`);
@@ -170,19 +182,19 @@ for (const path of sourceFiles(resolve(root, "src"))) {
 }
 
 for (const relative of [
-  "src/pages/index.astro",
-  "src/pages/proof.astro",
-  "src/pages/search.astro",
-  "src/pages/categories/[slug].astro",
-  "src/pages/products/[id].astro",
-  "src/pages/cart.astro",
-  "src/pages/checkout/index.astro",
-  "src/pages/account.astro",
-  "src/pages/track-order.astro",
-  "src/pages/review.astro",
-  "src/pages/api/guest-cart/snapshot.ts",
-  "src/pages/api/proof/stock.ts",
-  "src/pages/api/proof/unmanaged-availability.ts",
+  "starter/src/pages/index.astro",
+  "apps/proof/src/pages/proof.astro",
+  "starter/src/pages/search.astro",
+  "starter/src/pages/categories/[slug].astro",
+  "starter/src/pages/products/[id].astro",
+  "starter/src/pages/cart.astro",
+  "starter/src/pages/checkout/index.astro",
+  "starter/src/pages/account.astro",
+  "starter/src/pages/track-order.astro",
+  "starter/src/pages/review.astro",
+  "starter/src/pages/api/guest-cart/snapshot.ts",
+  "apps/proof/src/pages/api/proof/stock.ts",
+  "apps/proof/src/pages/api/proof/unmanaged-availability.ts",
 ]) {
   const source = readFileSync(resolve(root, relative), "utf8");
   if (

@@ -7,7 +7,7 @@ import {
   pageCommerceItemId,
   readProductEntries,
   validProductSlug,
-} from "../../src/features/store-shell/product-routes.js";
+} from "../../starter/src/features/store-shell/product-routes.js";
 
 const categories = [
   { id: "tees", data: { title: "Tees" } },

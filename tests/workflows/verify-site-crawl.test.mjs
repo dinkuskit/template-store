@@ -11,7 +11,7 @@ import { promisify } from "node:util";
 import test from "node:test";
 import { buildGoogleMerchantFeed, buildMetaCatalogFeed } from "@dinkuskit/commerce/features/feeds";
 import { verifySite } from "../../bin/verify-site";
-import { pairedCommerceRuntimeId } from "../../scripts/lib/paired-commerce.mjs";
+import { pairedCommerceRuntimeId } from "../../starter/scripts/lib/paired-commerce.mjs";
 
 const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");

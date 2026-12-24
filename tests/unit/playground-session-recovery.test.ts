@@ -9,7 +9,7 @@ import {
   startedPlaygroundSession,
   recoverFromPlaygroundInitFailure,
   withoutPlaygroundSession,
-} from "../../src/features/playground/contract.js";
+} from "../../apps/playground/src/features/playground/contract.js";
 
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 function ulidAt(ms: number): string {

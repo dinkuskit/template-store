@@ -72,7 +72,7 @@ registry bundle or released tarball digest.
 | Hosted demo | Template exact working pair, isolated synthetic state | Retired 18 Oct 2026 for the playground (`hosted-demo-retired-20261031`) |
 
 The 2026-10-06 composition used EmDash 1.0.1 public native Blocks and collection APIs
-for first-class `layout` renderers. `astro.config.mjs` registers native
+for first-class `layout` renderers. `starter/astro.config.mjs` registers native
 `dinkusCommerce()` only; it does not register `@dinkuskit/blocks`. Legacy
 Portable Text uses local presentation components for retained page-hero,
 fact-rail, and query-card nodes, with local Unknown fallbacks for missing
@@ -84,8 +84,8 @@ registry-pair, and hosted-demo acceptance remains with its owners and exact
 proof records. Promotions and Inventory are optional for v1; this chronology
 update clears no release or deployment gate.
 
-The historical seam at that snapshot was concrete: `astro.config.mjs` registers native `dinkusCommerce()`,
-while `src/features/commerce-catalog/index.ts` directly constructs EmDash
+The historical seam at that snapshot was concrete: `starter/astro.config.mjs` registers native `dinkusCommerce()`,
+while `starter/src/features/commerce-catalog/index.ts` directly constructs EmDash
 `PluginStorageRepository` objects under `COMMERCE_PLUGIN_ID` and imports legacy
 Commerce resolvers. No registry installation, scoped plugin identity mapping,
 or sandbox/public route bridge is established by this path. Replacing the pin

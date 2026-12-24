@@ -3,7 +3,7 @@ import {
   COMMERCE_IMAGE_SIZES,
   commerceImageSrcset,
   resolveCommerceImage,
-} from "../../src/features/commerce-catalog/media.js";
+} from "../../starter/src/features/commerce-catalog/media.js";
 
 const image = {
   id: "media_hat",

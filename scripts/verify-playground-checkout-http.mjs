@@ -23,7 +23,7 @@ import {
   startPlaygroundVisitor,
   startPlaygroundWorker,
 } from "./lib/playground-worker-proof.mjs";
-import { playgroundCommerceRuntimeId } from "./lib/paired-commerce.mjs";
+import { playgroundCommerceRuntimeId } from "./lib/playground-commerce.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const artifact = resolve(root, ".artifacts/playground-http-proof");
@@ -173,7 +173,7 @@ const { cookie: resetSession } = await startPlaygroundVisitor(base, "203.0.113.9
 // EmDash 1.8 HTTPS sets __Host-emdash_playground; also test both cookie names carrying competing sessions.
 const competingAuthorizedSession = `${session}; emdash_playground=${cookieToken(foreignSession)}`;
 const competingForeignSession = `${foreignSession}; emdash_playground=${cookieToken(session)}`;
-// Only the playground's build puts the tour's card, and its styles, under the shop's header (astro.playground.config.mjs).
+// Only the playground's build puts the tour's card, and its styles, under the shop's header (apps/playground/astro.playground.config.mjs).
 const sheets = await Promise.all([...home.matchAll(/<link[^>]+href="(\/_astro\/[^"]+\.css)"/gu)].map(async ([, href]) => (await fetch(`${base}${href}`)).text()));
 const guide = { shown: home.includes("data-playground-guide-card"), styled: /\.playground-guide__card\b[^{}]*\{/u.test([home, ...sheets].join("\n")) };
 const provisionedCart = await cartAdmission(session);

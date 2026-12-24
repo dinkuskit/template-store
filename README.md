@@ -1,5 +1,13 @@
 # DinkusKit Store Starter
 
+| Folder | What it is |
+| --- | --- |
+| [`starter/`](starter/README.md) | The merchant's store: a whole Astro project of its own, with its own `package.json` and lockfile, that installs without this repository. Only this folder reaches a merchant |
+| `apps/playground/` | The public demo, laid over `starter/` when it is built |
+| `apps/proof/` | Development demonstrations with Inventory, laid over `starter/` the same way |
+| `packages/host/` | [`@dinkuskit/host`](packages/host/README.md), which the store installs by name |
+| `scripts/`, `tests/`, `bin/` | This repository's own tools and checks |
+
 The neutral EmDash storefront starter paired with DinkusKit Commerce. Shipping
 v1 uses authoritative Commerce prices and manual availability with Inventory off.
 The current source pilot is not a released, installable v1 pair. See
@@ -12,15 +20,15 @@ pnpm run deploy
 ```
 
 It puts the store on your own Cloudflare account (Workers Paid), saves what it
-creates in `wrangler.jsonc`, and shows you, only in your terminal, a one-time
-link that makes the first admin account. See [deployment](docs/DEPLOY.md).
+creates in `starter/wrangler.jsonc`, and shows you, only in your terminal, a one-time
+link that makes the first admin account. See [deployment](starter/docs/DEPLOY.md).
 
 Shoppers pay with your own Stripe or Authorize.net account: paste its keys on
 **Store > Payment settings**. Checkout, payments and refunds never go through a
 `dinkuskit.com` address. The store's own code carries the messages between
 Commerce, Payments and Ship ([`packages/host`](packages/host/README.md),
 [how checkout works](docs/implementation/host-checkout.md)). Commerce, Payments
-and Email come with the store, as the exact npm releases `package.json` pins.
+and Email come with the store, as the exact npm releases `starter/package.json` pins.
 Checkout stays closed until your keys are saved; `/_emdash/api/dinkus/health`
 says why.
 
@@ -95,15 +103,15 @@ new `products` and `categories` routes have no records to publish, rather than
 silently treating old records as canonical products or crashing.
 
 For a local site, back up the database and use the easiest manual upgrade:
-reseed or re-bootstrap the site from the current `seed/seed.json`, then review
+reseed or re-bootstrap the site from the current `starter/seed/seed.json`, then review
 the new Products and Collections in EmDash. Preserve any copy you need by
 exporting it first and re-entering it into the new schema; do not run an
 automatic `merchandise` → `products` migration and do not use `update` to
 replace edited content.
 
 ```bash
-sqlite3 .artifacts/dev/content.db ".backup .artifacts/dev/pre-canonical-products-backup.db"
-pnpm exec emdash seed --database=.artifacts/dev/content.db --on-conflict=skip seed/seed.json
+sqlite3 starter/.artifacts/dev/content.db ".backup starter/.artifacts/dev/pre-canonical-products-backup.db"
+pnpm exec emdash seed --database=starter/.artifacts/dev/content.db --on-conflict=skip starter/seed/seed.json
 ```
 
 If the old database cannot be reseeded cleanly, re-bootstrap a disposable
@@ -118,8 +126,8 @@ the server, back up the database, then apply the seed with `skip` so existing
 page edits stay and the missing section is created:
 
 ```bash
-sqlite3 .artifacts/dev/content.db ".backup .artifacts/dev/pre-home-opener-backup.db"
-pnpm exec emdash seed --database=.artifacts/dev/content.db --uploads-dir=.artifacts/dev/uploads --on-conflict=skip seed/seed.json
+sqlite3 starter/.artifacts/dev/content.db ".backup starter/.artifacts/dev/pre-home-opener-backup.db"
+pnpm exec emdash seed --database=starter/.artifacts/dev/content.db --uploads-dir=starter/.artifacts/dev/uploads --on-conflict=skip starter/seed/seed.json
 pnpm search:upgrade --database=.artifacts/dev/content.db
 ```
 
@@ -140,10 +148,10 @@ Dinkus Portable Text Query Cards continue rendering on unmigrated content. See
 
 ## Theming
 
-Storefront design tokens live inside `@layer base` in `src/styles/tokens.css`
+Storefront design tokens live inside `@layer base` in `starter/src/styles/tokens.css`
 using CSS `light-dark()` with three built-in palette presets (`aizome`,
 `forest`, and `cobalt`). Override tokens for your brand in the unlayered
-`src/styles/theme.css` stylesheet, which is imported after `tokens.css` so
+`starter/src/styles/theme.css` stylesheet, which is imported after `tokens.css` so
 merchant overrides win without `!important`. The Home browser tab, storefront
 header, and footer use your store name from EmDash Site Settings. If no name
 is set, they use “DinkusKit Store Starter”.
@@ -158,8 +166,8 @@ native modules rebuild: `pnpm rebuild`, or `rm -rf node_modules && pnpm install
 --frozen-lockfile`. A plain `pnpm install --frozen-lockfile` over the old
 `node_modules` reports "Already up to date" and leaves better-sqlite3 built for
 Node 22 (`NODE_MODULE_VERSION 127 ... requires 137`). The local database
-(`.artifacts/dev/content.db`, which also holds store settings) and uploads
-(`.artifacts/dev/uploads/`) are gitignored and open unchanged under Node 24,
+(`starter/.artifacts/dev/content.db`, which also holds store settings) and uploads
+(`starter/.artifacts/dev/uploads/`) are gitignored and open unchanged under Node 24,
 with no migration or reseed.
 
 ```bash
@@ -173,21 +181,24 @@ Commerce runs one build here, the Registry (sandboxed) one (GrillTrack
 tests mount Commerce, Payments and Email from their npm packages through
 EmDash's `sandboxed: [...]`; `astro dev` hands them to Miniflare. Nothing is
 cloned or built for them. To update one, change its version in `package.json`
-and deploy again, never the Registry button in the admin.
+and `starter/package.json`, run `pnpm install` and `pnpm starter:lock`, and deploy again, never the Registry button in
+the admin.
 
-`pnpm dev` keeps the store in `.artifacts/dev` between runs. Only
-`pnpm dev:reset` deletes it.
+`pnpm dev` runs in `starter/`, and keeps the store in `starter/.artifacts/dev` between runs. Only
+`pnpm dev:reset` deletes it. A store you kept in the old `.artifacts/dev` opens again once you move that folder there.
 
 `.env` may hold `DINKUS_STOREFRONT_PROFILE`, `EMDASH_SITE_URL` and
 `DINKUS_EMAIL_FROM` beside `EMDASH_ENCRYPTION_KEY`. A value already set in the
-shell wins, and `pnpm run deploy` takes these from `wrangler.jsonc` instead.
+shell wins, and `pnpm run deploy` takes these from `starter/wrangler.jsonc` instead.
 
 To work on Commerce itself, build it in its own checkout (`npm run build`) and
 point the store at it:
 
 ```bash
-DINKUS_PAIRED_COMMERCE_DIR=../commerce pnpm dev
+DINKUS_PAIRED_COMMERCE_DIR=../../commerce pnpm dev
 ```
+
+The path is read from `starter/`.
 
 `DINKUS_PAIRED_PAYMENTS_DIR` does the same with a folder holding the plugin CLI's
 build of Payments. `DINKUS_PAIRED_SHIP_DIR` adds such a build of Ship, which a
@@ -198,7 +209,7 @@ stand-ins for Stripe and Authorize.net.
 For a local demo store, run:
 
 ```bash
-pnpm dev:reset   # only for a new one: deletes .artifacts/dev
+pnpm dev:reset   # only for a new one: deletes starter/.artifacts/dev
 pnpm dev:fresh
 ```
 
@@ -211,17 +222,17 @@ refused.
 ### Disposable playground
 
 The public playground is a separate Worker application with its own
-`wrangler.playground.jsonc` (a store's own is `wrangler.jsonc`):
+`apps/playground/wrangler.playground.jsonc` (a store's own is `starter/wrangler.jsonc`):
 
 ```bash
 pnpm prepare:sources
-pnpm exec astro build --config astro.playground.config.mjs
+pnpm exec astro build --config apps/playground/astro.playground.config.mjs
 pnpm exec wrangler dev --config dist/server/wrangler.json --upstream-protocol https
 ```
 
 Visit `/playground`. EmDash creates an anonymous admin session backed by a
 private Durable Object SQLite database, applies this repository's
-`seed/seed.json`, and expires the database after about one hour. Every
+`starter/seed/seed.json`, and expires the database after about one hour. Every
 response is noindex.
 
 Each visitor's store installs Commerce, Payments and Ship in-store under their
@@ -233,7 +244,7 @@ the playground's pretend DinkusKit.com, which needs the store on https; locally,
 `--upstream-protocol https` gives the Worker the playground's https address.
 Checkout stays unavailable unless it is configured as below.
 
-The opt-in Stripe TEST sandbox checkout (`src/features/playground-checkout/`)
+The opt-in Stripe TEST sandbox checkout (`apps/playground/src/features/playground-checkout/`)
 stays off unless `DINKUS_CHECKOUT_ENABLED="1"` and all of its env is
 provisioned by infra outside the committed Wrangler config: `PAYMENTS_URL`,
 `PAYMENTS_STORE_KEY` (secret), `PAYMENTS_STRIPE_ACCOUNT_ID`, the
@@ -255,11 +266,11 @@ it, and shows that store starting over on a fresh store under this build.
 
 Before a public preview is enabled, infra-keeper must add a Cloudflare Rate
 Limit bindings named `PLAYGROUND_CREATION_LIMITER` and
-`PLAYGROUND_GLOBAL_LIMITER` to `wrangler.playground.jsonc` (per-IP and global
+`PLAYGROUND_GLOBAL_LIMITER` to `apps/playground/wrangler.playground.jsonc` (per-IP and global
 caps for `/_playground/init`). The project-owned hook in
-`src/playground-middleware.ts` consumes both and returns a friendly 429.
+`apps/playground/src/playground-middleware.ts` consumes both and returns a friendly 429.
 
-GitHub Actions builds with `astro.playground.config.mjs`. On a PR it publishes
+GitHub Actions builds with `apps/playground/astro.playground.config.mjs`. On a PR it publishes
 a Worker Preview named `pr-N`; Cloudflare serves it at the custom-domain URL
 `https://pr-N.playground.dinkuskit.com`. The `Deploy playground` workflow
 deploys `main` to the same separate Worker at `playground.dinkuskit.com`. It
@@ -267,7 +278,8 @@ runs every four hours, so several merges ship as one deploy, and skips a commit
 that is already live; press its "Run workflow" on `main` to deploy straight
 away. It only ships a commit whose `Store verification` passed on `main`, and
 production deploys never overlap. Each deployment message records the
-template-store SHA and the playground's Commerce commit. Preview responses send
+template-store SHA, the commit that last changed `starter/`, the store the playground is built on, and the playground's
+Commerce commit. Preview responses send
 `X-Robots-Tag: noindex, nofollow` as well as the HTML robots meta tag.
 
 The only CI secret is `CLOUDFLARE_PLAYGROUND_API_TOKEN`. Ryan should create a
@@ -293,15 +305,32 @@ push a branch to this repository can therefore run code with the token, which
 the owner accepted. Create the environment, move the token into it, and set the
 variable after the one-time Cloudflare setup above
 is approved. Wrangler deploys the build's generated
-`dist/server/wrangler.json` (from `wrangler.playground.jsonc`, whose `main`
-stays `src/playground-worker.ts` so the Astro build can resolve it).
+`dist/server/wrangler.json` (from `apps/playground/wrangler.playground.jsonc`, whose `main`
+stays `apps/playground/src/playground-worker.ts` so the Astro build can resolve it).
 
 Commerce, Payments, Email and Courier are exact npm versions, resolved through
-their packages. Inventory, off in every store, is still an exact Git pin resolved
+their packages. Inventory, off in every store and no part of `starter/`, is still an exact Git pin resolved
 through its source entry because it has no installable release yet. See
 [`docs/implementation/managed-product-availability.md`](docs/implementation/managed-product-availability.md)
 and
 [`docs/implementation/unmanaged-product-sellability.md`](docs/implementation/unmanaged-product-sellability.md).
+
+## The store a merchant gets
+
+`pnpm starter:export` packs the files of `starter/` that a merchant gets, and no others, into
+`runs/starter-artifact/starter.tar.gz` with a `manifest.json` beside it. The same commit gives the same bytes on the same
+version of Node.
+`pnpm starter:export --check` packs it twice and compares.
+
+`pnpm scaffold:proof` unpacks that archive outside this repository, where no GitHub token and no `git` works, and does
+what a merchant does: install, check, build, test, open the shop, a product and the cart, and try a deploy without one.
+It fails when the archive holds something that isn't the merchant's or outgrows its budget
+(`scripts/lib/starter-budget.mjs`). CI requires it. Two modes:
+
+- As it is, for pull requests: `@dinkuskit/host` is not on npm yet, so this commit's own build of it is packed and
+  installed for the test. Nothing else is changed.
+- `pnpm scaffold:proof --release-gate`: the archive exactly as it is, `pnpm install --frozen-lockfile`, npm only. It
+  can't pass until `@dinkuskit/host` is published and `pnpm starter:lock` has put it in `starter/pnpm-lock.yaml`.
 
 EmDash distributes templates as Astro projects. The released starter command
 will name an actual approved immutable TemplateStore artifact and its exact

@@ -11,20 +11,20 @@
       ],
       "@dinkuskit/inventory": [
         "./node_modules/@dinkuskit/inventory/src/index.ts"
-      ],
-      "@store/*": [
-        "./src/*"
       ]
     }
   },
   "include": [
-    ".astro/types.d.ts",
+    "starter/.astro/types.d.ts",
     "**/*"
   ],
   "exclude": [
     "dist",
     "node_modules",
     "test-results",
-    "runs"
+    "runs",
+    ".artifacts",
+    "starter/dist",
+    "starter/node_modules"
   ]
 }

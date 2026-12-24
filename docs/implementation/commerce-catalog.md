@@ -63,14 +63,14 @@ Commerce runs one build here, the Registry (sandboxed) one
 (template-one-build-registry-20261031). The proof store (`pnpm dev:fresh`,
 the browser tests' proof server) mounts the npm Commerce `package.json` pins
 through EmDash's `sandboxed: [...]` under its Registry runtime id
-(`scripts/lib/store-plugins.mjs`, `scripts/lib/paired-commerce.mjs`;
+(`starter/scripts/lib/store-plugins.mjs`, `starter/scripts/lib/paired-commerce.mjs`;
 `DINKUS_PAIRED_COMMERCE_DIR` points at a Commerce checkout being developed). The storefront reads it exactly as a shipping store reads an
 installed Commerce: the public catalog routes. Products are made the way the
 owner's tools make them: a Content > Products page, its Dinkus Commerce panel
 (or the private `catalog` route the CLI uses) for price and stock, and the
 page's publish, which puts the product on sale. The demo catalog seeds itself
 the same way on the first signed-in request
-(`src/features/playground/demo-registry-seed.ts`). Shipping Playwright mounts
+(`starter/src/features/demo-catalog/demo-registry-seed.ts`). Shipping Playwright mounts
 no Commerce at all, so the verifier cannot pass on a mounted plugin while
 claiming the installed default. `DINKUS_CATALOG_PROFILE=native-development`
 is refused.
@@ -104,7 +104,7 @@ product records; it is not automatically migrated, guessed, or used as a
 fallback.
 
 For a local site, export needed copy, back up the database and uploads, then
-reseed or re-bootstrap from the current `seed/seed.json` and review Products,
+reseed or re-bootstrap from the current `starter/seed/seed.json` and review Products,
 Categories, and Pages. Do not use seed `update` or claim an automatic
 `merchandise` migration. Existing live stores do not exist.
 

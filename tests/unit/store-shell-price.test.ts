@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatUsdMinor, presentStorefrontPrice } from "../../src/features/store-shell/index.js";
+import { formatUsdMinor, presentStorefrontPrice } from "../../starter/src/features/store-shell/index.js";
 
 describe("store-shell public price", () => {
   it("formats integer minor units as USD and presents Regular plus Sale", () => {

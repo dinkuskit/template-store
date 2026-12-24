@@ -1,15 +1,15 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CouponAnswer, CouponAsk, CouponLine } from "../../src/features/coupons/index.js";
-import { presentGuestCheckoutManifest } from "../../src/features/guest-cart/present.js";
-import type { ServerCartPage } from "../../src/features/guest-cart/server-view.js";
+import type { CouponAnswer, CouponAsk, CouponLine } from "../../starter/src/features/coupons/index.js";
+import { presentGuestCheckoutManifest } from "../../starter/src/features/guest-cart/present.js";
+import type { ServerCartPage } from "../../starter/src/features/guest-cart/server-view.js";
 
 const asks: CouponAsk[] = [];
 let answerForAsk: (ask: CouponAsk) => CouponAnswer | null = () => null;
 
-vi.mock("../../src/features/coupons/index.js", async (original) => ({
-  ...(await original<typeof import("../../src/features/coupons/index.js")>()),
+vi.mock("../../starter/src/features/coupons/index.js", async (original) => ({
+  ...(await original<typeof import("../../starter/src/features/coupons/index.js")>()),
   askCoupons: vi.fn(async (_origin: string, ask: CouponAsk) => {
     asks.push(ask);
     return answerForAsk(ask);
@@ -17,7 +17,7 @@ vi.mock("../../src/features/coupons/index.js", async (original) => ({
   releaseCoupons: vi.fn(async () => {}),
 }));
 
-vi.mock("../../src/features/coupons/lines.js", () => ({
+vi.mock("../../starter/src/features/coupons/lines.js", () => ({
   couponLines: vi.fn(async (page: ServerCartPage): Promise<CouponLine[] | null> => {
     const lines = page.result.cart?.lines ?? [];
     if (!lines.length || !page.snapshots) return null;
@@ -38,9 +38,9 @@ vi.mock("../../src/features/coupons/lines.js", () => ({
 }));
 
 const { COUPONS_OFF, blockCouponPay, checkCoupons, redrawCouponsAfterStop } = await import(
-  "../../src/features/coupons/checkout.js"
+  "../../starter/src/features/coupons/checkout.js"
 );
-const { readCouponForm } = await import("../../src/features/coupons/index.js");
+const { readCouponForm } = await import("../../starter/src/features/coupons/index.js");
 
 const ctx = {
   locals: {},
@@ -347,8 +347,8 @@ describe("checkout rechecks coupons without holding after a failed start reloads
     expect(asks).toHaveLength(1);
   });
 
-  it("wires src/pages/checkout/index.astro to mark cartReloaded after loadServerCartPage and pass it to redrawCouponsAfterStop", () => {
-    const pageAstro = readFileSync("src/pages/checkout/index.astro", "utf8");
+  it("wires starter/src/pages/checkout/index.astro to mark cartReloaded after loadServerCartPage and pass it to redrawCouponsAfterStop", () => {
+    const pageAstro = readFileSync("starter/src/pages/checkout/index.astro", "utf8");
     const reloadIdx = pageAstro.indexOf("page = await loadServerCartPage(cartContext, admitted);");
     const flagIdx = pageAstro.indexOf("cartReloaded = true;");
     const redrawIdx = pageAstro.indexOf("redrawCouponsAfterStop(");

@@ -1,14 +1,14 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { resolveGuestCheckoutAdmission } from "../../src/features/guest-cart/checkout-admission.js";
+import { resolveGuestCheckoutAdmission } from "../../starter/src/features/guest-cart/checkout-admission.js";
 import {
   applyPlaygroundNoIndex,
   checkPlaygroundCreationLimit,
   dropRewrittenBodyHeaders,
   injectPlaygroundNoIndex,
   playgroundDatabaseKey,
-} from "../../src/features/playground/contract.js";
+} from "../../apps/playground/src/features/playground/contract.js";
 
 describe("TemplateStore playground", () => {
   it("maps each visitor token to a distinct private database name", () => {
@@ -20,12 +20,12 @@ describe("TemplateStore playground", () => {
 
   it("uses the template's own seed and no payment or coupon binding", () => {
     const seed = JSON.parse(
-      readFileSync(resolve("seed/seed.json"), "utf8"),
+      readFileSync(resolve("starter/seed/seed.json"), "utf8"),
     ) as { content?: { pages?: unknown[]; products?: unknown[] } };
     expect(seed.content?.pages?.length).toBeGreaterThan(0);
     expect(seed.content?.products?.length).toBeGreaterThan(0);
 
-    const config = readFileSync("wrangler.playground.jsonc", "utf8");
+    const config = readFileSync("apps/playground/wrangler.playground.jsonc", "utf8");
     expect(config).not.toMatch(/"(?:PAYMENTS|COUPON|STRIPE)[^"]*"\s*:/i);
     expect(config).not.toMatch(/(?:secret|payments|coupon|stripe)/i);
     expect(config).toContain("PLAYGROUND_DB");
@@ -75,7 +75,7 @@ describe("TemplateStore playground", () => {
     expect(
       resolveGuestCheckoutAdmission({ runtime: null, catalog: null }),
     ).toBeNull();
-    expect(readFileSync("src/features/guest-cart/present.ts", "utf8")).toContain(
+    expect(readFileSync("starter/src/features/guest-cart/present.ts", "utf8")).toContain(
       "Checkout unavailable",
     );
   });

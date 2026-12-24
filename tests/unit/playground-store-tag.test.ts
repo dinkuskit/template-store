@@ -6,13 +6,13 @@ import {
   addGuestCartLine,
   emptyGuestCartIntent,
   presentGuestCart,
-} from "../../src/features/guest-cart/index.js";
+} from "../../starter/src/features/guest-cart/index.js";
 import {
   PLAYGROUND_STORE_META as WORKER_STORE_META,
   injectPlaygroundStoreTag,
   playgroundStoreTag,
   startedPlaygroundSession,
-} from "../../src/features/playground/contract.js";
+} from "../../apps/playground/src/features/playground/contract.js";
 
 describe("playground store tag", () => {
   it("names a store without its session token, the same way every time", async () => {

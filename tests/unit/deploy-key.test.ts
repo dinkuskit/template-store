@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { encryptPluginSetting, resolvePluginEncryptionKeys } from "emdash";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { decideKeyAction, DeployStop, keyIds, readLocalKey, withSecretsFile, workerKeyState } from "../../scripts/lib/deploy-key.mjs";
+import { decideKeyAction, DeployStop, keyIds, readLocalKey, withSecretsFile, workerKeyState } from "../../starter/scripts/lib/deploy-key.mjs";
 import { testKey } from "./helpers/deploy-store.js";
 
 const ONE = testKey(1);
@@ -149,7 +149,7 @@ describe("the secrets file", () => {
   });
 
   it.each([["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const)("is gone after %s", async (signal, exitCode) => {
-    const program = `import { withSecretsFile } from ${JSON.stringify(resolve("scripts/lib/deploy-key.mjs"))};
+    const program = `import { withSecretsFile } from ${JSON.stringify(resolve("starter/scripts/lib/deploy-key.mjs"))};
       await withSecretsFile({ NAME: "synthetic" }, async (file) => { console.log(file); await new Promise((done) => setTimeout(done, 60_000)); });`;
     const child = spawn(process.execPath, ["--input-type=module", "-e", program], { env: { ...process.env, TMPDIR: temp }, stdio: ["ignore", "pipe", "inherit"] });
     const file = await new Promise<string>((done) => child.stdout.once("data", (chunk) => done(String(chunk).trim())));

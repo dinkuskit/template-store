@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { encryptPluginSetting, resolvePluginEncryptionKeys } from "emdash";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { registryConfig, starterBuildConfig } from "../../scripts/build-registry.mjs";
-import { rateLimitNamespace } from "../../scripts/deploy.mjs";
+import { registryConfig, starterBuildConfig } from "../../starter/scripts/build-registry.mjs";
+import { rateLimitNamespace } from "../../starter/scripts/deploy.mjs";
 import { ACCOUNT_ID, API_TOKEN, COMMERCE, deployStore, testKey } from "./helpers/deploy-store.js";
 
 // `pnpm run deploy` against a pretend Cloudflare account. Nothing here reaches the network.
@@ -608,8 +608,8 @@ describe("the build output", () => {
 
 describe("the starter's wrangler.jsonc", () => {
   // A store that has deployed has its own values in the file; the template must not.
-  it.skipIf(readFileSync("wrangler.jsonc", "utf8").includes("\"account_id\""))("is the one these tests start from", () => {
-    expect(readFileSync("wrangler.jsonc", "utf8")).toBe(readFileSync("tests/fixtures/starter-wrangler.jsonc", "utf8"));
+  it.skipIf(readFileSync("starter/wrangler.jsonc", "utf8").includes("\"account_id\""))("is the one these tests start from", () => {
+    expect(readFileSync("starter/wrangler.jsonc", "utf8")).toBe(readFileSync("tests/fixtures/starter-wrangler.jsonc", "utf8"));
   });
 
   it("holds the generated starter config's own values and no one's account", () => {

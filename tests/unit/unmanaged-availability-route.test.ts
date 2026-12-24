@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { POST } from "../../src/pages/api/proof/unmanaged-availability.js";
+import { POST } from "../../apps/proof/src/pages/api/proof/unmanaged-availability.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();

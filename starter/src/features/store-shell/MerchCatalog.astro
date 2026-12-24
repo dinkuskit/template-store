@@ -1,0 +1,109 @@
+---
+import { categoryAnchor, categoryPath, productPath, type MerchCollection } from "./merch-catalog.js";
+import { demonstrationsPath, type StoreDemonstrations } from "./demonstrations.js";
+import { availabilityLabels, type PublicCommerceProduct } from "../commerce-catalog/index.js";
+import ProductMedia from "../commerce-catalog/ProductMedia.astro";
+import PriceDisplay from "./PriceDisplay.astro";
+import { storeServices } from "../store-host/services.js";
+
+interface Props {
+  collections: readonly MerchCollection[];
+  managed?: StoreDemonstrations["managed"];
+  unmanaged?: StoreDemonstrations["unmanaged"];
+  collectionOnly?: boolean;
+  /** EmDash product id -> its installed Commerce product, on shipping stores. */
+  commerceProducts?: ReadonlyMap<string, PublicCommerceProduct>;
+}
+const { collections, managed, unmanaged, collectionOnly = false, commerceProducts = new Map() } = Astro.props;
+const { demoPlaceholderImage } = storeServices.resolve(Astro.locals);
+const manualLabel: Record<string, string> = {
+  "in-stock": "In stock",
+  "out-of-stock": "Out of stock",
+  "available-on-backorder": "Available on backorder",
+  "availability-unavailable": "Availability unavailable",
+  "low-stock": "Low stock",
+};
+---
+<section class="merch-catalog" aria-labelledby={collectionOnly ? undefined : "catalog-title"} aria-label={collectionOnly ? "Collection products" : undefined} data-merch-catalog>
+  {!collectionOnly && <div class="catalog-heading">
+    <div>
+      <p class="catalog-kicker">The collection</p>
+      <h2 id="catalog-title">Products</h2>
+      <p>Browse the essentials. Availability comes from Commerce and Inventory where connected; previews cannot be purchased.</p>
+    </div>
+    <span class="catalog-count">{collections.reduce((total, group) => total + group.items.length, 0)} products</span>
+  </div>}
+  {!collectionOnly && <nav class="collection-nav" aria-label="Product categories" data-collection-nav>
+    {collections.map((collection) => <a href={categoryPath(collection.slug)}>{collection.name}</a>)}
+  </nav>}
+  {collections.length === 0 ? (
+    <p class="catalog-empty" role="status">No products are published. Add products in EmDash admin to populate this catalog.</p>
+  ) : collections.map((collection) => (
+    <section class="collection" id={categoryAnchor(collection.slug)} aria-label={`${collection.name} category`} data-collection={collection.name}>
+      {!collectionOnly && <div class="collection-heading"><h3><a href={categoryPath(collection.slug)}>{collection.name}</a></h3><span>{collection.items.length} {collection.items.length === 1 ? "product" : "products"}</span></div>}
+      <div class="merch-grid">
+        {collection.items.map((item) => {
+          const source = item.availabilitySource;
+          const commerce = source === "preview" ? commerceProducts.get(item.id) : undefined;
+          const status = source === "managed" && managed
+            ? `${managed.inventory.available} available`
+            : source === "unmanaged" && unmanaged
+              ? manualLabel[unmanaged.storefront.status]
+              : commerce
+                ? availabilityLabels[commerce.availability.status] ?? "Availability unavailable"
+                : "Preview only · not purchasable";
+          const destination = productPath(item.id)!;
+          // A linked Commerce product shows its own name, so a rename shows here too.
+          const name = commerce?.name.trim() || item.title;
+          return <article class="merch-card" data-merch-item={item.id} data-merch-source={source}>
+            <div class:list={["merch-card__visual", item.illustration && `merch-card__visual--${item.illustration}`]}>{commerce ? <ProductMedia image={commerce.image} productId={commerce.id} fallbackSrc={demoPlaceholderImage(commerce.sku, item.id)} fallbackAlt={`${name} placeholder image`} /> : <><span class="product-media__pigment-wash" data-pigment-drift="product-media" aria-hidden="true"></span>{item.illustration ? <img src={`/merch/${item.illustration}.svg`} alt={`${item.title} illustration`} loading="lazy" width="640" height="480" /> : <p class="merch-card__no-image" data-product-image-placeholder={item.id}>No image</p>}</>}</div>
+            <div class="merch-card__body">
+              <p class="merch-card__category">{item.category}</p>
+              {collectionOnly ? <h2>{name}</h2> : <h4>{name}</h4>}
+              <p class="merch-card__description">{item.description}</p>
+              {source === "managed" && managed && <p class="merch-card__price" data-product-price><PriceDisplay regularText={managed.price.regularText} saleText={managed.price.saleText} /></p>}
+              {source === "unmanaged" && unmanaged && <p class="merch-card__price" data-product-price><PriceDisplay regularText={unmanaged.price.regularText} saleText={unmanaged.price.saleText} /></p>}
+              {commerce && <p class="merch-card__price" data-product-price><PriceDisplay regularText={commerce.price.regularText} saleText={commerce.price.saleText} /></p>}
+              <p class="merch-card__status" data-merch-status>{status}</p>
+              <a href={destination} aria-label={`View ${name} details`}>View details <span aria-hidden="true">↗</span></a>
+              {source !== "preview" && (managed || unmanaged) && <a class="merch-card__availability" href={source === "managed" ? `${demonstrationsPath()}#managed-product` : `${demonstrationsPath()}#unmanaged-product`} aria-label={`View availability for ${name}`}>View availability</a>}
+            </div>
+          </article>;
+        })}
+      </div>
+    </section>
+  ))}
+</section>
+<style>
+  .merch-catalog{width:min(70rem,calc(100% - 2rem));margin:4rem auto 2rem}
+  .catalog-heading,.collection-heading{display:flex;align-items:end;justify-content:space-between;gap:1rem}
+  .catalog-heading{padding-bottom:1.5rem;border-bottom:1px solid var(--store-line)}
+  .catalog-kicker,.merch-card__category{margin:0 0 .5rem;color:var(--store-muted);font-size:.72rem;font-weight:800;letter-spacing:.14em;text-transform:uppercase}
+  .catalog-heading h2{margin:0;font-size:clamp(2.3rem,5vw,4.5rem);letter-spacing:-.05em;line-height:1}
+  .catalog-heading p:last-child{max-width:40rem;color:var(--store-muted);line-height:1.6}
+  .catalog-count,.collection-heading span{color:var(--store-muted);white-space:nowrap}
+  .collection-nav{display:flex;flex-wrap:wrap;gap:.6rem;padding:1.2rem 0 2rem}
+  .collection-nav a{padding:.65rem 1.1rem;border:1.5px solid var(--store-ink-border);border-radius:99rem;color:inherit;text-decoration:none;font-weight:700;background:var(--store-surface);box-shadow:2px 2px 0 var(--store-shadow)}
+  .collection-nav a:hover{background:var(--store-surface-subtle)}
+  .collection{scroll-margin-top:1.5rem;margin:0 0 3.5rem}
+  .collection-heading{margin-bottom:1rem}.collection-heading a{color:inherit;text-decoration-thickness:1px;text-underline-offset:.2em}.collection-heading h3{margin:0;font-size:1.7rem;letter-spacing:-.03em}
+  .merch-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1.25rem}
+  .merch-card{min-width:0;overflow:hidden;border:1.5px solid var(--store-ink-border);border-radius:var(--store-radius-card);background:var(--store-surface);box-shadow:4px 4px 0 var(--store-shadow);transition:transform .28s cubic-bezier(.22,1,.36,1),box-shadow .28s cubic-bezier(.22,1,.36,1),border-color .28s ease}
+  .merch-card:hover{transform:translate(-2px,-2px);box-shadow:6px 6px 0 var(--store-accent);border-color:var(--store-accent)}
+  .merch-card__visual{position:relative;isolation:isolate;aspect-ratio:4/3;background:var(--store-surface-subtle);overflow:hidden}
+  .merch-card__visual--hoodie{background:light-dark(#dce2df,#182624)}.merch-card__visual--cap{background:light-dark(#e6ddd1,#25201a)}.merch-card__visual--beanie{background:light-dark(#e2e1d6,#21221b)}
+  .merch-card__visual > .product-media__pigment-wash{position:absolute;inset:-12%;background:radial-gradient(circle at 24% 30%,color-mix(in srgb,var(--pigment-stop-1,var(--store-ink)) 38%,transparent) 0%,transparent 56%),radial-gradient(circle at 56% 52%,color-mix(in srgb,var(--pigment-stop-2,var(--store-accent)) 32%,transparent) 0%,transparent 58%),radial-gradient(circle at 78% 28%,color-mix(in srgb,var(--pigment-stop-3,var(--store-accent)) 42%,transparent) 0%,transparent 56%),radial-gradient(circle at 72% 78%,color-mix(in srgb,var(--pigment-stop-4,var(--store-accent)) 34%,transparent) 0%,transparent 58%);filter:blur(16px) saturate(1.18);mix-blend-mode:multiply;opacity:0;pointer-events:none;z-index:2;transform:scale(.95);transition:opacity .38s ease,transform .48s cubic-bezier(.22,1,.36,1),filter .48s ease}
+  .merch-card:hover .merch-card__visual > .product-media__pigment-wash{opacity:.55;transform:scale(1.09) rotate(-2deg) translate(-3px,2px);filter:blur(18px) saturate(1.32) hue-rotate(12deg)}
+  .merch-card__visual > img{position:relative;z-index:1;display:block;width:100%;height:100%;object-fit:cover;transition:transform .45s cubic-bezier(.22,1,.36,1),filter .35s ease}
+  .merch-card:hover .merch-card__visual > img{transform:translateY(-2px) scale(1.028);filter:saturate(1.08) contrast(1.02)}
+  .merch-card__visual :global(.commerce-product-media){height:100%;margin:0;border-radius:0}
+  .merch-card__no-image{position:relative;z-index:1;display:grid;place-items:center;height:100%;margin:0;color:var(--store-muted);letter-spacing:.04em}
+  @media(prefers-reduced-motion:reduce){.merch-card,.merch-card:hover,.merch-card__visual > .product-media__pigment-wash,.merch-card:hover .merch-card__visual > .product-media__pigment-wash,.merch-card__visual > img,.merch-card:hover .merch-card__visual > img{transition:none;transform:none}}
+  .merch-card__body{padding:1.3rem}.merch-card h4,.merch-card h2{margin:0;font-size:1.4rem;line-height:1.15}.merch-card__description{min-height:3.5rem;color:var(--store-muted);line-height:1.5}
+  .merch-card__price{display:flex;gap:.5rem;align-items:baseline;margin:1rem 0 0}.merch-card__price s{color:var(--store-muted)}
+  .merch-card__status{font-weight:800}.merch-card a{display:inline-block;margin-top:.2rem;color:inherit;font-weight:800;text-underline-offset:.25em}
+  .merch-card__availability{margin-left:1rem}.merch-card__preview{display:block;color:var(--store-muted);font-size:.85rem}
+  .catalog-empty{padding:2rem;border:1px dashed var(--store-line)}
+  @media(max-width:48rem){.merch-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @media(max-width:35rem){.catalog-heading{display:block}.merch-grid{grid-template-columns:1fr}.merch-card__description{min-height:0}}
+</style>

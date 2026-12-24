@@ -6,7 +6,7 @@ import {
   parseGuestCartSnapshotResponse,
   presentGuestCart,
   type GuestCartCatalogSnapshot,
-} from "../../src/features/guest-cart/index.js";
+} from "../../starter/src/features/guest-cart/index.js";
 
 function snapshot(id: string, unitMinor?: string, listable = true): GuestCartCatalogSnapshot {
   return {

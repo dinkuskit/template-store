@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 import { expect, test, type Page } from "@playwright/test";
 
-import { UNMANAGED_PRODUCT_ITEM_ID } from "../../src/features/unmanaged-product-sellability/index.js";
+import { UNMANAGED_PRODUCT_ITEM_ID } from "../../apps/proof/src/features/unmanaged-product-sellability/index.js";
 
 const proofRoot = resolve(
   "runs/unmanaged-product-sellability-20260925/browser",

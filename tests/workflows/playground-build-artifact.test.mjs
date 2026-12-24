@@ -11,9 +11,10 @@ const source = new URL("../../", import.meta.url);
 const controlFiles = [
   ".github/scripts/playground-build-artifact.mjs", ".github/workflows/ci.yml",
   ".github/workflows/deploy-playground.yml", ".nvmrc", "package.json",
-  "pnpm-lock.yaml", "pnpm-workspace.yaml", "astro.playground.config.mjs", "wrangler.playground.jsonc",
-  "scripts/prepare-source-deps.mjs", "scripts/prepare-playground-plugins.mjs", "scripts/lib/paired-commerce.mjs",
-  "src/features/commerce-profile/profiles.mjs", "src/features/playground-plugins/registry-plugins.mjs",
+  "pnpm-lock.yaml", "pnpm-workspace.yaml", "apps/playground/astro.playground.config.mjs", "apps/playground/wrangler.playground.jsonc",
+  "scripts/prepare-source-deps.mjs", "scripts/prepare-playground-plugins.mjs", "scripts/lib/playground-commerce.mjs", "scripts/lib/pinned-build.mjs",
+  "apps/overlay.mjs", "starter/astro.config.mjs", "starter/package.json",
+  "starter/src/features/commerce-profile/profiles.mjs", "apps/playground/src/features/playground-plugins/registry-plugins.mjs",
 ];
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "playground-handoff-"));
@@ -74,7 +75,7 @@ test("restore binds repository, source, run, attempt, event, workflow and toolch
   const badToolchain = mutateManifest(f.root, (m) => { m.inputs.toolchain.node = "v22.0.0"; });
   assert.throws(() => f.restore(badToolchain), /inputs differ/u);
   const restoredToolchain = mutateManifest(f.root, (m) => { m.inputs.toolchain.node = process.version; });
-  writeFileSync(join(f.root, "astro.playground.config.mjs"), "changed");
+  writeFileSync(join(f.root, "apps/playground/astro.playground.config.mjs"), "changed");
   assert.throws(() => f.restore(restoredToolchain, { GITHUB_RUN_ID: "124" }), /inputs differ/u);
   assert.throws(() => f.restore(restoredToolchain), /clean checkout/u);
   assert.equal(existsSync(join(f.root, "restored/dist")), false);
@@ -133,7 +134,7 @@ test("SESSION and configuration paths outside dist cannot be handed off", (t) =>
   const f = fixture(t); const path = join(f.root, "dist/server/wrangler.json");
   const base = JSON.parse(readFileSync(path, "utf8"));
   for (const config of [{ ...base, kv_namespaces: [{ binding: "SESSION", id: "synthetic" }] },
-    { ...base, assets: { directory: "../../src" } }, { ...base, main: "../../package.json" },
+    { ...base, assets: { directory: "../../starter/src" } }, { ...base, main: "../../package.json" },
     { ...base, no_bundle: false }, { ...base, d1_databases: [{ migrations_dir: "../../migrations" }] }]) {
     writeFileSync(path, JSON.stringify(config)); assert.throws(() => f.pack());
     assert.equal(existsSync(join(f.root, "artifact")), false);
@@ -143,8 +144,8 @@ test("SESSION and configuration paths outside dist cannot be handed off", (t) =>
 test("clean source and immutable stage/destination are required", (t) => {
   const f = fixture(t); writeFileSync(join(f.root, "unknown-input.mjs"), "untracked");
   assert.throws(() => f.pack(), /untracked source/u); rmSync(join(f.root, "unknown-input.mjs"));
-  writeFileSync(join(f.root, "astro.playground.config.mjs"), "changed");
-  assert.throws(() => f.pack(), /clean checkout/u); f.git("checkout", "--", "astro.playground.config.mjs");
+  writeFileSync(join(f.root, "apps/playground/astro.playground.config.mjs"), "changed");
+  assert.throws(() => f.pack(), /clean checkout/u); f.git("checkout", "--", "apps/playground/astro.playground.config.mjs");
   const { manifestSha256 } = f.pack(); assert.throws(() => f.pack(), /already exists/u);
   mkdirSync(join(f.root, "restored/dist"), { recursive: true });
   writeFileSync(join(f.root, "restored/dist/sentinel"), "preserve");

@@ -3,9 +3,9 @@ import { relative, resolve } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { readInstalledCommerceCatalog } from "../../src/features/commerce-catalog/installed.js";
-import { commerceProfile } from "../../src/features/commerce-profile/profiles.mjs";
-import { COMMERCE_REGISTRY_RUNTIME_ID } from "../../src/features/guest-cart/checkout-protocol.js";
+import { readInstalledCommerceCatalog } from "../../starter/src/features/commerce-catalog/installed.js";
+import { commerceProfile } from "../../starter/src/features/commerce-profile/profiles.mjs";
+import { COMMERCE_REGISTRY_RUNTIME_ID } from "../../starter/src/features/guest-cart/checkout-protocol.js";
 
 // A hosted service host: dinkuskit.com or one of its subdomains, used as a
 // host. Schema identifiers such as "dinkuskit.commerce.product-variants/v1"
@@ -21,15 +21,15 @@ const HOSTED_HOST = /(?:[a-z0-9-]+\.)*dinkuskit\.com(?![a-z0-9-])/iu;
 // Connect page only the playground seeds. A shipping or self-hosted store
 // reaches Payments, Ship, and sign-in only through its installed Commerce.
 const PLAYGROUND_HOST_FILES = [
-  "src/features/playground-checkout/index.ts",
-  "src/features/playground-plugins/dinkuskit-stand-in.ts",
-  "src/features/playground-plugins/mail-delivery.ts",
-  "src/features/playground-plugins/registry-plugins.mjs",
-  "src/features/playground-tour/copy.ts",
-  "src/features/playground/contract.ts",
-  "src/features/playground/demo-commerce-seed.ts",
-  "src/pages/connect-to-dinkuskit.astro",
-  "src/playground-worker.ts",
+  "apps/playground/src/features/playground-checkout/index.ts",
+  "apps/playground/src/features/playground-plugins/dinkuskit-stand-in.ts",
+  "apps/playground/src/features/playground-plugins/mail-delivery.ts",
+  "apps/playground/src/features/playground-plugins/registry-plugins.mjs",
+  "apps/playground/src/features/playground-tour/copy.ts",
+  "apps/playground/src/features/playground/contract.ts",
+  "apps/playground/src/features/playground/demo-commerce-seed.ts",
+  "apps/playground/src/pages/connect-to-dinkuskit.astro",
+  "apps/playground/src/playground-worker.ts",
 ].sort();
 
 function sourceFiles(directory: string): string[] {
@@ -42,7 +42,7 @@ function sourceFiles(directory: string): string[] {
 
 function filesMatching(pattern: RegExp): string[] {
   const found: string[] = [];
-  for (const path of sourceFiles(resolve("src"))) {
+  for (const path of ["starter/src", "apps/playground/src", "apps/proof/src"].flatMap((folder) => sourceFiles(resolve(folder)))) {
     if (pattern.test(readFileSync(path, "utf8"))) {
       found.push(relative(".", path).split("\\").join("/"));
     }
@@ -75,7 +75,7 @@ describe("self-hosted store address audit", () => {
     // are written down in that one module only, never scattered as literals.
     expect(COMMERCE_REGISTRY_RUNTIME_ID).toBe(commerceProfile().runtimeId);
     const ids = new RegExp(`${stable.runtimeId}|${beta.runtimeId}`, "u");
-    expect(filesMatching(ids)).toEqual(["src/features/commerce-profile/profiles.mjs"]);
+    expect(filesMatching(ids)).toEqual(["starter/src/features/commerce-profile/profiles.mjs"]);
   });
 
   it("reads the public catalog from the installed Commerce on the store's own origin", async () => {
@@ -112,7 +112,7 @@ describe("self-hosted store address audit", () => {
     // A new product page starts as a draft and stays off the public Shop
     // until its owner publishes it (see the catalog browser test), so the
     // owner guides name that action before the Shop check.
-    const guide = readFileSync(resolve("docs/self-hosting.md"), "utf8");
+    const guide = readFileSync(resolve("starter/docs/self-hosting.md"), "utf8");
     const step = guide.slice(guide.indexOf("4. Add a product"), guide.indexOf("4. Add a product") + 600);
     const lowered = step.toLowerCase();
     expect(lowered).toContain("publish the product page");

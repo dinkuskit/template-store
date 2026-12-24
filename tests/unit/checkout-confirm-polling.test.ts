@@ -9,7 +9,7 @@ import {
   resolveSameOriginPollUrl,
   resolveSameOriginRedirectUrl,
   type CheckoutReturnSnapshot,
-} from "../../src/features/guest-cart/checkout-return-script.js";
+} from "../../starter/src/features/guest-cart/checkout-return-script.js";
 
 interface FakeTimerScheduler {
   activeCount(): number;
@@ -182,7 +182,7 @@ function createFakeHydrationHost(opts: {
 
 describe("checkout confirmation page WCAG 2.2 SC 2.2.1 contract", () => {
   it("removes unconditional meta http-equiv refresh from checkout/success.astro", () => {
-    const page = readFileSync(resolve("src/pages/checkout/success.astro"), "utf8");
+    const page = readFileSync(resolve("starter/src/pages/checkout/success.astro"), "utf8");
     expect(page).not.toMatch(/http-equiv\s*=\s*["']refresh["']/iu);
   });
 });

@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { withSecretsFile, workerKeyState } from "../../scripts/lib/deploy-key.mjs";
-import { cloudflareAccount, commandRunner, needsWorkersPaid, pinnedWrangler, saveStoreBinding, saveStoreConfig } from "../../scripts/lib/deploy-wrangler.mjs";
+import { withSecretsFile, workerKeyState } from "../../starter/scripts/lib/deploy-key.mjs";
+import { cloudflareAccount, commandRunner, needsWorkersPaid, pinnedWrangler, saveStoreBinding, saveStoreConfig } from "../../starter/scripts/lib/deploy-wrangler.mjs";
 import { ACCOUNT_ID, API_TOKEN, testKey } from "./helpers/deploy-store.js";
 
 // The real pinned Wrangler against a pretend Cloudflare API on this machine: the words and shapes the deploy reads.

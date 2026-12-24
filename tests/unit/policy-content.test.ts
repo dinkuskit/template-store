@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasPolicyBody } from "../../src/features/store-shell/policy-content.js";
+import { hasPolicyBody } from "../../starter/src/features/store-shell/policy-content.js";
 
 const paragraph = (text: string) => ({
   _type: "block", _key: "paragraph",

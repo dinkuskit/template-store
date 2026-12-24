@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import ts from "typescript";
 
-import { commerceProfile } from "../src/features/commerce-profile/profiles.mjs";
+import { commerceProfile } from "../starter/src/features/commerce-profile/profiles.mjs";
 
 const STATIC_ROUTE_KEYS = new Set(["public", "methods", "request", "response", "cacheControl", "handler", "permission"]);
 

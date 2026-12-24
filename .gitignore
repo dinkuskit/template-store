@@ -18,3 +18,5 @@ playwright-report/
 .grilltrack/archive/gt-20260829172956-305950/
 .grilltrack/proof/pr-3-terminal-closeout/
 .grilltrack/proof/unpriced-public-home-closeout.md
+# Written by the test servers, which run from this folder. The store keeps its own, starter/emdash-env.d.ts.
+/emdash-env.d.ts

@@ -9,10 +9,10 @@ The final release instructions must identify both artifacts exactly. You should 
 need to wire separate Inventory workers or repositories.
 
 `pnpm run deploy` puts the store on your own Cloudflare account and shows you a
-one-time link for the first admin account ([deployment](DEPLOY.md)). Commerce,
+one-time link for the first admin account ([deployment](../starter/docs/DEPLOY.md)). Commerce,
 Payments and Email are built in; paste your own Stripe or Authorize.net keys on
 **Store > Payment settings**. They are pre-releases, pinned exactly in
-`package.json`. Until your keys are saved the shop works and checkout stays closed.
+`starter/package.json`. Until your keys are saved the shop works and checkout stays closed.
 
 In EmDash setup, choose your site identity and administrator. Open Products, add
 Name and SKU, then set Regular and publish the product page to list the
@@ -31,7 +31,7 @@ Purchasing, orders, payment and shipping still wait for the release gates in
 [v1-pairing.md](v1-pairing.md). A working catalog does not mean a working store.
 
 Every store already runs without DinkusKit's own services: see
-[self-hosting](self-hosting.md).
+[self-hosting](../starter/docs/self-hosting.md).
 
 ## Current local developer pilot
 
@@ -75,7 +75,7 @@ This is an explicit unavailable/empty catalog state, not a blank fallback or a
 startup crash.
 
 For a local site, export any copy worth keeping, back up the database and
-uploads, then reseed or re-bootstrap from the current `seed/seed.json`. Review
+uploads, then reseed or re-bootstrap from the current `starter/seed/seed.json`. Review
 Products, Collections, and Pages after setup and re-enter retained editorial
 copy in the new schema. Do not run an automatic `merchandise` → `products`
 migration, use seed `update`, or claim this procedure preserves an initialized
@@ -86,14 +86,14 @@ need a fresh clean-install and upgrade proof before release instructions exist.
 Later additive schema changes apply themselves (GrillTrack
 template-store-self-upgrade-20261028). On the first request after a deploy, a
 store runs each storefront upgrade in
-`src/features/store-shell/storefront-upgrades.ts` that its database, D1 or
+`starter/src/features/store-shell/storefront-upgrades.ts` that its database, D1 or
 SQLite, has not recorded, after EmDash's own migrations, and records it in the
 `dinkus:storefront-upgrades` option. It waits until EmDash has seeded the store
 or the owner has set it up, so a brand-new store gets the seed's schema
 untouched. A step only adds or relaxes and keeps owner edits; a failed step
 never fails the request and is retried a minute later.
 `EMDASH_MIGRATIONS_MODE=manual` or `check` turns it off with EmDash's own
-migrations. A template change to the schema in `seed/seed.json` adds its step to
+migrations. A template change to the schema in `starter/seed/seed.json` adds its step to
 that list in the same change.
 
 EmDash treats a template as a copied Astro project; its seed initializes a new

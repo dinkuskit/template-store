@@ -1,15 +1,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { DEMO_PRODUCTS, demoAvailabilityForSku, demoRegularMinorForSku, demoVariantOptionInput } from "../../scripts/demo-seed-policy.js";
+import { DEMO_PRODUCTS, demoAvailabilityForSku, demoRegularMinorForSku, demoVariantOptionInput } from "../../starter/src/features/demo-catalog/demo-seed-policy.js";
 import {
   buildDemoProductEntries,
   demoPlaceholderImage,
   demoProductKind,
   demoProductPages,
   isDemoCatalogProfile,
-} from "../../src/features/playground/demo-products.js";
-import { productPageOffersCart, readProductEntries } from "../../src/features/store-shell/product-routes.js";
+} from "../../starter/src/features/demo-catalog/demo-products.js";
+import { productPageOffersCart, readProductEntries } from "../../starter/src/features/store-shell/product-routes.js";
 
 const links = DEMO_PRODUCTS.map((product, index) => ({ sku: product.sku, catalogItemId: `item-${index}` }));
 
@@ -38,7 +38,7 @@ describe("demo EmDash product entries", () => {
     for (const product of DEMO_PRODUCTS) {
       const src = demoPlaceholderImage(product.sku, `demo-${demoProductKind(product)}`);
       expect(src).toMatch(/^\/images\/products\/[a-z]+\.svg$/);
-      expect(existsSync(`public${src}`)).toBe(true);
+      expect(existsSync(`starter/public${src}`)).toBe(true);
     }
     expect(demoPlaceholderImage("MERCHANT-HAT", "demo-shirt")).toBeNull();
   });
@@ -122,12 +122,14 @@ describe("demo EmDash product entries", () => {
     expect(isDemoCatalogProfile({})).toBe(false);
     expect(isDemoCatalogProfile({ DINKUS_STOREFRONT_PROFILE: "shipping" })).toBe(false);
     // The proof storefront profile alone decides; the retired native copy has no profile left to opt out of.
-    const middleware = readFileSync("src/middleware.ts", "utf8");
-    expect(middleware).toMatch(/isPlayground\) \{[\s\S]*ensurePlaygroundDemoCatalog[\s\S]*isDemoCatalogProfile\(\)/);
+    expect(readFileSync("starter/src/middleware.ts", "utf8")).toMatch(/!isDemoStore && isDemoCatalogProfile\(\) && !demoProfileSeeded/);
+    // A visitor's store is seeded by the playground's overlay, and only once it is a demo's.
+    expect(readFileSync("apps/playground/src/store-middleware.ts", "utf8"))
+      .toMatch(/if \(!isDemoStore\) return next\(\);[\s\S]*seedVisitorStore\(context/);
   });
 
   it("makes linked home cards one whole link to the product page", () => {
-    const card = readFileSync("src/features/commerce-catalog/CommerceCatalog.astro", "utf8");
+    const card = readFileSync("starter/src/features/commerce-catalog/CommerceCatalog.astro", "utf8");
     expect(card).toMatch(/<a class="shop-card shop-card--link" href=\{href\}/);
     expect(card).toContain("{!href && <AddToCart");
   });
@@ -140,7 +142,7 @@ describe("demo EmDash product entries", () => {
     // DINKUS_CHECKOUT_ENABLED turns sandbox checkout, and with it the cart, on for the playground.
     expect(productPageOffersCart({ isDemoStore: true, checkoutAvailable: false })).toBe(false);
     expect(productPageOffersCart({ isDemoStore: true, checkoutAvailable: true })).toBe(true);
-    const page = readFileSync("src/pages/products/[id].astro", "utf8");
+    const page = readFileSync("starter/src/pages/products/[id].astro", "utf8");
     expect(page).toContain("const offersCart = productPageOffersCart({ isDemoStore, checkoutAvailable });");
     expect(page).toContain("{cartProduct && offersCart && <AddToCart");
     expect(page).not.toMatch(/!isDemoStore && <AddToCart/);

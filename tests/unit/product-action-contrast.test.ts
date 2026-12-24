@@ -8,7 +8,7 @@ function luminance(hex: string): number {
 }
 
 test("default action text clears WCAG normal-text contrast in both themes", () => {
-  const tokens = readFileSync("src/styles/tokens.css", "utf8");
+  const tokens = readFileSync("starter/src/styles/tokens.css", "utf8");
   const colors = (name: string) => tokens.match(new RegExp(`--${name}: light-dark\\((#[a-f\\d]{6}), (#[a-f\\d]{6})\\)`))!.slice(1);
   const backgrounds = colors("dinkus-action-background");
   const foregrounds = colors("dinkus-action-color");

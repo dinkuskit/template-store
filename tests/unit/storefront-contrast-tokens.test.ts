@@ -64,10 +64,10 @@ function parsePresetTokens(tokensCss: string): Record<PresetName, TokenMap> {
   const forestMatch = /:root\[data-preset="forest"\]\s*\{([\s\S]*?)\n\s*\}/u.exec(tokensCss);
   const cobaltMatch = /:root\[data-preset="cobalt"\]\s*\{([\s\S]*?)\n\s*\}/u.exec(tokensCss);
 
-  expect(rootMatch, "missing :root block in src/styles/tokens.css").not.toBeNull();
-  expect(aizomeMatch, "missing aizome preset block in src/styles/tokens.css").not.toBeNull();
-  expect(forestMatch, "missing forest preset block in src/styles/tokens.css").not.toBeNull();
-  expect(cobaltMatch, "missing cobalt preset block in src/styles/tokens.css").not.toBeNull();
+  expect(rootMatch, "missing :root block in starter/src/styles/tokens.css").not.toBeNull();
+  expect(aizomeMatch, "missing aizome preset block in starter/src/styles/tokens.css").not.toBeNull();
+  expect(forestMatch, "missing forest preset block in starter/src/styles/tokens.css").not.toBeNull();
+  expect(cobaltMatch, "missing cobalt preset block in starter/src/styles/tokens.css").not.toBeNull();
 
   const baseRoot = parseTokenDeclarations(rootMatch![1]!);
   const aizome = { ...baseRoot, ...parseTokenDeclarations(aizomeMatch![1]!) };
@@ -84,7 +84,7 @@ function requireToken(tokens: TokenMap, name: string, mode: ColorMode): string {
 }
 
 describe("Storefront WCAG 2.2 AA contrast tokens and focus/border rules", () => {
-  const tokensCss = readFileSync(resolve("src/styles/tokens.css"), "utf8");
+  const tokensCss = readFileSync(resolve("starter/src/styles/tokens.css"), "utf8");
   const presets = parsePresetTokens(tokensCss);
 
   it("distinguishes passing and failing WCAG 2.2 contrast ratios", () => {
@@ -164,7 +164,7 @@ describe("Storefront WCAG 2.2 AA contrast tokens and focus/border rules", () => 
   });
 
   it("wires accessible focus rings, error surfaces, and interactive control borders in global.css and storefront controls", () => {
-    const globalCss = readFileSync(resolve("src/features/store-shell/global.css"), "utf8");
+    const globalCss = readFileSync(resolve("starter/src/features/store-shell/global.css"), "utf8");
     expect(globalCss).toMatch(/:focus-visible\s*\{[^}]*outline:\s*3px solid var\(--store-focus-ring\);/u);
     expect(globalCss).toContain(".store-header__search-pill :focus-visible");
     expect(globalCss).toContain(".store-footer :focus-visible");
@@ -175,9 +175,9 @@ describe("Storefront WCAG 2.2 AA contrast tokens and focus/border rules", () => 
 
     // No hardcoded light-only #215cc8 focus/target outlines in storefront components
     for (const file of [
-      "src/features/guest-cart/GuestCart.astro",
-      "src/features/managed-product-availability/ManagedProductAvailability.astro",
-      "src/features/unmanaged-product-sellability/UnmanagedProductSellability.astro",
+      "starter/src/features/guest-cart/GuestCart.astro",
+      "apps/proof/src/features/managed-product-availability/ManagedProductAvailability.astro",
+      "apps/proof/src/features/unmanaged-product-sellability/UnmanagedProductSellability.astro",
     ]) {
       const source = readFileSync(resolve(file), "utf8");
       expect(source, file).not.toContain("#215cc8");
@@ -185,16 +185,16 @@ describe("Storefront WCAG 2.2 AA contrast tokens and focus/border rules", () => 
     }
 
     // Interactive form/button borders use the high-contrast control border token rather than subtle dividers
-    const addToCart = readFileSync(resolve("src/features/guest-cart/AddToCart.astro"), "utf8");
+    const addToCart = readFileSync(resolve("starter/src/features/guest-cart/AddToCart.astro"), "utf8");
     expect(addToCart).toMatch(/\.guest-cart-add__stepper\{[^}]*border:1\.5px solid var\(--store-ink-border\)/u);
     expect(addToCart).toMatch(/\.guest-cart-add__stepper input\{[^}]*border-inline:1\.5px solid var\(--store-ink-border\)/u);
 
-    const guestCart = readFileSync(resolve("src/features/guest-cart/GuestCart.astro"), "utf8");
+    const guestCart = readFileSync(resolve("starter/src/features/guest-cart/GuestCart.astro"), "utf8");
     expect(guestCart).toMatch(/\[data-guest-cart-qty\]\{[^}]*border:1\.5px solid var\(--store-ink-border\)/u);
     expect(guestCart).toMatch(/\[data-guest-cart-line\] button\{[^}]*border:1\.5px solid var\(--store-ink-border\)/u);
 
     const guestCheckout = readFileSync(
-      resolve("src/features/guest-cart/GuestCheckout.astro"),
+      resolve("starter/src/features/guest-cart/GuestCheckout.astro"),
       "utf8",
     );
     expect(guestCheckout).toContain(
@@ -220,15 +220,15 @@ describe("Storefront WCAG 2.2 AA contrast tokens and focus/border rules", () => 
     }
 
     for (const file of [
-      "src/features/order-lookup/OrderLookup.astro",
-      "src/features/review-form/ReviewForm.astro",
+      "starter/src/features/order-lookup/OrderLookup.astro",
+      "starter/src/features/review-form/ReviewForm.astro",
     ]) {
       const source = readFileSync(resolve(file), "utf8");
       expect(source, file).toContain("border:1.5px solid var(--store-ink-border)");
       expect(source, file).toContain("color:var(--store-ink)");
     }
 
-    for (const policyPage of ["src/pages/shipping.astro", "src/pages/returns.astro"]) {
+    for (const policyPage of ["starter/src/pages/shipping.astro", "starter/src/pages/returns.astro"]) {
       const source = readFileSync(resolve(policyPage), "utf8");
       expect(source, policyPage).toContain(
         ".policy-rail a:focus-visible{outline:3px solid var(--store-vault-focus-ring);",

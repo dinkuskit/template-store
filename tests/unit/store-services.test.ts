@@ -1,5 +1,5 @@
 /**
- * Whose store a request gets (src/features/store-host/services.ts). A merchant's build answers every request from the
+ * Whose store a request gets (starter/src/features/store-host/services.ts). A merchant's build answers every request from the
  * merchant's own database and checkout, whatever the request says; only the store's own middleware makes a demo.
  */
 import { readdirSync, readFileSync } from "node:fs";
@@ -13,11 +13,11 @@ const upgraded = vi.hoisted(() => [] as unknown[]);
 const seedPlayground = vi.hoisted(() => vi.fn(async () => ({ created: [], connected: true })));
 vi.mock("emdash/runtime", () => ({ getDb: async () => merchantDb }));
 vi.mock("astro:middleware", () => ({ defineMiddleware: (handler: unknown) => handler }));
-vi.mock("../../src/features/store-host/index.js", () => ({ storeHost: host, checkoutIsOpen: async () => host.open }));
-vi.mock("../../src/features/store-shell/storefront-upgrades.js", () => ({
+vi.mock("../../starter/src/features/store-host/index.js", () => ({ storeHost: host, checkoutIsOpen: async () => host.open }));
+vi.mock("../../starter/src/features/store-shell/storefront-upgrades.js", () => ({
   storefrontUpgrader: () => async (database: () => Promise<unknown>) => { upgraded.push(await database()); },
 }));
-vi.mock("../../src/features/playground/demo-commerce-seed.js", () => ({ ensurePlaygroundDemoCatalog: seedPlayground }));
+vi.mock("../../apps/playground/src/features/playground/demo-commerce-seed.js", () => ({ ensurePlaygroundDemoCatalog: seedPlayground }));
 // EmDash's own playground middleware, as far as the store's goes: it opens the visitor's database, then lets the page answer.
 vi.mock("@emdash-cms/cloudflare/db/playground-middleware", () => ({
   onRequest: async (context: { url: URL; locals: object }, next: () => Promise<Response>) => {
@@ -27,15 +27,16 @@ vi.mock("@emdash-cms/cloudflare/db/playground-middleware", () => ({
   },
 }));
 
-const { onRequest } = await import("../../src/middleware.js") as unknown as { onRequest: Handler };
-const { onRequest: playgroundRequest } = await import("../../src/playground-middleware.js") as unknown as { onRequest: Handler };
-const { storeServices } = await import("../../src/features/store-host/services.js");
-const { provideDemoCatalog, providePlaygroundStore } = await import("../../src/features/playground/store-services.js");
-const { SANDBOX_RATE_LIMIT_NOTICE, SANDBOX_SESSION_NOTICE, SANDBOX_TEST_CARD_NOTICE } = await import("../../src/features/playground-checkout/index.js");
-const { acquireCheckoutAdmission, startServerCheckout } = await import("../../src/features/guest-cart/host-checkout.js");
-const { CART_COOKIE, readServerCart } = await import("../../src/features/guest-cart/server-cart.js");
-const { COMMERCE_REGISTRY_RUNTIME_ID } = await import("../../src/features/guest-cart/checkout-protocol.js");
-const { isDemoStoreNoticeEnabled } = await import("../../src/features/store-shell/checkout-copy.js");
+const { onRequest } = await import("../../starter/src/middleware.js") as unknown as { onRequest: Handler };
+const { onRequest: playgroundRequest } = await import("../../apps/playground/src/playground-middleware.js") as unknown as { onRequest: Handler };
+const { storeServices } = await import("../../starter/src/features/store-host/services.js");
+const { providePlaygroundStore } = await import("../../apps/playground/src/features/playground/store-services.js");
+const { provideDemoCatalog } = await import("../../starter/src/features/demo-catalog/store-services.js");
+const { SANDBOX_RATE_LIMIT_NOTICE, SANDBOX_SESSION_NOTICE, SANDBOX_TEST_CARD_NOTICE } = await import("../../apps/playground/src/features/playground-checkout/index.js");
+const { acquireCheckoutAdmission, startServerCheckout } = await import("../../starter/src/features/guest-cart/host-checkout.js");
+const { CART_COOKIE, readServerCart } = await import("../../starter/src/features/guest-cart/server-cart.js");
+const { COMMERCE_REGISTRY_RUNTIME_ID } = await import("../../starter/src/features/guest-cart/checkout-protocol.js");
+const { isDemoStoreNoticeEnabled } = await import("../../starter/src/features/store-shell/checkout-copy.js");
 type Handler = (context: unknown, next: () => Promise<Response>) => Promise<Response>;
 
 /** Everything the playground needs to take test payments, had a request a say in it. */
@@ -212,15 +213,12 @@ describe("providing a demo", () => {
     }
   });
 
-  it("gives the proof profile its products' art and word of test payments, on the merchant's own store", async () => {
+  it("gives the proof profile its products' art and nothing else, on the merchant's own store", async () => {
     const locals = {};
     provideDemoCatalog(locals);
     expect(storeServices.resolve(locals)).toMatchObject({ isDemoStore: false, demoCheckout: null, startStoreUrl: null, testCheckoutNotice: null, testCheckoutOpen: false });
     expect(await storeServices.resolve(locals).database()).toBe(merchantDb);
     expect(storeServices.resolve(locals).demoPlaceholderImage("DEMO-HOSTED-SHIRT", "demo-shirt")).toBe("/images/products/shirt.svg");
-    vi.stubEnv("DINKUS_CHECKOUT_ENABLED", "1");
-    provideDemoCatalog(locals);
-    expect(storeServices.resolve(locals)).toMatchObject({ isDemoStore: false, testCheckoutNotice: { card: SANDBOX_TEST_CARD_NOTICE }, testCheckoutOpen: false });
   });
 
   it("happens in the store's middleware for the proof profile alone", async () => {
@@ -244,22 +242,21 @@ describe("providing a demo", () => {
 });
 
 it("only the playground's build draws anything where the header has a place for a demo's guide", () => {
-  const header = readFileSync("src/features/store-shell/StoreHeader.astro", "utf8");
+  const header = readFileSync("starter/src/features/store-shell/StoreHeader.astro", "utf8");
   expect(header).toContain(`import DemoGuide from "./DemoGuide.astro";`);
   expect(header).toContain("{isDemoStore && <DemoGuide />}");
-  expect(readFileSync("src/features/store-shell/DemoGuide.astro", "utf8").split(/^---$/mu).at(-1)?.trim()).toBe("");
-  const playground = readFileSync("astro.playground.config.mjs", "utf8");
-  expect(playground).toMatch(/const guideEntry = fileURLToPath\(\s*new URL\("\.\/src\/features\/playground-tour\/PlaygroundGuide\.astro", import\.meta\.url\),?\s*\);/u);
-  expect(playground).toMatch(/alias: \{[^}]*"\.\/DemoGuide\.astro": guideEntry,/u);
+  expect(readFileSync("starter/src/features/store-shell/DemoGuide.astro", "utf8").split(/^---$/mu).at(-1)?.trim()).toBe("");
+  const playground = readFileSync("apps/playground/astro.playground.config.mjs", "utf8");
+  expect(playground).toContain(`slots: { "src/features/store-shell/DemoGuide.astro": "src/features/playground-tour/PlaygroundGuide.astro" }`);
 });
 
 it("only a demo store has the page that offers to start a real one", () => {
-  expect(readFileSync("src/pages/connect-to-dinkuskit.astro", "utf8")).toContain("if (!startStoreUrl || !entry) return new Response(null, { status: 404 });");
+  expect(readFileSync("apps/playground/src/pages/connect-to-dinkuskit.astro", "utf8")).toContain("if (!startStoreUrl || !entry) return new Response(null, { status: 404 });");
 });
 
 it("no merchant module looks for a playground in a request's locals by itself", () => {
   const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? files(join(dir, entry.name)) : [join(dir, entry.name)]));
-  const merchant = [...files("src/features"), ...files("src/pages"), "src/middleware.ts", "src/worker.ts"].filter((path) => !/^src\/(?:features|pages|pages\/api)\/playground/.test(path));
+  const merchant = [...files("starter/src/features"), ...files("starter/src/pages"), "starter/src/middleware.ts", "starter/src/worker.ts"];
   expect(merchant.length).toBeGreaterThan(100);
   expect(merchant.filter((path) => /__playground(?:Db|Env)\b/.test(readFileSync(path, "utf8")))).toEqual([]);
 });

@@ -9,8 +9,8 @@ vi.mock("emdash", () => ({
 vi.mock("emdash/runtime", () => ({ getDb: vi.fn() }));
 
 import { getEmDashCollection, getSiteSettings } from "emdash";
-import { STORE_TITLE } from "../../src/features/store-shell/index.js";
-import { GET } from "../../src/pages/feeds/google-merchant.xml.js";
+import { STORE_TITLE } from "../../starter/src/features/store-shell/index.js";
+import { GET } from "../../starter/src/pages/feeds/google-merchant.xml.js";
 
 interface SaxParser {
   onopentag: (node: { name: string }) => void;

@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PublicCommerceProduct, PublicCommerceVariant } from "../../src/features/commerce-catalog/types.js";
+import type { PublicCommerceProduct, PublicCommerceVariant } from "../../starter/src/features/commerce-catalog/types.js";
 
 vi.mock("emdash", () => ({ handleMediaGet: vi.fn() }));
 vi.mock("emdash/runtime", () => ({ getDb: vi.fn() }));
-import { catalogCardAvailability } from "../../src/features/commerce-catalog/index.js";
+import { catalogCardAvailability } from "../../starter/src/features/commerce-catalog/index.js";
 
 const availability = (status: PublicCommerceProduct["availability"]["status"]) => ({
   status, sellable: ["in-stock", "low-stock", "available-on-backorder"].includes(status), listable: true,

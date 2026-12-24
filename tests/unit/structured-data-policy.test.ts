@@ -4,7 +4,7 @@ import {
   buildProductJsonLd,
   buildProductPreviewJsonLd,
 } from "@dinkuskit/commerce/features/structured-data";
-import { allowsProductJsonLd, jsonLdScript, storeReturnPolicyJsonLd } from "../../src/features/store-shell/structured-data.js";
+import { allowsProductJsonLd, jsonLdScript, storeReturnPolicyJsonLd } from "../../starter/src/features/store-shell/structured-data.js";
 
 describe("#35 Commerce structured data contract", () => {
   it("permits product metadata only on successful responses, including editorial previews", () => {
@@ -110,7 +110,7 @@ describe("#35 Commerce structured data contract", () => {
   });
 
   it("seeds neutral PortableText policy bodies without fabricated rates, country codes, or day counts", () => {
-    const seed = JSON.parse(readFileSync(new URL("../../seed/seed.json", import.meta.url), "utf8")) as {
+    const seed = JSON.parse(readFileSync(new URL("../../starter/seed/seed.json", import.meta.url), "utf8")) as {
       content: {
         pages: Array<{
           id: string;
@@ -147,13 +147,13 @@ describe("#35 Commerce structured data contract", () => {
   });
 
   it("exposes /shipping and /returns under Policies & Care in StoreFooter, each always showing its EmDash text", () => {
-    const footer = readFileSync(new URL("../../src/features/store-shell/StoreFooter.astro", import.meta.url), "utf8");
+    const footer = readFileSync(new URL("../../starter/src/features/store-shell/StoreFooter.astro", import.meta.url), "utf8");
     expect(footer).toContain('aria-label="Policies & Care"');
     expect(footer).toContain('href="/shipping"');
     expect(footer).toContain('href="/returns"');
 
     for (const [name, kind] of [["shipping", "shipping"], ["returns", "return"]] as const) {
-      const page = readFileSync(new URL(`../../src/pages/${name}.astro`, import.meta.url), "utf8");
+      const page = readFileSync(new URL(`../../starter/src/pages/${name}.astro`, import.meta.url), "utf8");
       expect(page).toContain(`data-${kind}-policy-body`);
       expect(page).toContain(`data-${kind}-policy-unset`);
       expect(page).toContain("<PortableText value={content}");
@@ -161,7 +161,7 @@ describe("#35 Commerce structured data contract", () => {
       // No Commerce facts box: the page reads no policy records.
       expect(page).not.toMatch(/readInstalledCommercePolicies|policies\/public|<dl\b/u);
     }
-    const returnsPage = readFileSync(new URL("../../src/pages/returns.astro", import.meta.url), "utf8");
+    const returnsPage = readFileSync(new URL("../../starter/src/pages/returns.astro", import.meta.url), "utf8");
     expect(returnsPage).toContain("storeReturnPolicyJsonLd(");
     expect(returnsPage).toContain("const hasBody = hasPolicyBody(content)");
     expect(returnsPage).toContain("hasBody && !isPreview");

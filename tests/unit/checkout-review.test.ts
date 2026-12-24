@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../../src/features/store-host/index.js", () => ({ storeHost: {}, checkoutIsOpen: async () => true }));
+vi.mock("../../starter/src/features/store-host/index.js", () => ({ storeHost: {}, checkoutIsOpen: async () => true }));
 
-import { GUEST_CHECKOUT_PROJECTION_SCHEMA } from "../../src/features/guest-cart/checkout-protocol.js";
-import { CART_COOKIE, type ServerCartContext } from "../../src/features/guest-cart/server-cart.js";
-import { loadServerCartPage, reviewError, type ServerCartPage } from "../../src/features/guest-cart/server-view.js";
+import { GUEST_CHECKOUT_PROJECTION_SCHEMA } from "../../starter/src/features/guest-cart/checkout-protocol.js";
+import { CART_COOKIE, type ServerCartContext } from "../../starter/src/features/guest-cart/server-cart.js";
+import { loadServerCartPage, reviewError, type ServerCartPage } from "../../starter/src/features/guest-cart/server-view.js";
 
 // Checkout starts only from the cart the shopper was shown (template-store#287). That Commerce refuses every other one
 // is proven on the real plugins (packages/host/tests/integration), and the page itself in tests/host-checkout.

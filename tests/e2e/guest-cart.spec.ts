@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 
 import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
 
-import type { DinkusStorefrontActions } from "../../src/features/guest-cart/webmcp";
+import type { DinkusStorefrontActions } from "../../starter/src/features/guest-cart/webmcp";
 import { proofDatabase } from "./helpers/store-paths";
 import { COMMERCE_SKU_INDEX, listCatalog, openProductsList, sellProduct } from "./helpers/product-page";
 

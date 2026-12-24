@@ -3,21 +3,21 @@ import type { SettleCheckoutResult, StartCheckoutResult } from "@dinkuskit/host"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const host = vi.hoisted(() => ({ startCheckout: vi.fn(), settleCheckout: vi.fn(), health: vi.fn(), webhook: vi.fn(), open: true }));
-vi.mock("../../src/features/store-host/index.js", () => ({ storeHost: host, checkoutIsOpen: async () => host.open }));
+vi.mock("../../starter/src/features/store-host/index.js", () => ({ storeHost: host, checkoutIsOpen: async () => host.open }));
 const releaseCoupons = vi.hoisted(() => vi.fn());
-vi.mock("../../src/features/coupons/index.js", async (original) => ({ ...(await original<typeof import("../../src/features/coupons/index.js")>()), releaseCoupons }));
+vi.mock("../../starter/src/features/coupons/index.js", async (original) => ({ ...(await original<typeof import("../../starter/src/features/coupons/index.js")>()), releaseCoupons }));
 
-import { CHECKOUT_READINESS_SCHEMA } from "../../src/features/guest-cart/checkout-admission.js";
-import { GUEST_CHECKOUT_PROJECTION_SCHEMA } from "../../src/features/guest-cart/checkout-protocol.js";
+import { CHECKOUT_READINESS_SCHEMA } from "../../starter/src/features/guest-cart/checkout-admission.js";
+import { GUEST_CHECKOUT_PROJECTION_SCHEMA } from "../../starter/src/features/guest-cart/checkout-protocol.js";
 import {
   acquireCheckoutAdmission, continueServerCheckout, leaveReplacedCart, loadPayPage, startServerCheckout,
-} from "../../src/features/guest-cart/host-checkout.js";
-import { CART_COOKIE, HOLD_COOKIE, releaseUnpaidCoupons, type ServerCartContext } from "../../src/features/guest-cart/server-cart.js";
-import { loadCheckoutReturn } from "../../src/features/guest-cart/server-return.js";
-import { providePlaygroundStore } from "../../src/features/playground/store-services.js";
-import { providerOfWebhook } from "../../src/features/store-host/webhook-paths.js";
-import { GET as readHealth } from "../../src/features/store-host/health.js";
-import { ALL as receiveNotice } from "../../src/pages/webhooks/payments/[provider].js";
+} from "../../starter/src/features/guest-cart/host-checkout.js";
+import { CART_COOKIE, HOLD_COOKIE, releaseUnpaidCoupons, type ServerCartContext } from "../../starter/src/features/guest-cart/server-cart.js";
+import { loadCheckoutReturn } from "../../starter/src/features/guest-cart/server-return.js";
+import { providePlaygroundStore } from "../../apps/playground/src/features/playground/store-services.js";
+import { providerOfWebhook } from "../../starter/src/features/store-host/webhook-paths.js";
+import { GET as readHealth } from "../../starter/src/features/store-host/health.js";
+import { ALL as receiveNotice } from "../../starter/src/pages/webhooks/payments/[provider].js";
 
 // What the store's pages do with each answer of @dinkuskit/host. That the host's answers are right is proven in
 // packages/host, and the whole way through a real store in tests/host-checkout.
@@ -32,7 +32,7 @@ function context({ key = "cart1.secret" as string | null, path = "/checkout", lo
   const cookies = { get: (name: string) => (jar.has(name) ? { value: jar.get(name)! } : undefined), set: (name: string, value: string) => void jar.set(name, value), delete: (name: string) => void jar.delete(name) };
   return { jar, ctx: { locals, url, request: new Request(url), cookies } as unknown as ServerCartContext };
 }
-/** A playground visitor's `locals`, as src/playground-middleware.ts leaves them. */
+/** A playground visitor's `locals`, as apps/playground/src/playground-middleware.ts leaves them. */
 function playground<T extends object>(more = {} as T) {
   const locals = { __playgroundDb: {}, ...more };
   providePlaygroundStore(locals);

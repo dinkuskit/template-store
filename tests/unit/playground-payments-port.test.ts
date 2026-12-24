@@ -2,19 +2,19 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { admitRegistryCheckoutConfig } from "@dinkuskit/playground-commerce/features/checkout";
-import { resetStorePassCache } from "../../src/features/playground-checkout/index.js";
+import { resetStorePassCache } from "../../apps/playground/src/features/playground-checkout/index.js";
 import {
   playgroundAttemptBelongsToVisitor,
   playgroundPaymentsFetch,
   withCheckoutVisitor,
-} from "../../src/features/playground-checkout/payments-port.js";
+} from "../../apps/playground/src/features/playground-checkout/payments-port.js";
 import type {
   PlaygroundCheckoutBindingRecord,
   PlaygroundCheckoutBindingStore,
-} from "../../src/features/playground-checkout/binding-auth.js";
-import { playgroundDinkusKitFetch } from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
-import { PLAYGROUND_TTL_SECONDS } from "../../src/features/playground/contract.js";
-import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../../src/features/playground/flat-rate-shipping.js";
+} from "../../apps/playground/src/features/playground-checkout/binding-auth.js";
+import { playgroundDinkusKitFetch } from "../../apps/playground/src/features/playground-plugins/dinkuskit-stand-in.js";
+import { PLAYGROUND_TTL_SECONDS } from "../../apps/playground/src/features/playground/contract.js";
+import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../../apps/playground/src/features/playground/flat-rate-shipping.js";
 
 const env = {
   DINKUS_CHECKOUT_ENABLED: "1",

@@ -8,8 +8,8 @@ vi.mock("@astrojs/cloudflare/entrypoints/server", () => ({ default: { fetch: asy
   return new Response("EmDash", { headers: { "Set-Cookie": "session=1" } });
 } } }));
 
-import { isFirstAdminPath } from "../../src/features/security/bootstrap-gate.js";
-import worker from "../../src/worker.js";
+import { isFirstAdminPath } from "../../starter/src/features/security/bootstrap-gate.js";
+import worker from "../../starter/src/worker.js";
 
 // The Worker in front of a pretend EmDash. tests/unit/deploy-build.test.ts runs the built Worker with the real one.
 const TOKEN = "0123456789abcdef".repeat(4);

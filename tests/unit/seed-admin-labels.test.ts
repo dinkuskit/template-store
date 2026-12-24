@@ -9,7 +9,7 @@ let db: Kysely<never>;
 beforeEach(async () => {
   db = new Kysely<never>({ dialect: createDialect({ url: ":memory:" }) });
   await runMigrations(db as never);
-  const seed = JSON.parse(readFileSync(new URL("../../seed/seed.json", import.meta.url), "utf8"));
+  const seed = JSON.parse(readFileSync(new URL("../../starter/seed/seed.json", import.meta.url), "utf8"));
   await applySeed(db as never, seed, { includeContent: true, onConflict: "skip", skipMediaDownload: true });
 });
 afterEach(async () => { await db.destroy(); });
@@ -47,7 +47,7 @@ describe("seeded admin labels", () => {
 
 describe("re-seeding a populated store from before the product-category labels", () => {
   let existing: Kysely<never>;
-  const seedNow = () => JSON.parse(readFileSync(new URL("../../seed/seed.json", import.meta.url), "utf8"));
+  const seedNow = () => JSON.parse(readFileSync(new URL("../../starter/seed/seed.json", import.meta.url), "utf8"));
   const show = async () => ({
     collection: (await sql<{ label: string }>`select label from _emdash_collections where slug = 'categories'`.execute(existing)).rows[0]?.label,
     taxonomies: Object.fromEntries((await sql<{ name: string; label: string }>`select name, label from _emdash_taxonomy_defs`.execute(existing)).rows.map((row) => [row.name, row.label])),

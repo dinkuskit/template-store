@@ -16,7 +16,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { pairedCommerceDefaultDir, playgroundCommercePin } from "../../scripts/lib/paired-commerce.mjs";
+import { pairedCommerceDefaultDir, playgroundCommercePin } from "../../scripts/lib/playground-commerce.mjs";
 
 const commerceDist = join(pairedCommerceDefaultDir(playgroundCommercePin()), "dist");
 
@@ -83,36 +83,36 @@ const { EmDashRuntime } = await import("emdash/internal/plugin-test-runtime");
 const { runWithContext } = await import("emdash/request-context");
 const { saveMerchantStoreSettings } = await import("@dinkuskit/commerce");
 
-const { COMMERCE_REGISTRY_RUNTIME_ID } = await import("../../src/features/guest-cart/checkout-protocol.ts");
+const { COMMERCE_REGISTRY_RUNTIME_ID } = await import("../../starter/src/features/guest-cart/checkout-protocol.ts");
 const {
   CART_COOKIE,
   CART_COUNT_COOKIE,
   addToServerCart,
   readServerCart,
-  startPlaygroundCheckout,
-} = await import("../../src/features/guest-cart/server-cart.ts");
-const { loadCheckoutReturn } = await import("../../src/features/guest-cart/server-return.ts");
+  startDemoCheckout,
+} = await import("../../starter/src/features/guest-cart/server-cart.ts");
+const { loadCheckoutReturn } = await import("../../starter/src/features/guest-cart/server-return.ts");
 const {
   CLEAR_PLAYGROUND_COOKIE,
   isUsablePlaygroundSession,
   PLAYGROUND_COOKIE_NAME,
   PLAYGROUND_TTL_SECONDS,
   readPlaygroundSession,
-} = await import("../../src/features/playground/contract.ts");
-const { ensureCommerceStorageIndexes } = await import("../../src/features/playground/demo-commerce-seed.ts");
-const { callCommerceRoute } = await import("../../src/features/playground/demo-registry-seed.ts");
-const { providePlaygroundStore } = await import("../../src/features/playground/store-services.ts");
+} = await import("../../apps/playground/src/features/playground/contract.ts");
+const { ensureCommerceStorageIndexes } = await import("../../apps/playground/src/features/playground/demo-commerce-seed.ts");
+const { callCommerceRoute } = await import("../../starter/src/features/demo-catalog/demo-registry-seed.ts");
+const { providePlaygroundStore } = await import("../../apps/playground/src/features/playground/store-services.ts");
 const {
   playgroundAttemptBelongsToVisitor,
   publishPlaygroundCheckoutBindings,
-} = await import("../../src/features/playground-checkout/binding-auth.ts");
-const { sharedPlaygroundCheckoutBindingStore } = await import("../../src/features/playground-checkout/binding-store.ts");
-const { resetStorePassCache } = await import("../../src/features/playground-checkout/index.ts");
-const { playgroundDinkusKitFetch, playgroundPluginSettingsKey } = await import("../../src/features/playground-plugins/dinkuskit-stand-in.ts");
+} = await import("../../apps/playground/src/features/playground-checkout/binding-auth.ts");
+const { sharedPlaygroundCheckoutBindingStore } = await import("../../apps/playground/src/features/playground-checkout/binding-store.ts");
+const { resetStorePassCache } = await import("../../apps/playground/src/features/playground-checkout/index.ts");
+const { playgroundDinkusKitFetch, playgroundPluginSettingsKey } = await import("../../apps/playground/src/features/playground-plugins/dinkuskit-stand-in.ts");
 const {
   playgroundPluginManifest,
   playgroundRegistryPlugins,
-} = await import("../../src/features/playground-plugins/registry-plugins.mjs");
+} = await import("../../apps/playground/src/features/playground-plugins/registry-plugins.mjs");
 
 const STORE_ORIGIN = "https://playground.dinkuskit.com";
 const PROOF_EMAIL = "proof@example.test";
@@ -413,8 +413,8 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
     const jarOrder1 = createCookieJar({ [PLAYGROUND_COOKIE_NAME]: sessionA });
     assert.equal((await addToServerCart(makeCtx(jarOrder1, sharedDo.store), { catalogItemId, quantity: 1 })).ok, true);
     const cap1 = jarOrder1.jar.get(CART_COOKIE);
-    const started1 = await startPlaygroundCheckout(makeCtx(jarOrder1, sharedDo.store, "/checkout"), DELIVERY);
-    assert.equal(started1.ok, true, `startPlaygroundCheckout failed: ${JSON.stringify(started1)}`);
+    const started1 = await startDemoCheckout(makeCtx(jarOrder1, sharedDo.store, "/checkout"), DELIVERY);
+    assert.equal(started1.ok, true, `startDemoCheckout failed: ${JSON.stringify(started1)}`);
     const att1 = started1.checkout.attemptId;
     paidAttempts.add(att1);
     const paid1AtT2 = await loadCheckoutReturn(makeCtx(jarOrder1, sharedDo.store, "/checkout/success"));
@@ -423,13 +423,13 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
     const jarPending = createCookieJar({ [PLAYGROUND_COOKIE_NAME]: sessionA });
     assert.equal((await addToServerCart(makeCtx(jarPending, sharedDo.store), { catalogItemId, quantity: 1 })).ok, true);
     const capPending = jarPending.jar.get(CART_COOKIE);
-    const startedPending = await startPlaygroundCheckout(makeCtx(jarPending, sharedDo.store, "/checkout"), DELIVERY);
+    const startedPending = await startDemoCheckout(makeCtx(jarPending, sharedDo.store, "/checkout"), DELIVERY);
     assert.equal(startedPending.ok, true);
     const attPending = startedPending.checkout.attemptId;
 
     const jarUnpaid = createCookieJar({ [PLAYGROUND_COOKIE_NAME]: sessionA });
     assert.equal((await addToServerCart(makeCtx(jarUnpaid, sharedDo.store), { catalogItemId, quantity: 1 })).ok, true);
-    const startedUnpaid = await startPlaygroundCheckout(makeCtx(jarUnpaid, sharedDo.store, "/checkout"), DELIVERY);
+    const startedUnpaid = await startDemoCheckout(makeCtx(jarUnpaid, sharedDo.store, "/checkout"), DELIVERY);
     assert.equal(startedUnpaid.ok, true);
     sharedDo.close();
 
@@ -477,7 +477,7 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
     const jarLate = createCookieJar({ [PLAYGROUND_COOKIE_NAME]: sessionA });
     assert.equal((await addToServerCart(makeCtx(jarLate, sharedDo.store), { catalogItemId, quantity: 1 })).ok, true);
     const capLate = jarLate.jar.get(CART_COOKIE);
-    const startedLate = await startPlaygroundCheckout(makeCtx(jarLate, sharedDo.store, "/checkout"), DELIVERY);
+    const startedLate = await startDemoCheckout(makeCtx(jarLate, sharedDo.store, "/checkout"), DELIVERY);
     assert.equal(startedLate.ok, true);
     const attLate = startedLate.checkout.attemptId;
     const expectedLateStripeExpiry = Math.floor((t0 + 45 * 60_000) / 1000 + 1860) * 1000;
@@ -514,14 +514,14 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
     const sessionA2 = ulidAt(proofClockMs, "DDDDDDDDDDDDDDDD");
     jarRecover.jar.set(PLAYGROUND_COOKIE_NAME, sessionA2);
     paymentsSessionClockMs = proofClockMs;
-    const order2Start = await startPlaygroundCheckout(makeCtx(jarRecover, sharedDo.store, "/checkout"), DELIVERY);
+    const order2Start = await startDemoCheckout(makeCtx(jarRecover, sharedDo.store, "/checkout"), DELIVERY);
     assert.equal(order2Start.ok, true);
     paidAttempts.add(order2Start.checkout.attemptId);
     const order2Paid = await loadCheckoutReturn(makeCtx(jarRecover, sharedDo.store, "/checkout/success"));
     assert.equal(order2Paid.kind, "paid");
 
     // Late-session checkout binding retains Math.max(T+76m, T+60m) = T+76m for owner (foreign denied),
-    // while sending the request through the actual Playground Worker entry (src/playground-worker.ts)
+    // while sending the request through the actual Playground Worker entry (apps/playground/src/playground-worker.ts)
     // proves: at T+59m (inside 60m TTL) the Worker preserves the session cookie and discloses the receipt,
     // whereas at T+61m (past 60m TTL, even while the T+76m binding is still live in SQLite DO) the Worker
     // strips emdash_playground, emits CLEAR_PLAYGROUND_COOKIE, redirects to /playground, refuses receipt
@@ -534,7 +534,7 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
     const workerUsableAtT61 = isUsablePlaygroundSession(sessionA, proofClockMs);
     assert.equal(workerUsableAtT61, false);
 
-    // Exercise the actual Playground Worker entry (src/playground-worker.ts) at T+59m (control) and T+61m (expired).
+    // Exercise the actual Playground Worker entry (apps/playground/src/playground-worker.ts) at T+59m (control) and T+61m (expired).
     const parseCookieHeader = (header) => {
       const parsed = {};
       for (const part of (header ?? "").split(";")) {
@@ -547,7 +547,7 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
     globalThis.fetch = originalFetch;
     egress.setDefaultHostTransport(null);
     egress.setDefaultDnsResolver(null);
-    const { default: playgroundWorker } = await import("../../src/playground-worker.ts");
+    const { default: playgroundWorker } = await import("../../apps/playground/src/playground-worker.ts");
     const realDateNow = Date.now;
     const execCtx = { waitUntil() {}, passThroughOnException() {} };
     const runWorkerEntry = async (nowMs) => {

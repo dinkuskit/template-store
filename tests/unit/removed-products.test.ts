@@ -5,7 +5,7 @@ import {
   buildMerchCollections,
   leftCommerceCatalog,
   withoutRemovedProducts,
-} from "../../src/features/store-shell/merch-catalog.js";
+} from "../../starter/src/features/store-shell/merch-catalog.js";
 
 describe("products whose Commerce product left the catalog", () => {
   it("counts an archived merchant product, never a seeded preview or a demonstration", () => {
@@ -27,18 +27,18 @@ describe("products whose Commerce product left the catalog", () => {
   });
 
   it("drop out of category pages only when the catalog was read, while proof-only MerchCatalog groups live on /proof", () => {
-    const category = readFileSync("src/pages/categories/[slug].astro", "utf8");
+    const category = readFileSync("starter/src/pages/categories/[slug].astro", "utf8");
     expect(category).toContain('const removedEntryIds = new Set(profile === "shipping" && catalogRead');
     expect(category).toContain("withoutRemovedProducts([listedCategory], removedEntryIds)[0]");
-    const home = readFileSync("src/pages/index.astro", "utf8");
+    const home = readFileSync("starter/src/pages/index.astro", "utf8");
     expect(home).not.toContain("<MerchCatalog");
     expect(home).not.toContain("data-integration-demos");
-    const proof = readFileSync("src/pages/proof.astro", "utf8");
+    const proof = readFileSync("apps/proof/src/pages/proof.astro", "utf8");
     expect(proof).toContain("<MerchCatalog collections={collections} ");
   });
 
   it("have a product page that says the product is no longer available, as a 404", () => {
-    const page = readFileSync("src/pages/products/[id].astro", "utf8");
+    const page = readFileSync("starter/src/pages/products/[id].astro", "utf8");
     expect(page).toContain("if (noLongerAvailable) Astro.response.status = 404;");
     expect(page).toContain("<h1>This product is no longer available</h1>");
     expect(page).toContain('<a href="/">Browse the shop</a>');

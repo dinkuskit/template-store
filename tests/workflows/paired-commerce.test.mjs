@@ -7,16 +7,13 @@ import { join } from "node:path";
 import {
   PAIRED_COMMERCE_DIR_ENV,
   hasRegistryBuild,
-  pairedCommerceDefaultDir,
   pairedCommerceDescriptor,
-  pairedCommercePin,
-  pairedCommerceProfile,
   pairedCommerceRuntimeId,
-  playgroundCommercePin,
   resolvePairedCommerceDir,
-} from "../../scripts/lib/paired-commerce.mjs";
-import { pairedHostPlugins } from "../../scripts/lib/paired-host-plugins.mjs";
-import { PLUGIN_IDS } from "../../scripts/lib/store-plugins.mjs";
+} from "../../starter/scripts/lib/paired-commerce.mjs";
+import { pairedCommerceDefaultDir, pairedCommercePin, pairedCommerceProfile, playgroundCommercePin } from "../../scripts/lib/playground-commerce.mjs";
+import { pairedHostPlugins } from "../../starter/scripts/lib/paired-host-plugins.mjs";
+import { PLUGIN_IDS } from "../../starter/scripts/lib/store-plugins.mjs";
 import { courierSenders } from "../../packages/host/src/senders.ts";
 
 const PIN = { repository: "https://github.com/dinkuskit/commerce.git", tag: "v0.7.0-beta.4", commit: "b3494cbcb932680c16dda0bebc6a6ffd68456a4d" };

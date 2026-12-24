@@ -59,7 +59,7 @@ Coupons takes at most 50 category slugs on a line and refuses the whole `checkou
 ## Running it locally
 
 ```sh
-DINKUS_PAIRED_COMMERCE_DIR=../commerce DINKUS_PAIRED_COUPONS_DIR=../coupons bash scripts/dev-fresh.sh
+DINKUS_PAIRED_COMMERCE_DIR=../../commerce DINKUS_PAIRED_COUPONS_DIR=../../coupons pnpm dev:fresh
 ```
 
 `DINKUS_PAIRED_COUPONS_DIR` mounts the Coupons build from a local checkout as a sandboxed plugin, the same way the paired Commerce mount works.

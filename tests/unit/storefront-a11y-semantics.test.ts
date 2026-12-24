@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { storefrontPriceSemantics } from "../../src/features/store-shell/index.js";
+import { storefrontPriceSemantics } from "../../starter/src/features/store-shell/index.js";
 import {
   hydrateServerCartForms,
   replaceCartSection,
   setAddToCartStatus,
   stepQuantity,
-} from "../../src/features/guest-cart/cart-script.js";
-import { announceCheckoutSubmit } from "../../src/features/guest-cart/checkout-script.js";
+} from "../../starter/src/features/guest-cart/cart-script.js";
+import { announceCheckoutSubmit } from "../../starter/src/features/guest-cart/checkout-script.js";
 
 interface FakeElement {
   attributes: Map<string, string>;

@@ -15,7 +15,7 @@ vi.mock("emdash/middleware", () => ({
 }));
 
 import { PLUGIN_IDS } from "@dinkuskit/host";
-import worker from "../../src/worker.js";
+import worker from "../../starter/src/worker.js";
 
 const COMMERCE = PLUGIN_IDS.commerce;
 

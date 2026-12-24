@@ -35,7 +35,7 @@ process.env.EMDASH_ENCRYPTION_KEY = `emdash_enc_v1_${randomBytes(32).toString("b
 const { EmDashRuntime } = await import("emdash/internal/plugin-test-runtime");
 const { createDialect } = await import("emdash/db/sqlite");
 const emailRoute = await import("emdash/internal/routes/api/settings/email");
-const { createPlugin } = await import("../../src/features/store-email/cloudflare-email.ts");
+const { createPlugin } = await import("../../starter/src/features/store-email/cloudflare-email.ts");
 
 /** A local SMTP server on implicit TLS, with a certificate made for this run and trusted by this process only. */
 async function smtpServer(dir) {

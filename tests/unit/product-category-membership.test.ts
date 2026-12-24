@@ -14,8 +14,8 @@ vi.mock("emdash", () => ({
   getRequestContext: requestContext,
 }));
 
-import { buildMerchCollections } from "../../src/features/store-shell/merch-catalog.js";
-import { hydrateProductCollectionMembership } from "../../src/features/store-shell/product-routes.js";
+import { buildMerchCollections } from "../../starter/src/features/store-shell/merch-catalog.js";
+import { hydrateProductCollectionMembership } from "../../starter/src/features/store-shell/product-routes.js";
 
 afterEach(() => {
   requestContext.mockReset().mockReturnValue(undefined);
@@ -232,11 +232,11 @@ describe("batched SSR product-to-category hydration", () => {
     }
   });
 
-  it("matches seeded EmDash product-to-category references from seed/seed.json in 1 SQL query", async () => {
+  it("matches seeded EmDash product-to-category references from starter/seed/seed.json in 1 SQL query", async () => {
     readReferences.mockReset();
     const { db, queries } = await createTrackedDb();
     try {
-      const seed = JSON.parse(readFileSync("seed/seed.json", "utf8"));
+      const seed = JSON.parse(readFileSync("starter/seed/seed.json", "utf8"));
       await applySeed(db as never, seed, { includeContent: true, onConflict: "skip", skipMediaDownload: true });
 
       const productRows = (await sql<{ slug: string; title: string; translation_group: string }>`

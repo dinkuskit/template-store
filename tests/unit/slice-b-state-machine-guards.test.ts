@@ -4,28 +4,28 @@ import type { APIContext } from "astro";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CatalogIntegrityProbeRecord } from "@dinkuskit/commerce";
 
-import { readInstalledCommerceCatalog } from "../../src/features/commerce-catalog/installed.js";
-import { resolveCommerceImage, type PublicCommerceImage } from "../../src/features/commerce-catalog/media.js";
-import { postUpdate } from "../../src/features/guest-cart/cart-routes.js";
-import { SUPPORTED_GUEST_CHECKOUT_ROUTES } from "../../src/features/guest-cart/checkout-admission.js";
+import { readInstalledCommerceCatalog } from "../../starter/src/features/commerce-catalog/installed.js";
+import { resolveCommerceImage, type PublicCommerceImage } from "../../starter/src/features/commerce-catalog/media.js";
+import { postUpdate } from "../../starter/src/features/guest-cart/cart-routes.js";
+import { SUPPORTED_GUEST_CHECKOUT_ROUTES } from "../../starter/src/features/guest-cart/checkout-admission.js";
 import {
   COMMERCE_REGISTRY_RUNTIME_ID,
   GUEST_CHECKOUT_CAPABILITY_HEADER,
   GUEST_CHECKOUT_PROJECTION_SCHEMA,
   type GuestCheckoutProjection,
-} from "../../src/features/guest-cart/checkout-protocol.js";
-import { confirmedOrderView, formatCheckoutMoneyValue } from "../../src/features/guest-cart/order-view.js";
-import { createStorefrontActions } from "../../src/features/guest-cart/webmcp.js";
-import { createMemoryCatalogStorage } from "../../src/features/managed-product-availability/memory-catalog-storage.js";
+} from "../../starter/src/features/guest-cart/checkout-protocol.js";
+import { confirmedOrderView, formatCheckoutMoneyValue } from "../../starter/src/features/guest-cart/order-view.js";
+import { createStorefrontActions } from "../../starter/src/features/guest-cart/webmcp.js";
+import { createMemoryCatalogStorage } from "../../apps/proof/src/features/managed-product-availability/memory-catalog-storage.js";
 import {
   withCheckoutVisitor,
   type PlaygroundCheckoutBindingStore,
-} from "../../src/features/playground-checkout/payments-port.js";
+} from "../../apps/playground/src/features/playground-checkout/payments-port.js";
 import {
   PLAYGROUND_SITE_ID,
   STAND_IN_KID,
   playgroundDinkusKitFetch,
-} from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
+} from "../../apps/playground/src/features/playground-plugins/dinkuskit-stand-in.js";
 
 afterEach(() => {
   vi.restoreAllMocks();

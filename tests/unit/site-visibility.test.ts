@@ -6,7 +6,7 @@ vi.mock("emdash", () => ({
 }));
 
 const { STAGING_ROBOTS, isStorefrontPath, siteIsStaging, withStagingRobots } = await import(
-  "../../src/features/site-visibility/index.js"
+  "../../starter/src/features/site-visibility/index.js"
 );
 
 describe("site visibility", () => {

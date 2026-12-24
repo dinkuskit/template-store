@@ -1,0 +1,173 @@
+---
+import StoreFooter from "../../features/store-shell/StoreFooter.astro";
+import StoreHeader from "../../features/store-shell/StoreHeader.astro";
+import { GuestCheckout } from "../../features/guest-cart/ui.ts";
+import { acquireCheckoutAdmission, continueServerCheckout, leaveReplacedCart, startServerCheckout } from "../../features/guest-cart/host-checkout.js";
+import { STORE_TITLE, readStorefrontProfile } from "../../features/store-shell/index.js";
+import TestCheckoutNotice from "../../features/guest-cart/TestCheckoutNotice.astro";
+import { storeServices } from "../../features/store-host/services.js";
+import { isDemoStoreNoticeEnabled, storeBannerText } from "../../features/store-shell/checkout-copy.js";
+import { loadGuestCheckoutSsrData, loadServerCartPage, reviewError } from "../../features/guest-cart/server-view.js";
+import { cartErrorText, checkoutStartError, readBoundedForm, readContactForm, releaseUnpaidCoupons, sameStoreRequest, seeOther, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
+import { COUPONS_OFF, blockCouponPay, checkCoupons, couponBoxOn, redrawCouponsAfterStop, type CouponBox } from "../../features/coupons/checkout.js";
+import { readCouponForm } from "../../features/coupons/index.js";
+import { TAX_UNAVAILABLE, checkTax } from "../../features/tax/index.js";
+import "../../features/store-shell/global.css";
+
+const profile = readStorefrontProfile();
+Astro.response.headers.set("Cache-Control", "no-store");
+const { isDemoStore, demoCheckout, testCheckoutNotice } = storeServices.resolve(Astro.locals);
+const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
+// A demo store shows its flat rate before checkout starts; elsewhere Commerce prices shipping when checkout
+// starts (Commerce keeps no policy records: GrillTrack policy-pages-content-20261031).
+const shipping = demoCheckout?.shipping ?? null;
+const shippingMode = shipping?.mode === "flat" || shipping?.mode === "free" ? shipping.mode : null;
+const shippingMinor = shipping?.amount?.minor ?? null;
+const cartContext = { locals: Astro.locals, request: Astro.request, url: Astro.url, cookies: Astro.cookies };
+const ssr = await loadGuestCheckoutSsrData({
+  cartContext,
+  couponsOff: COUPONS_OFF,
+  loadAdmission: () => acquireCheckoutAdmission(cartContext).catch(() => null),
+  loadCouponBox: () => couponBoxOn(isDemoStore),
+});
+const { checkoutAdmission, admitted, contactRequirements } = ssr;
+let page = ssr.page;
+let values: ContactFormValues | null = null;
+let error: ContactFieldError | { field: null; message: string } | null = null;
+// The coupon box takes codes only when the Coupons plugin is installed (template-checkout-coupon-box-20261124).
+// A shopper can try a code before the store takes payments; it is checked again when checkout starts.
+let coupons: CouponBox = ssr.coupons;
+let couponDraft = "";
+// The checkout form posts here: the server checks it, starts checkout from the saved cart and sends the shopper
+// to the payment page, with no script needed (template-cart-real-form-20261113).
+if (Astro.request.method === "POST") {
+  // Contact, delivery and billing fit well under 16 KB; a longer body is never parsed.
+  const form = sameStoreRequest(cartContext) ? await readBoundedForm(Astro.request, 16 * 1024) : null;
+  // Always parse the posted coupon fields, even while Coupons is unavailable: a code the shopper already
+  // applied must never drop into a full-price checkout (template-store#286).
+  const typed = form ? readCouponForm(form) : null;
+  const intent = isDemoStore ? null : form?.get("intent");
+  if (form && intent === "new-cart") {
+    await leaveReplacedCart(cartContext, form.get("cart"));
+    return seeOther("/cart");
+  }
+  // The open payment has its own items, address and codes. Only the shopper's own Continue goes on with it.
+  const held = page.continuePayment;
+  const otherCart = form?.has("cart") && form.get("cart") !== page.cartId;
+  const read = form && !held && !otherCart && intent !== "continue" ? readContactForm(form, page.view.needsDelivery, contactRequirements.phoneMode) : null;
+  // An earlier checkout of this browser may be over by now. The codes it held go back first, or they would count
+  // against this one.
+  if (read) await releaseUnpaidCoupons(cartContext);
+  // What the shopper was shown when they filled in this form. The page drawn below shows the cart as it is now.
+  const reviewToken = String(form?.get("reviewToken") ?? "");
+  const unreviewed = reviewError(page, reviewToken);
+  let cartReloaded = false;
+  if (form && intent === "continue") {
+    const next = await continueServerCheckout(cartContext);
+    if (next.ok) return seeOther(next.location);
+    error = { field: null, message: next.error.message };
+  } else if (otherCart) {
+    error = { field: null, message: cartErrorText("CONTENTION") };
+  } else if (form && held) {
+    error = { field: null, message: "Your payment is already open, for the items, address and codes it started with. What you changed since is not part of it." };
+  } else if (form && typed?.applying) {
+    // Remove carries a draft forward without sending it to Coupons. Apply checks the typed code.
+    couponDraft = typed.draft;
+    const email = read?.values.email ?? "";
+    coupons = (await checkCoupons(cartContext, page, typed.codes, /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) ? email : undefined, false)).box;
+    values = read?.values ?? null;
+    // Nothing starts here, but the next Pay comes from the page drawn now: a changed cart is said at once.
+    if (unreviewed && page.reviewToken) error = { field: null, message: unreviewed };
+  } else if (!read) {
+    error = { field: null, message: "Checkout could not start. Try again." };
+  } else if (unreviewed) {
+    values = read.values;
+    error = { field: null, message: unreviewed };
+  } else if (read.error) {
+    values = read.values;
+    error = read.error;
+  } else if (!admitted || !page.view.checkoutEnabled) {
+    values = read.values;
+    error = { field: null, message: page.view.checkoutReason };
+  } else if (page.openPayment) {
+    // A demo store: resuming an already-open payment redirects directly to its verified payment URL without
+    // calling startServerCheckout with empty add-ons (which could open a full-price replacement if another tab
+    // stopped the payment before dispatch) and without letting Coupons unavailability block the resume.
+    return Astro.redirect(page.openPayment, 303);
+  } else {
+    // A code posted while Coupons is unavailable stops here with the code kept unchecked (issue #286);
+    // without posted codes, checkout goes ahead at full price as before.
+    const blocked = blockCouponPay(typed, coupons.on, null);
+    if (blocked) {
+      coupons = blocked;
+      values = read.values;
+      error = { field: null, message: blocked.message ?? "Check your discount codes, then continue." };
+    } else {
+      // Sales tax for the order's address, when the Tax plugin is installed (dinkuskit/tax ledger shared-addons-door):
+      // it goes to Commerce beside the coupon's answer, and a Tax that does not answer stops checkout, so no order is
+      // ever paid without the tax it owes. Tax is asked first, so a checkout it stops holds no coupon use.
+      const tax = await checkTax(cartContext, page, read.contact);
+      // Each code is checked again and holds a use for this Pay; a code refused now stops here, so the shopper sees why.
+      const checked = typed && tax.kind !== "unavailable" ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true) : null;
+      if (checked) coupons = checked.box;
+      const started = tax.kind === "unavailable" || (checked && !checked.ok)
+        ? null
+        : await startServerCheckout(cartContext, read.contact, {
+          reviewToken, held: checked?.held ?? null, news: read.news,
+          addons: [...(checked?.answer ? [checked.answer] : []), ...(tax.kind === "answer" ? [tax.answer] : [])],
+        });
+      if (!started) {
+        values = read.values;
+        error = { field: null, message: tax.kind === "unavailable" ? TAX_UNAVAILABLE : coupons.message ?? "Check your discount codes, then continue." };
+      } else {
+        if (started.ok) return seeOther(started.location);
+        values = read.values;
+        error = checkoutStartError(started.error);
+        page = await loadServerCartPage(cartContext, admitted);
+        cartReloaded = true;
+      }
+    }
+  }
+  // Redraw posted codes without holding a use when Pay stopped before Coupons was asked (a contact field,
+  // checkout closed, or Tax unavailable) or after a failed checkout start reloaded the cart.
+  const email = read?.values.email ?? "";
+  coupons = await redrawCouponsAfterStop(
+    cartContext,
+    page,
+    typed,
+    coupons,
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) ? email : undefined,
+    cartReloaded,
+  );
+  if (!typed?.applying) Astro.response.status = 422;
+}
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Checkout | {STORE_TITLE}</title>
+  </head>
+  <body data-storefront-profile={profile}>
+    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(admitted)} role="status">{storeBannerText(admitted)}</div>}
+    <StoreHeader profile={profile} />
+    <main id="main-content" tabindex="-1">
+      {testCheckoutNotice && <TestCheckoutNotice notice={testCheckoutNotice} />}
+      <GuestCheckout
+        checkoutAdmission={checkoutAdmission ?? undefined}
+        shippingMode={shippingMode}
+        shippingMinor={shippingMinor}
+        phoneMode={contactRequirements.phoneMode}
+        requirePhoneNumber={contactRequirements.requirePhoneNumber}
+        page={page}
+        values={values}
+        error={error}
+        coupons={coupons}
+        couponDraft={couponDraft}
+      />
+    </main>
+    <StoreFooter profile={profile} />
+  </body>
+</html>

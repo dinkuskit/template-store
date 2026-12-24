@@ -15,8 +15,8 @@ vi.mock("emdash", async (original) => ({
   }),
 }));
 
-import { onRequest } from "../../src/middleware.js";
-import { filterPublicSitemapResponse, isProductSitemapPath } from "../../src/features/store-shell/index.js";
+import { onRequest } from "../../starter/src/middleware.js";
+import { filterPublicSitemapResponse, isProductSitemapPath } from "../../starter/src/features/store-shell/index.js";
 
 const SHOP = "https://shop.example.test";
 /** The XML EmDash 1.7.1's sitemap routes write, line for line. */

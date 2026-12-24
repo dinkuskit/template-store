@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { openReviewPage, reviewLink, reviewPageStatus, reviewStopLink, sendReviewForm, REVIEWS_REGISTRY_RUNTIME_ID, REVIEW_FORM_TEXT } from "../../src/features/review-form/index.js";
-import { applySecurityHeaders, evaluatePublicBoundary } from "../../src/features/security/public-boundary.js";
+import { openReviewPage, reviewLink, reviewPageStatus, reviewStopLink, sendReviewForm, REVIEWS_REGISTRY_RUNTIME_ID, REVIEW_FORM_TEXT } from "../../starter/src/features/review-form/index.js";
+import { applySecurityHeaders, evaluatePublicBoundary } from "../../starter/src/features/security/public-boundary.js";
 
 const STORE = "https://store.example.test";
 const K = "ab".repeat(32);

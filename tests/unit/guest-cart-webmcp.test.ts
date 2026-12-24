@@ -8,7 +8,7 @@ import {
   type GuestCartCatalogSnapshot,
   type ModelContextHost,
   type WebMcpToolDescriptor,
-} from "../../src/features/guest-cart/index.js";
+} from "../../starter/src/features/guest-cart/index.js";
 
 function product(id: string, unitMinor: string, sellable = true): GuestCartCatalogSnapshot {
   return {

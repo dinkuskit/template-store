@@ -7,8 +7,8 @@ vi.mock("emdash", () => ({
 }));
 vi.mock("emdash/runtime", () => ({ getDb: vi.fn() }));
 
-import { readCommerceCatalogSnapshots } from "../../src/features/commerce-catalog/index.js";
-import { addGuestCartLine, emptyGuestCartIntent, presentGuestCart, projectGuestCartCatalogSnapshots } from "../../src/features/guest-cart/index.js";
+import { readCommerceCatalogSnapshots } from "../../starter/src/features/commerce-catalog/index.js";
+import { addGuestCartLine, emptyGuestCartIntent, presentGuestCart, projectGuestCartCatalogSnapshots } from "../../starter/src/features/guest-cart/index.js";
 
 // A product sold in a Format choice: the first (default) member is the product itself (its id is the product's id)
 // and a digital download; then a printed copy, a member Commerce sends with a fulfillment the store does not know,

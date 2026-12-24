@@ -8,8 +8,8 @@ import {
   UNPRICED_PRODUCT_ITEM_ID,
   UNPRICED_PRODUCT_SKU,
   createUnmanagedProductSellabilityRuntime,
-} from "../../src/features/unmanaged-product-sellability/index.js";
-import { createMemoryPriceStorage } from "../../src/features/unmanaged-product-sellability/memory-storage.js";
+} from "../../apps/proof/src/features/unmanaged-product-sellability/index.js";
+import { createMemoryPriceStorage } from "../../apps/proof/src/features/unmanaged-product-sellability/memory-storage.js";
 
 describe("unmanaged product sellability", () => {
   it("defaults to in-stock without a quantity and restores every manual status", async () => {

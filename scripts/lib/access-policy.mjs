@@ -10,10 +10,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { commerceProfile } from "../../src/features/commerce-profile/profiles.mjs";
-import { PLAYGROUND_INSTALLED_PLUGIN_IDS } from "../../src/features/playground-plugins/registry-plugins.mjs";
-import { pairedCommerceRuntimeId } from "./paired-commerce.mjs";
-import { PLUGIN_IDS, publishedPluginDir } from "./store-plugins.mjs";
+import { commerceProfile } from "../../starter/src/features/commerce-profile/profiles.mjs";
+import { PLAYGROUND_INSTALLED_PLUGIN_IDS } from "../../apps/playground/src/features/playground-plugins/registry-plugins.mjs";
+import { pairedCommerceRuntimeId } from "../../starter/scripts/lib/paired-commerce.mjs";
+import { PLUGIN_IDS, publishedPluginDir } from "../../starter/scripts/lib/store-plugins.mjs";
 
 export const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 // Probes are read-only. POST may be declared on a public route, but it is never sent.

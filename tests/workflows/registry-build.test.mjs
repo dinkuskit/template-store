@@ -3,7 +3,7 @@ import test from "node:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { assertBuildSource, registryBuildEnv, registryConfig } from "../../scripts/build-registry.mjs";
+import { assertBuildSource, registryBuildEnv, registryConfig } from "../../starter/scripts/build-registry.mjs";
 import { assertRegistryBuild } from "../../.github/scripts/assert-registry-build.mjs";
 
 const env = {
@@ -15,12 +15,12 @@ const env = {
 
 // Copy the actual consumer into disposable Git checkouts, so CLI refusal and
 // metadata assertions exercise real Git rather than a mocked reported HEAD.
-function checkout() {
+function checkout(folder = ".") {
   mkdirSync("runs", { recursive: true });
   const directory = mkdtempSync(resolve("runs/source-guard-"));
   for (const file of ["scripts/build-registry.mjs", "scripts/registry-access.mjs", "src/features/commerce-profile/profiles.mjs", "src/features/store-email/sender.mjs"]) {
-    mkdirSync(join(directory, file, ".."), { recursive: true });
-    copyFileSync(resolve(file), join(directory, file));
+    mkdirSync(join(directory, folder, file, ".."), { recursive: true });
+    copyFileSync(resolve("starter", file), join(directory, folder, file));
   }
   writeFileSync(join(directory, "tracked.txt"), "committed source\n");
   const git = (...args) => execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-C", directory, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -29,7 +29,7 @@ function checkout() {
   const source = { ...env, WORKERS_CI: "1", DINKUS_EXPECTED_BRANCH: "main", DINKUS_EXPECTED_COMMIT: head,
     DINKUS_EXPECTED_ACCOUNT_ID: env.CLOUDFLARE_ACCOUNT_ID, WORKERS_CI_BRANCH: "main", WORKERS_CI_COMMIT_SHA: head };
   return { directory, git, head, tree, source, close: () => rmSync(directory, { recursive: true, force: true }),
-    cli: (overrides = {}) => spawnSync(process.execPath, [join(directory, "scripts/build-registry.mjs"), "--config-only", "--json"], {
+    cli: (overrides = {}) => spawnSync(process.execPath, [join(directory, folder, "scripts/build-registry.mjs"), "--config-only", "--json"], {
       cwd: directory, encoding: "utf8", env: { PATH: process.env.PATH, ...source, ...overrides },
     }) };
 }
@@ -114,6 +114,17 @@ test("branch/account scope and missing or invalid expected pins refuse", () => {
     assert.throws(() => assertBuildSource({ ...fixture.source, WORKERS_CI_BRANCH: "other" }, fixture.directory), /branch does not match/);
     assert.throws(() => assertBuildSource({ ...fixture.source, CLOUDFLARE_ACCOUNT_ID: "b".repeat(32) }, fixture.directory), /account does not match/);
     assert.throws(() => assertBuildSource({ ...fixture.source, CLOUDFLARE_ACCOUNT_ID: undefined }, fixture.directory), /account does not match/);
+  } finally { fixture.close(); }
+});
+
+test("a store kept in one folder of a repository is verified as its whole checkout", () => {
+  const fixture = checkout("store");
+  try {
+    const project = join(fixture.directory, "store");
+    assert.equal(assertBuildSource(fixture.source, project).commit, fixture.head);
+    assert.throws(() => assertBuildSource(fixture.source, fixture.directory), /Git root does not match/);
+    writeFileSync(join(fixture.directory, "tracked.txt"), "changed outside the store\n");
+    assert.throws(() => assertBuildSource(fixture.source, project), /tracked source is not clean/);
   } finally { fixture.close(); }
 });
 

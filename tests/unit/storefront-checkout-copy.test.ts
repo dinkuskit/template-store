@@ -8,25 +8,25 @@ import {
   linkedProductPurchaseNotice,
   showsDemoStoreNotice,
   storeBannerText,
-} from "../../src/features/store-shell/checkout-copy.js";
-import { STORE_TITLE, resolveStoreBrandTitle } from "../../src/features/store-shell/index.js";
-import { providePlaygroundStore } from "../../src/features/playground/store-services.js";
+} from "../../starter/src/features/store-shell/checkout-copy.js";
+import { STORE_TITLE, resolveStoreBrandTitle } from "../../starter/src/features/store-shell/index.js";
+import { providePlaygroundStore } from "../../apps/playground/src/features/playground/store-services.js";
 
 const STOREFRONT_PAGES = [
-  "src/pages/index.astro",
-  "src/pages/cart.astro",
-  "src/pages/checkout/index.astro",
-  "src/pages/products/[id].astro",
-  "src/pages/categories/[slug].astro",
+  "starter/src/pages/index.astro",
+  "starter/src/pages/cart.astro",
+  "starter/src/pages/checkout/index.astro",
+  "starter/src/pages/products/[id].astro",
+  "starter/src/pages/categories/[slug].astro",
 ] as const;
 
 const ALL_BANNER_PAGES = [
   ...STOREFRONT_PAGES,
-  "src/pages/checkout/success.astro",
-  "src/pages/search.astro",
-  "src/pages/track-order.astro",
-  "src/pages/review.astro",
-  "src/pages/proof.astro",
+  "starter/src/pages/checkout/success.astro",
+  "starter/src/pages/search.astro",
+  "starter/src/pages/track-order.astro",
+  "starter/src/pages/review.astro",
+  "apps/proof/src/pages/proof.astro",
 ] as const;
 
 describe("storefront checkout wording", () => {
@@ -87,7 +87,7 @@ describe("storefront checkout wording", () => {
     expect(catalogGuidanceCopy("unavailable", true).detail).toContain(
       "Products are not shown until the connected store can be reached",
     );
-    const home = readFileSync("src/pages/index.astro", "utf8");
+    const home = readFileSync("starter/src/pages/index.astro", "utf8");
     expect(home).toContain("catalogGuidanceCopy(guidanceState, checkoutAvailable, showDemoBanner)");
   });
 
@@ -98,14 +98,14 @@ describe("storefront checkout wording", () => {
     expect(resolveStoreBrandTitle(null)).toBe(STORE_TITLE);
     expect(resolveStoreBrandTitle(undefined)).toBe(STORE_TITLE);
 
-    const header = readFileSync("src/features/store-shell/StoreHeader.astro", "utf8");
+    const header = readFileSync("starter/src/features/store-shell/StoreHeader.astro", "utf8");
     expect(header).toContain("getSiteSettingsWithCacheHint");
     expect(header).toContain("Astro.cache.set(settingsResult.cacheHint)");
     expect(header).toContain("resolveStoreBrandTitle(settingsResult?.data)");
     expect(header).toContain('<a class="store-header__mark" href="/">{brandTitle}</a>');
     expect(header).not.toContain("DinkusKit / Store");
 
-    const footer = readFileSync("src/features/store-shell/StoreFooter.astro", "utf8");
+    const footer = readFileSync("starter/src/features/store-shell/StoreFooter.astro", "utf8");
     expect(footer).toContain("resolveStoreBrandTitle(siteSettings)");
     expect(footer).not.toContain("tokens.css");
     expect(footer).not.toContain("theme.css");
@@ -120,9 +120,9 @@ describe("storefront checkout wording", () => {
     expect(catalogNoticeText({ unavailable: false, productCount: 0, checkoutAvailable: false })).toBe(
       "Checkout is unavailable.",
     );
-    const catalog = readFileSync("src/features/commerce-catalog/CommerceCatalog.astro", "utf8");
+    const catalog = readFileSync("starter/src/features/commerce-catalog/CommerceCatalog.astro", "utf8");
     expect(catalog).toContain("{notice && <p class=\"notice\">{notice}</p>}");
-    expect(readFileSync("src/pages/index.astro", "utf8")).toContain("checkoutAvailable={checkoutAvailable} />");
+    expect(readFileSync("starter/src/pages/index.astro", "utf8")).toContain("checkoutAvailable={checkoutAvailable} />");
   });
 
   it.each([false, true])("leaves variant sellability (%s) to the picker when checkout is open", (sellable) => {
@@ -142,7 +142,7 @@ describe("storefront checkout wording", () => {
   });
 
   it("product page drops the editorial-preview notice for buyable Commerce products", () => {
-    const page = readFileSync("src/pages/products/[id].astro", "utf8");
+    const page = readFileSync("starter/src/pages/products/[id].astro", "utf8");
     // Linked products are handled before the editorial-preview branch, which is
     // left only for entries with no Commerce product behind them.
     const linkedBranch = page.indexOf(": linkedProduct ? (purchaseNotice &&");
@@ -154,7 +154,7 @@ describe("storefront checkout wording", () => {
 });
 
 describe("homepage without a published home page", () => {
-  const page = readFileSync("src/pages/index.astro", "utf8");
+  const page = readFileSync("starter/src/pages/index.astro", "utf8");
 
   it("shows shoppers the store name and the shop, not a developer notice", () => {
     expect(page).not.toContain("Storefront composition is unavailable");
@@ -171,7 +171,7 @@ describe("homepage without a published home page", () => {
 
 describe("neutral seed copy", () => {
   it("no longer tells shoppers checkout is unavailable", () => {
-    const seed = readFileSync("seed/seed.json", "utf8");
+    const seed = readFileSync("starter/seed/seed.json", "utf8");
     expect(seed).not.toContain("Checkout is not available yet");
     expect(seed).not.toContain("Not available yet");
     expect(seed).toContain("Browse products published in Commerce.");
@@ -180,7 +180,7 @@ describe("neutral seed copy", () => {
 
 describe("category pages on a shipping store", () => {
   it("show linked Commerce products with their availability and price, not as previews", () => {
-    const catalog = readFileSync("src/features/store-shell/MerchCatalog.astro", "utf8");
+    const catalog = readFileSync("starter/src/features/store-shell/MerchCatalog.astro", "utf8");
     expect(catalog).toContain('const commerce = source === "preview" ? commerceProducts.get(item.id) : undefined;');
     expect(catalog).toMatch(/: commerce\n\s+\? availabilityLabels\[commerce\.availability\.status\]/);
     expect(catalog).toContain("{commerce && <p class=\"merch-card__price\" data-product-price>");
@@ -188,13 +188,13 @@ describe("category pages on a shipping store", () => {
     // "No image" placeholder, and only seeded demo products get a demo image.
     expect(catalog).toContain("{commerce ? <ProductMedia image={commerce.image} productId={commerce.id} fallbackSrc={demoPlaceholderImage(commerce.sku, item.id)}");
     expect(catalog).not.toContain("fallbackSrc={`/merch/");
-    const page = readFileSync("src/pages/categories/[slug].astro", "utf8");
+    const page = readFileSync("starter/src/pages/categories/[slug].astro", "utf8");
     expect(page).toContain('profile === "shipping" && listedCategory');
     expect(page).toContain("commerceProducts={commerceProducts}");
   });
 
   it("only mention editorial previews when the category has one", () => {
-    const page = readFileSync("src/pages/categories/[slug].astro", "utf8");
+    const page = readFileSync("starter/src/pages/categories/[slug].astro", "utf8");
     expect(page).toContain('hasPreviews ? "Editorial previews cannot be purchased." : ""');
     expect(page).toContain('item.availabilitySource === "preview" && !commerceProducts.has(item.id)');
   });
@@ -203,7 +203,7 @@ describe("category pages on a shipping store", () => {
 describe("empty cart on a store that takes checkouts", () => {
   it("says the cart is empty instead of that checkout is unavailable", async () => {
     const { emptyGuestCartIntent, presentGuestCart, GUEST_CHECKOUT_LABEL, GUEST_CHECKOUT_REASON } =
-      await import("../../src/features/guest-cart/index.js");
+      await import("../../starter/src/features/guest-cart/index.js");
     const admitted = presentGuestCart({ intent: emptyGuestCartIntent(), checkoutAdmitted: true });
     expect(admitted.empty).toBe(true);
     expect(admitted.checkoutEnabled).toBe(false);
@@ -212,12 +212,12 @@ describe("empty cart on a store that takes checkouts", () => {
     const closed = presentGuestCart({ intent: emptyGuestCartIntent(), checkoutAdmitted: false });
     expect(closed.checkoutLabel).toBe(GUEST_CHECKOUT_LABEL);
     expect(closed.checkoutReason).toBe(GUEST_CHECKOUT_REASON);
-    const cart = readFileSync("src/features/guest-cart/GuestCart.astro", "utf8");
+    const cart = readFileSync("starter/src/features/guest-cart/GuestCart.astro", "utf8");
     expect(cart).toContain("{checkoutAdmission ? view.checkoutLabel : GUEST_CHECKOUT_LABEL}");
     expect(cart).not.toContain("data-guest-cart-contact");
     expect(cart).not.toContain("data-guest-cart-delivery");
     expect(cart).not.toContain("data-guest-cart-coupon-box");
-    const checkout = readFileSync("src/features/guest-cart/GuestCheckout.astro", "utf8");
+    const checkout = readFileSync("starter/src/features/guest-cart/GuestCheckout.astro", "utf8");
     expect(checkout).toContain("checkoutAdmission ? GUEST_CHECKOUT_READY_LABEL : GUEST_CHECKOUT_LABEL}");
     expect(checkout).toContain("data-checkout-vault");
     expect(checkout).toContain("data-guest-cart-contact");

@@ -34,7 +34,7 @@ The Everyday Hoodie is one product with a Size option (Small, Medium); each size
 
 ### Demo Product Placeholder Assets
 
-Local SVG placeholders for the nine demo products live under `public/images/products/{tote,tray,mug,hoodie,shirt,socks,bottle,cap,throw}.svg` and are served at `/images/products/<kind>.svg`. Keeping these static assets under `/images/products/` rather than `/products/` avoids colliding with the `/products/[id]` route and the Cloudflare Worker's slug-only `/products/[a-zA-Z0-9_-]+` boundary check (which previously returned a JSON 404 before static asset lookup), while keeping Commerce demo placeholders distinct from the seeded editorial garment illustrations under `/merch/*.svg`.
+Local SVG placeholders for the nine demo products live under `starter/public/images/products/{tote,tray,mug,hoodie,shirt,socks,bottle,cap,throw}.svg` and are served at `/images/products/<kind>.svg`. Keeping these static assets under `/images/products/` rather than `/products/` avoids colliding with the `/products/[id]` route and the Cloudflare Worker's slug-only `/products/[a-zA-Z0-9_-]+` boundary check (which previously returned a JSON 404 before static asset lookup), while keeping Commerce demo placeholders distinct from the seeded editorial garment illustrations under `/merch/*.svg`.
 
 ---
 
@@ -44,7 +44,7 @@ The demo runs Commerce's Registry build (template-one-build-registry-20261031),
 so the demo catalog is written the way the owner's own tools write products:
 through the installed Commerce's private routes (`catalog` and
 `catalog-items/set-on-sale`), as an Administrator. The store does this itself
-(`src/features/playground/demo-registry-seed.ts`), create-only-if-missing and
+(`starter/src/features/demo-catalog/demo-registry-seed.ts`), create-only-if-missing and
 keyed by SKU, on the first request EmDash hands its full runtime to, which is a
 signed-in person's. A fresh deploy therefore seeds when the owner first opens
 the admin behind Access. Nothing opens Commerce's storage; Commerce holds the
@@ -60,7 +60,7 @@ repository writes Commerce's storage from outside Commerce any more.
 Local check, on a disposable store:
 
 ```bash
-pnpm dev:reset   # deletes the local store in .artifacts/dev
+pnpm dev:reset   # deletes the local store in starter/.artifacts/dev
 pnpm dev:fresh
 ```
 

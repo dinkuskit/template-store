@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("astro:middleware", () => ({ defineMiddleware: (handler: unknown) => handler }));
-vi.mock("../../src/features/playground/demo-commerce-seed.js", () => ({ ensurePlaygroundDemoCatalog: vi.fn(async () => ({ created: [] })) }));
+vi.mock("../../apps/playground/src/features/playground/demo-commerce-seed.js", () => ({ ensurePlaygroundDemoCatalog: vi.fn(async () => ({ created: [] })) }));
 
-const { onRequest } = await import("../../src/middleware.js");
-const { COMMERCE_REGISTRY_RUNTIME_ID } = await import("../../src/features/guest-cart/checkout-protocol.js");
-const { playgroundCheckoutAdmission } = await import("../../src/features/playground-checkout/index.js");
-const { storeBannerText } = await import("../../src/features/store-shell/checkout-copy.js");
-const { playgroundCheckoutConfigured, playgroundEnvOf } = await import("../../src/features/playground-checkout/payments-port.js");
-const { providePlaygroundStore } = await import("../../src/features/playground/store-services.js");
+const { onRequest } = await import("./helpers/playground-middleware.js");
+const { COMMERCE_REGISTRY_RUNTIME_ID } = await import("../../starter/src/features/guest-cart/checkout-protocol.js");
+const { playgroundCheckoutAdmission } = await import("../../apps/playground/src/features/playground-checkout/index.js");
+const { storeBannerText } = await import("../../starter/src/features/store-shell/checkout-copy.js");
+const { playgroundCheckoutConfigured, playgroundEnvOf } = await import("../../apps/playground/src/features/playground-checkout/payments-port.js");
+const { providePlaygroundStore } = await import("../../apps/playground/src/features/playground/store-services.js");
 
 const registryStart = `/_emdash/api/plugins/${COMMERCE_REGISTRY_RUNTIME_ID}/checkout/guest/start`;
 const nativeStart = "/_emdash/api/plugins/dinkus-commerce/checkout/guest/start";
@@ -178,7 +178,7 @@ describe("sandbox checkout body guard", () => {
 
 describe("the store's own checkout calls in the playground", () => {
   it("need the visitor's IP and pass the limiter before Commerce starts a payment", async () => {
-    const { startPlaygroundCheckout } = await import("../../src/features/guest-cart/server-cart.js");
+    const { startDemoCheckout } = await import("../../starter/src/features/guest-cart/server-cart.js");
     Object.assign(process.env, READY);
     const dispatch = vi.fn(async () => ({ success: true, data: { ok: false, error: { code: "INVALID_CART", message: "x" } } }));
     const ctx = (ip: string | null, limiter: unknown) => {
@@ -193,10 +193,10 @@ describe("the store's own checkout calls in the playground", () => {
       };
     };
     const allow = { limit: async () => ({ success: true }) };
-    expect(await startPlaygroundCheckout(ctx(null, allow), { email: "a@example.test" })).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
-    expect(await startPlaygroundCheckout(ctx("203.0.113.7", { limit: async () => ({ success: false }) }), { email: "a@example.test" }))
+    expect(await startDemoCheckout(ctx(null, allow), { email: "a@example.test" })).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(await startDemoCheckout(ctx("203.0.113.7", { limit: async () => ({ success: false }) }), { email: "a@example.test" }))
       .toMatchObject({ ok: false, error: { code: "RATE_LIMITED" } });
-    expect(await startPlaygroundCheckout(ctx("203.0.113.7", undefined), { email: "a@example.test" })).toMatchObject({ ok: false, error: { code: "RATE_LIMITED" } });
+    expect(await startDemoCheckout(ctx("203.0.113.7", undefined), { email: "a@example.test" })).toMatchObject({ ok: false, error: { code: "RATE_LIMITED" } });
     expect(dispatch).not.toHaveBeenCalled();
   });
 });

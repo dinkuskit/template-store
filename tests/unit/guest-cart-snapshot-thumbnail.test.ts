@@ -11,8 +11,8 @@ vi.mock("emdash", () => ({
 }));
 vi.mock("emdash/runtime", () => ({ getDb: vi.fn() }));
 
-import { readCommerceCatalogSnapshots } from "../../src/features/commerce-catalog/index.js";
-import { projectGuestCartCatalogSnapshots } from "../../src/features/guest-cart/index.js";
+import { readCommerceCatalogSnapshots } from "../../starter/src/features/commerce-catalog/index.js";
+import { projectGuestCartCatalogSnapshots } from "../../starter/src/features/guest-cart/index.js";
 
 function item(id: string, extra: Record<string, unknown> = {}) {
   return {

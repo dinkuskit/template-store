@@ -22,7 +22,7 @@ import {
   removeGuestCartLine,
   setGuestCartLineQuantity,
   stepGuestCartQuantityInput,
-} from "../../src/features/guest-cart/index.js";
+} from "../../starter/src/features/guest-cart/index.js";
 
 describe("guest cart untrusted cache", () => {
   it("accepts only version, safe IDs, and positive integer quantities", () => {

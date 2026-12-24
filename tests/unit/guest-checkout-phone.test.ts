@@ -9,12 +9,12 @@ import {
   parseContactRequirements,
   parseGuestCheckoutWireResult,
   type GuestCheckoutPhoneMode,
-} from "../../src/features/guest-cart/index.js";
+} from "../../starter/src/features/guest-cart/index.js";
 import {
   CHECKOUT_READINESS_SCHEMA,
   GUEST_CHECKOUT_READINESS_ROUTE,
   acquireGuestCheckoutAdmission,
-} from "../../src/features/guest-cart/checkout-admission.js";
+} from "../../starter/src/features/guest-cart/checkout-admission.js";
 import {
   CONTACT_REQ_TTL_MS,
   addToServerCart,
@@ -23,10 +23,10 @@ import {
   readContactRequirements,
   resetContactRequirementsCacheForTest,
   resolveCheckoutPhoneField,
-  startPlaygroundCheckout,
+  startDemoCheckout,
   type ServerCartContext,
-} from "../../src/features/guest-cart/server-cart.js";
-import { providePlaygroundStore } from "../../src/features/playground/store-services.js";
+} from "../../starter/src/features/guest-cart/server-cart.js";
+import { providePlaygroundStore } from "../../apps/playground/src/features/playground/store-services.js";
 
 type Line = { catalogItemId: string; quantity: number };
 type Attempt = { attemptId: string; redirectUrl: string | null };
@@ -487,7 +487,7 @@ describe("resolveCheckoutPhoneField and checkoutStartError view state", () => {
 
     const firstPost = readContactForm(billingForm(), false, reqs.phoneMode);
     expect(firstPost.error).toBeNull();
-    const refused = await startPlaygroundCheckout(createContext(commerce, jar), firstPost.contact!, false, []);
+    const refused = await startDemoCheckout(createContext(commerce, jar), firstPost.contact!, false, []);
     const mappedError = checkoutStartError((refused as Extract<typeof refused, { ok: false }>).error);
     expect(mappedError).toEqual({ field: "phone", message: "A phone number is required for checkout." });
     expect(resolveCheckoutPhoneField({ phoneMode: reqs.phoneMode, errorField: mappedError.field })).toEqual({
@@ -498,7 +498,7 @@ describe("resolveCheckoutPhoneField and checkoutStartError view state", () => {
 
     const retryPost = readContactForm(billingForm({ phone: "555-0100" }), false, reqs.phoneMode);
     expect(retryPost.error).toBeNull();
-    const started = await startPlaygroundCheckout(createContext(commerce, jar), retryPost.contact!, false, []);
+    const started = await startDemoCheckout(createContext(commerce, jar), retryPost.contact!, false, []);
     expect(started.ok).toBe(true);
     expect(commerce.calls.filter((call) => call.route === "start").at(-1)?.body).toEqual({
       contact: {

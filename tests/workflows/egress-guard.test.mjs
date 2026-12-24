@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { assertNoDinkusKitEgress, isDinkusKitUrl } from "../../tests/lib/egress-guard.mjs";
+import { assertNoDinkusKitEgress, isDinkusKitUrl } from "../lib/egress-guard.mjs";
 
 test("egress guard rejects direct, apex, subdomain, HTTP, and HTTPS targets", () => {
   for (const url of [

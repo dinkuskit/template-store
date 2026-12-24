@@ -2,7 +2,7 @@
 
 On Cloudflare, a page that is the same for every shopper is kept at the edge and shown to the next one without running
 the store: no page is drawn, no database is read and Commerce is not asked. It is Astro's route cache with Cloudflare's
-provider (`cacheCloudflare()` in `astro.config.mjs`), which EmDash already clears when content is published. Shared HTML
+provider (`cacheCloudflare()` in `starter/astro.config.mjs`), which EmDash already clears when content is published. Shared HTML
 pages send `Cache-Control: public, max-age=0, must-revalidate` to the browser and keep
 `public, max-age=60, stale-while-revalidate=60, stale-if-error=0` strictly on `Cloudflare-CDN-Cache-Control` (edge-only,
 stripped by Cloudflare before reaching the browser), so browsers never serve stale HTML after a purge or after a shopper
@@ -49,7 +49,7 @@ was drawn for a stranger.
 
 ## Turn it off
 
-Add `"cache": { "enabled": false }` to `wrangler.jsonc` and deploy.
+Add `"cache": { "enabled": false }` to `starter/wrangler.jsonc` and deploy.
 
 ## Check it on a live store
 

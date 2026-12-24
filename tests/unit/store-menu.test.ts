@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { MAIN_MENU_NAME, isCurrentMenuItem } from "../../src/features/store-shell/store-menu.js";
+import { MAIN_MENU_NAME, isCurrentMenuItem } from "../../starter/src/features/store-shell/store-menu.js";
 
 describe("store main menu", () => {
   it("marks only same-path links current", () => {
@@ -16,7 +16,7 @@ describe("store main menu", () => {
   });
 
   it("seeds a Home and Shop menu whose Shop links reach every seeded category", () => {
-    const seed = JSON.parse(readFileSync(resolve("seed/seed.json"), "utf8"));
+    const seed = JSON.parse(readFileSync(resolve("starter/seed/seed.json"), "utf8"));
     const menu = seed.menus.find((entry: { name: string }) => entry.name === MAIN_MENU_NAME);
     expect(menu?.items.map((item: { label: string }) => item.label)).toEqual(["Home", "Shop"]);
     const shop = menu.items[1];
@@ -29,7 +29,7 @@ describe("store main menu", () => {
   });
 
   it("does not seed the old Store navigation menu, which nothing on the storefront reads", () => {
-    const seed = JSON.parse(readFileSync(resolve("seed/seed.json"), "utf8"));
+    const seed = JSON.parse(readFileSync(resolve("starter/seed/seed.json"), "utf8"));
     const names = seed.menus.map((entry: { name: string }) => entry.name);
     expect(names).toContain(MAIN_MENU_NAME);
     expect(names).not.toContain("store-primary");
