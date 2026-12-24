@@ -19,7 +19,7 @@ installed, upgraded, or deployed pair; that needs exact-artifact evidence.
 | Commerce | reviewed source `45ced324bfb2c39c0a1fe200e5d8ceda7c5581ef`; unmerged pre-release candidate; npm archive `e0d1c88ca5cf805f3795aa61ef598f1c50c893be35fd4b41aa0ac867d554e4df`, Registry archive `79b64463dbb7c80012bb13fca613be0954b2387ee5ec5709a4656293dd5cfa3a` | Exact Commerce49 default Registry service assembly adopted for bounded runtime proof; owner artifacts remain pre-release and local admission inputs |
 | Payments | reviewed source `37842220fddb10dc5294af084110cd33804715be`; merged `1d7b5521f9986df7b7f92866b43cf7814826d607` | Immutable Payments12 HTTP/JWT/SQLite Worker paired locally with intercepted issuer/provider transport |
 | Blocks | EmDash 1.0.1 public native Blocks plus local legacy Portable Text presentation and Unknown fallbacks | No `@dinkuskit/blocks` dependency or registration. The archived `dinkuskit/blocks` repository is not used anywhere |
-| Inventory | source `11c317bfd348e91d68cde932c0ab695df838d65c` | Development managed regression only; off in shipping v1 |
+| Inventory | source `5889c7d59398376da51ac400d5c1f1214aba2c6b` | Development managed regression only; off in shipping v1 |
 | EmDash | package `1.0.1` | Actual tested package; registry-installed pair remains unqualified |
 
 EmDash themes are complete Astro projects scaffolded by create-astro. Its current
