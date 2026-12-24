@@ -716,7 +716,7 @@ export async function pickUpServerCart(ctx: ServerCartContext, id: string, secre
     if (JSON.stringify(mine.cart?.lines) === JSON.stringify(lines) || ctx.cookies.get(CART_LINK_COOKIE)?.value === tag) return null;
     // The shopper comes back from an open payment to the order behind this key.
     if (mine.checkout.attemptId !== null && mine.checkout.state !== "paid" && mine.checkout.state !== "released-retry") return "CHECKOUT_FROZEN";
-  } else if (mine && mine.code !== "CAPABILITY_DENIED" && !mine.playgroundBindingDenied) {
+  } else if (mine && mine.code !== "CAPABILITY_DENIED" && !mine.otherVisitor) {
     // A cart that can't be read just now may still be the shopper's.
     return mine.code;
   }
