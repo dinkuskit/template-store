@@ -101,6 +101,7 @@ const {
 } = await import("../../src/features/playground/contract.ts");
 const { ensureCommerceStorageIndexes } = await import("../../src/features/playground/demo-commerce-seed.ts");
 const { callCommerceRoute } = await import("../../src/features/playground/demo-registry-seed.ts");
+const { providePlaygroundStore } = await import("../../src/features/playground/store-services.ts");
 const {
   playgroundAttemptBelongsToVisitor,
   publishPlaygroundCheckoutBindings,
@@ -391,6 +392,7 @@ test("real SQLite + Registry Commerce + loopback HTTP Payments authority chain f
         __playgroundEnv: runtimeEnv(),
         __playgroundCheckoutLimiter: allowAllLimiter,
       };
+      providePlaygroundStore(locals);
       publishPlaygroundCheckoutBindings(locals, bindings);
       return {
         locals,

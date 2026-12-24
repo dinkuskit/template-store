@@ -15,6 +15,7 @@ vi.mock("../../src/features/playground/demo-commerce-seed.js", () => ({ ensurePl
 
 const { onRequest } = await import("../../src/middleware.js");
 const { madeBeforeRegistryCommerce, restartPlaygroundStore } = await import("../../src/features/playground/store-generation.js");
+const { providePlaygroundStore } = await import("../../src/features/playground/store-services.js");
 
 let db: Kysely<never>;
 beforeEach(async () => {
@@ -40,6 +41,7 @@ async function storeIndex(pluginId: string, collection: string, indexName: strin
 async function request(method: string, path = "/", session = `pg-${crypto.randomUUID()}`) {
   const req = new Request(`https://playground.example${path}`, { method, headers: { cookie: `emdash_playground=${session}` } });
   const locals: Record<string, unknown> = { emdash: { handlePluginApiRoute: vi.fn() }, __playgroundDb: db };
+  providePlaygroundStore(locals);
   const next = vi.fn(async () => new Response("store", { status: 200 }));
   const response = await (onRequest as unknown as (c: unknown, n: unknown) => Promise<Response>)({
     url: new URL(req.url), request: req, locals, cookies: { get: (name: string) => (name === "emdash_playground" ? { value: session } : undefined) },

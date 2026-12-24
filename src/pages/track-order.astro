@@ -5,18 +5,13 @@ import { OrderLookup } from "../features/order-lookup/ui.ts";
 import { lookUpOrder, type OrderLookupOutcome } from "../features/order-lookup/index.js";
 import { acquireCheckoutAdmission } from "../features/guest-cart/host-checkout.js";
 import { STORE_TITLE, readStorefrontProfile } from "../features/store-shell/index.js";
-import { playgroundCheckoutAdmission } from "../features/playground-checkout/index.js";
-import { playgroundCheckoutConfigured, playgroundEnvOf } from "../features/playground-checkout/payments-port.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
 import "../features/store-shell/global.css";
 
 const profile = readStorefrontProfile();
 Astro.response.headers.set("Cache-Control", "no-store");
 const checkoutAdmission = await acquireCheckoutAdmission(Astro).catch(() => null);
-const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
 const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
-const playgroundAdmission = playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)));
-const effectiveAdmission = playgroundAdmission ?? checkoutAdmission;
 // Order number plus checkout email shows that one order (commerce-order-lookup-20261122), like WooCommerce's
 // Track your order page.
 let outcome: OrderLookupOutcome | null = null;
@@ -34,7 +29,7 @@ if (Astro.request.method === "POST") {
     <title>{outcome?.ok ? `Order #${outcome.order.number}` : "Track your order"} | {STORE_TITLE}</title>
   </head>
   <body data-storefront-profile={profile}>
-    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(Boolean(effectiveAdmission))} role="status">{storeBannerText(Boolean(effectiveAdmission))}</div>}
+    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(Boolean(checkoutAdmission))} role="status">{storeBannerText(Boolean(checkoutAdmission))}</div>}
     <StoreHeader profile={profile} />
     <main id="main-content" tabindex="-1">
       <OrderLookup outcome={outcome} />

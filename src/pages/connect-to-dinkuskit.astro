@@ -3,7 +3,7 @@
  * The playground's Connect page (GrillTrack playground-pretend-connected-20261022).
  * Connect, Approve and Ship's own pages open DinkusKit.com on a real store; in
  * the playground they land here. Its words are the CMS page "connect-to-dinkuskit",
- * which only the playground seeds; a store without that page answers 404.
+ * which only the playground seeds; a store without that page, or that is no demo, answers 404.
  */
 import { getEmDashEntry, type PortableTextBlock } from "emdash";
 import { PortableText } from "emdash/ui";
@@ -11,11 +11,12 @@ import StoreHeader from "../features/store-shell/StoreHeader.astro";
 import StoreFooter from "../features/store-shell/StoreFooter.astro";
 import { STORE_TITLE, readStorefrontProfile } from "../features/store-shell/index.js";
 import { legacyPortableTextComponents } from "../features/store-shell/portable-text/index.js";
-import { START_REAL_STORE_URL } from "../features/playground/contract.js";
+import { storeServices } from "../features/store-host/services.js";
 import "../features/store-shell/global.css";
 
+const { startStoreUrl } = storeServices.resolve(Astro.locals);
 const { entry } = await getEmDashEntry("pages", "connect-to-dinkuskit");
-if (!entry) return new Response(null, { status: 404 });
+if (!startStoreUrl || !entry) return new Response(null, { status: 404 });
 const profile = readStorefrontProfile();
 const content = Array.isArray(entry.data?.content) ? (entry.data.content as PortableTextBlock[]) : [];
 // Only a page of this store's own admin is a way back.
@@ -38,7 +39,7 @@ const back = /^\/_emdash\/admin\/plugins\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(
         )}
         <div class="connect-card__actions">
           <a class="connect-card__primary" href={back} data-playground-connect-back>Back to your store</a>
-          <a class="connect-card__secondary" href={START_REAL_STORE_URL} data-playground-connect-start>Start your real store</a>
+          <a class="connect-card__secondary" href={startStoreUrl} data-playground-connect-start>Start your real store</a>
         </div>
       </section>
     </main>

@@ -4,7 +4,6 @@ import LiveSearch from "emdash/ui/search";
 import StoreHeader from "../features/store-shell/StoreHeader.astro";
 import StoreFooter from "../features/store-shell/StoreFooter.astro";
 import { acquireCheckoutAdmission } from "../features/guest-cart/host-checkout.js";
-import { playgroundCheckoutAdmission, playgroundCheckoutConfigured, playgroundEnvOf } from "../features/playground-checkout/index.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
 import {
   STORE_TITLE,
@@ -18,13 +17,8 @@ import { canonicalUrl } from "../features/store-shell/structured-data.js";
 import "../features/store-shell/global.css";
 
 const profile = readStorefrontProfile();
-const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
 const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
-const checkoutAvailable =
-  Boolean(playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)))) ||
-  Boolean(
-    await acquireCheckoutAdmission(Astro).catch(() => null),
-  );
+const checkoutAvailable = Boolean(await acquireCheckoutAdmission(Astro).catch(() => null));
 
 const rawQuery = Astro.url.searchParams.get("q")?.trim() ?? "";
 const query = rawQuery.slice(0, 120);

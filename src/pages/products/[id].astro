@@ -17,13 +17,11 @@ import { buildProductPreviewJsonLd } from "@dinkuskit/commerce/features/structur
 import { linkedProductJsonLd } from "../../features/store-shell/linked-product-jsonld.js";
 import { allowsProductJsonLd, canonicalUrl, jsonLdScript } from "../../features/store-shell/structured-data.js";
 import { availabilityLabels } from "../../features/commerce-catalog/index.js";
-import { demoPlaceholderImage } from "../../features/playground/demo-products.js";
 import { variantPickerView, NO_OFFER_JSON_LD_KEY, type VariantPickerMember } from "../../features/store-shell/variant-picker.js";
 import { STORE_TITLE, categoryPath, loadStorefrontRouteContext, productPath } from "../../features/store-shell/index.js";
 import { hydrateProductCollectionMembership, productPageOffersCart, readProductEntries } from "../../features/store-shell/product-routes.js";
 import { leftCommerceCatalog } from "../../features/store-shell/merch-catalog.js";
-import { playgroundCheckoutAdmission, playgroundCheckoutConfigured, playgroundEnvOf, showsSandboxCheckoutNotice } from "../../features/playground-checkout/index.js";
-import { isDemoCatalogProfile } from "../../features/playground/demo-products.js";
+import { storeServices } from "../../features/store-host/services.js";
 import { readProductReviews, reviewsJsonLd } from "../../features/product-reviews/index.js";
 import { ProductRating, ProductReviews } from "../../features/product-reviews/ui.ts";
 import { offerSharedPage } from "../../features/page-caching/index.js";
@@ -103,13 +101,9 @@ if (unlinkedPage && profile === "shipping" && pageLookupFailed) {
 const noLongerAvailable = profile === "shipping" && !lookupUnavailable && !linkedProduct &&
   (unlinkedPage || (Boolean(item) && item?.availabilitySource === "preview" && leftCommerceCatalog(linkedItemId, false)));
 if (noLongerAvailable) Astro.response.status = 404;
-// The playground and demo profile offer cart + sandbox checkout only when
-// DINKUS_CHECKOUT_ENABLED is on; other proof profiles never do.
-const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
-const isDemo = isDemoCatalogProfile();
-const checkoutEnabled = playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals));
-const offersCart = productPageOffersCart({ profile, isPlayground, isDemo, checkoutEnabled });
-const sandboxCheckout = showsSandboxCheckoutNotice({ profile, isPlayground, isDemo, checkoutEnabled });
+const { isDemoStore, demoPlaceholderImage, testCheckoutOpen } = storeServices.resolve(Astro.locals);
+const checkoutAvailable = Boolean(await acquireCheckoutAdmission(Astro).catch(() => null));
+const offersCart = productPageOffersCart({ isDemoStore, checkoutAvailable });
 const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 const variants = linkedProduct?.variants ?? [];
 // ?variant=<id> opens the page on that variant, like Shopify (template-cart-size-picker-20261113).
@@ -139,9 +133,6 @@ const cartProduct = linkedProduct && selectedVariant
   ? { ...linkedProduct, id: selectedVariant.id, availability: { ...selectedVariant.availability, listable: true } }
   : linkedProduct;
 const linkedStatus = selectedVariant?.availability.status ?? linkedProduct?.availability.status;
-// A configured playground admits its sandbox checkout, as the cart page does.
-const checkoutAvailable = Boolean(playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)))) ||
-  Boolean(await acquireCheckoutAdmission(Astro).catch(() => null));
 const purchaseNotice = linkedProductPurchaseNotice({
   offersCart,
   checkoutAvailable,
@@ -267,7 +258,7 @@ if (linkedProduct && checkoutAvailable && !productCollection.error && !categoryE
             <p class="product-detail__status" data-product-status data-availability-status={linkedStatus ?? unmanaged?.storefront.status}
               role={variantOptions.length ? "status" : undefined} aria-atomic={variantOptions.length ? "true" : undefined}>{status}</p>
             {cartProduct && offersCart && <AddToCart product={cartProduct} variants={variants} productId={linkedProduct?.id} formId={addFormId} />}
-            {lookupUnavailable ? <p class="product-detail__notice" role="status">Product availability is temporarily unavailable. Please try again.</p> : sandboxCheckout ? <p class="product-detail__notice" data-sandbox-checkout-available>Test-mode checkout. No real charges.</p> : linkedProduct && profile !== "shipping" ? <p class="product-detail__notice" data-checkout-unavailable>{offersCart ? "Demo product. Checkout is unavailable." : "Demo product. Cart and checkout are unavailable."}</p> : linkedProduct ? (purchaseNotice && <p class="product-detail__notice" data-not-purchasable>{purchaseNotice}</p>) : item.availabilitySource === "preview" || !demonstrations ? <p class="product-detail__notice">This is an editorial preview. It is not purchasable.</p> : <p class="product-detail__notice">Availability is shown for this local integration proof. Purchasing is not available here.</p>}
+            {lookupUnavailable ? <p class="product-detail__notice" role="status">Product availability is temporarily unavailable. Please try again.</p> : testCheckoutOpen ? <p class="product-detail__notice" data-sandbox-checkout-available>Test-mode checkout. No real charges.</p> : linkedProduct && profile !== "shipping" ? <p class="product-detail__notice" data-checkout-unavailable>{offersCart ? "Demo product. Checkout is unavailable." : "Demo product. Cart and checkout are unavailable."}</p> : linkedProduct ? (purchaseNotice && <p class="product-detail__notice" data-not-purchasable>{purchaseNotice}</p>) : item.availabilitySource === "preview" || !demonstrations ? <p class="product-detail__notice">This is an editorial preview. It is not purchasable.</p> : <p class="product-detail__notice">Availability is shown for this local integration proof. Purchasing is not available here.</p>}
             {category && <a class="product-detail__back" href={categoryPath(category.slug)}>← Back to {category.name}</a>}
           </div>
         </article>

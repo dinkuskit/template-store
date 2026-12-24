@@ -3,7 +3,7 @@ import { AddToCart } from "../guest-cart/ui.ts";
 import { catalogCardAvailability, type PublicCommerceProduct } from "./index.js";
 import ProductMedia from "./ProductMedia.astro";
 import PriceDisplay from "../store-shell/PriceDisplay.astro";
-import { demoPlaceholderImage } from "../playground/demo-products.js";
+import { storeServices } from "../store-host/services.js";
 import { catalogNoticeText } from "../store-shell/checkout-copy.js";
 interface Props {
   products: PublicCommerceProduct[];
@@ -14,6 +14,7 @@ interface Props {
   checkoutAvailable?: boolean;
 }
 const { products, unavailable = false, productPaths = new Map(), checkoutAvailable = false } = Astro.props;
+const { demoPlaceholderImage } = storeServices.resolve(Astro.locals);
 const notice = catalogNoticeText({ unavailable, productCount: products.length, checkoutAvailable });
 ---
 <section class="shop-catalog" aria-labelledby="commerce-catalog" data-commerce-catalog>

@@ -2,7 +2,7 @@ import { readCommerceCatalogSnapshots } from "../commerce-catalog/index.js";
 import { projectGuestCartCatalogSnapshots } from "./present.js";
 import { FORM_ENDED, LEFT_BEHIND } from "./host-checkout.js";
 import { confirmedOrderView, type ConfirmedOrderView } from "./order-view.js";
-import { cartKeyId, isPlayground, readCartKey, readServerCart, settleCart, writeCartCookies, type ServerCartContext } from "./server-cart.js";
+import { cartKeyId, isDemoStore, readCartKey, readServerCart, settleCart, writeCartCookies, type ServerCartContext } from "./server-cart.js";
 
 /** How many times the confirming page reloads itself before it stops and says so. */
 export const CONFIRMING_MAX_CHECKS = 10;
@@ -73,7 +73,7 @@ async function settle(ctx: ServerCartContext): Promise<CheckoutReturn | null> {
  * reading the cart runs Commerce's own payment check.
  */
 export async function loadCheckoutReturn(ctx: ServerCartContext): Promise<CheckoutReturn> {
-  const settled = isPlayground(ctx.locals) ? null : await settle(ctx);
+  const settled = isDemoStore(ctx.locals) ? null : await settle(ctx);
   if (settled) return settled;
   const read = await readServerCart(ctx);
   if (!read.ok) return read.error.code === "NO_CART" ? { kind: "no-cart" } : { kind: "unavailable" };
@@ -89,7 +89,7 @@ export async function loadCheckoutReturn(ctx: ServerCartContext): Promise<Checko
   if (checkout.state === "pending" && checkout.attemptId) return confirming(ctx.url);
   // A recoverable attempt has neither a confirmed order nor permission to retry checkout.
   if (checkout.state === "recoverable-failure" && checkout.attemptId) return { kind: "held" };
-  if (isPlayground(ctx.locals)) return { kind: "not-paid", redirect: "/cart?cart_error=NOT_PAID" };
+  if (isDemoStore(ctx.locals)) return { kind: "not-paid", redirect: "/cart?cart_error=NOT_PAID" };
   // A cart with no checkout: the one that was paid for may have been replaced by a newer cart in another tab, so nobody
   // is told here that a payment failed.
   return checkout.state === "released-retry" ? NOT_PAID : { kind: "no-cart" };

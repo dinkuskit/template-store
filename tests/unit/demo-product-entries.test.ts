@@ -135,21 +135,15 @@ describe("demo EmDash product entries", () => {
   it("offers Add to cart on every store's product pages, the playground's only with its sandbox checkout on", () => {
     // Every product sells from its page on Commerce's Registry build, so the page is where the guest cart
     // starts; the demo keeps its guest cart with checkout closed (hosted-demo-007).
-    expect(productPageOffersCart({ profile: "shipping", isPlayground: false })).toBe(true);
-    expect(productPageOffersCart({ profile: "proof", isPlayground: false })).toBe(true);
-    expect(productPageOffersCart({ profile: "proof", isPlayground: false, isDemo: true, checkoutEnabled: false })).toBe(true);
-    expect(productPageOffersCart({ profile: "proof", isPlayground: false, isDemo: true, checkoutEnabled: true })).toBe(true);
-    expect(productPageOffersCart({ profile: "shipping", isPlayground: false, checkoutEnabled: false })).toBe(true);
+    expect(productPageOffersCart({ isDemoStore: false, checkoutAvailable: false })).toBe(true);
+    expect(productPageOffersCart({ isDemoStore: false, checkoutAvailable: true })).toBe(true);
     // DINKUS_CHECKOUT_ENABLED turns sandbox checkout, and with it the cart, on for the playground.
-    expect(productPageOffersCart({ profile: "shipping", isPlayground: true })).toBe(false);
-    expect(productPageOffersCart({ profile: "proof", isPlayground: true })).toBe(false);
-    expect(productPageOffersCart({ profile: "shipping", isPlayground: true, checkoutEnabled: true })).toBe(true);
-    expect(productPageOffersCart({ profile: "proof", isPlayground: true, checkoutEnabled: true })).toBe(true);
-    expect(productPageOffersCart({ profile: "proof", isPlayground: true, checkoutEnabled: false })).toBe(false);
+    expect(productPageOffersCart({ isDemoStore: true, checkoutAvailable: false })).toBe(false);
+    expect(productPageOffersCart({ isDemoStore: true, checkoutAvailable: true })).toBe(true);
     const page = readFileSync("src/pages/products/[id].astro", "utf8");
-    expect(page).toContain("const offersCart = productPageOffersCart({ profile, isPlayground, isDemo, checkoutEnabled });");
+    expect(page).toContain("const offersCart = productPageOffersCart({ isDemoStore, checkoutAvailable });");
     expect(page).toContain("{cartProduct && offersCart && <AddToCart");
-    expect(page).not.toMatch(/!isPlayground && <AddToCart/);
+    expect(page).not.toMatch(/!isDemoStore && <AddToCart/);
     expect(page).toContain('data-checkout-unavailable>{offersCart ? "Demo product. Checkout is unavailable." : "Demo product. Cart and checkout are unavailable."}');
   });
 });

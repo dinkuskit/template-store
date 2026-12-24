@@ -14,6 +14,7 @@ import {
 } from "../../src/features/guest-cart/host-checkout.js";
 import { CART_COOKIE, HOLD_COOKIE, releaseUnpaidCoupons, type ServerCartContext } from "../../src/features/guest-cart/server-cart.js";
 import { loadCheckoutReturn } from "../../src/features/guest-cart/server-return.js";
+import { providePlaygroundStore } from "../../src/features/playground/store-services.js";
 import { providerOfWebhook } from "../../src/features/store-host/webhook-paths.js";
 import { GET as readHealth } from "../../src/features/store-host/health.js";
 import { ALL as receiveNotice } from "../../src/pages/webhooks/payments/[provider].js";
@@ -30,6 +31,12 @@ function context({ key = "cart1.secret" as string | null, path = "/checkout", lo
   const jar = new Map(key ? [[CART_COOKIE, key]] : []), url = new URL(path, "https://shop.test");
   const cookies = { get: (name: string) => (jar.has(name) ? { value: jar.get(name)! } : undefined), set: (name: string, value: string) => void jar.set(name, value), delete: (name: string) => void jar.delete(name) };
   return { jar, ctx: { locals, url, request: new Request(url), cookies } as unknown as ServerCartContext };
+}
+/** A playground visitor's `locals`, as src/playground-middleware.ts leaves them. */
+function playground<T extends object>(more = {} as T) {
+  const locals = { __playgroundDb: {}, ...more };
+  providePlaygroundStore(locals);
+  return locals;
 }
 beforeEach(() => {
   host.open = true;
@@ -198,7 +205,7 @@ describe("Authorize.net's pay page", () => {
     }
     host.startCheckout.mockClear();
     expect(await loadPayPage(context({ key: null }).ctx)).toEqual({ location: "/cart" });
-    expect(await loadPayPage(context({ locals: { __playgroundDb: {} } }).ctx)).toEqual({ location: "/cart" });
+    expect(await loadPayPage(context({ locals: playground() }).ctx)).toEqual({ location: "/cart" });
     expect(host.startCheckout).not.toHaveBeenCalled();
   });
 });
@@ -248,8 +255,8 @@ describe("whether checkout is open", () => {
   it("leaves the playground to its own switch, whatever the visitor's Commerce last said", async () => {
     // A visitor's requests carry EmDash's whole runtime, and Commerce goes on saying it is ready after the switch is off.
     const { emdash } = runtime("test");
-    const locals = { __playgroundDb: {}, emdash: { ...emdash, getRuntimePluginSettingsSchema: () => null,
-      getPluginRouteMeta: (_id: string, path: string) => ({ public: true, methods: [path.endsWith("/readiness") ? "GET" : "POST"] }) } };
+    const locals = playground({ emdash: { ...emdash, getRuntimePluginSettingsSchema: () => null,
+      getPluginRouteMeta: (_id: string, path: string) => ({ public: true, methods: [path.endsWith("/readiness") ? "GET" : "POST"] }) } });
     expect(await acquireCheckoutAdmission(context({ locals: { emdash: locals.emdash } }).ctx)).toMatchObject({ mode: "test" });
     expect(await acquireCheckoutAdmission(context({ locals }).ctx)).toBeNull();
   });
@@ -290,7 +297,7 @@ describe("the store's own routes", () => {
     const notice = (provider: string) => new Request(`https://shop.test/webhooks/payments/${provider}`, { method: "POST", body: "{}" });
     expect((await call(receiveNotice, {}, notice("stripe"))).status).toBe(200);
     expect((await call(receiveNotice, {}, notice("paypal"))).status).toBe(404);
-    expect((await call(receiveNotice, { __playgroundDb: {} }, notice("stripe"))).status).toBe(404);
+    expect((await call(receiveNotice, playground(), notice("stripe"))).status).toBe(404);
   });
 
   it("knows exactly the addresses the host answers", () => {

@@ -6,8 +6,11 @@ import { createMinute, type EmDashScheduled, type Minute, type Scheduled } from 
 import { handleWebhook } from "./webhook.ts";
 
 export { PAY_PAGE_PATH, PLUGIN_IDS } from "./contract.ts";
+export { readTrustedReturnOrigin, visitorIp } from "./request.ts";
+export { createStoreServices } from "./services.ts";
 export type { SettleCheckoutResult, StartCheckoutInput, StartCheckoutResult } from "./checkout-start.ts";
 export type { HostBanner, HostCode, HostHealth, HostReadiness, HostState, HostWarning } from "./handshake.ts";
+export type { StoreServiceResolver, StoreServices } from "./services.ts";
 
 export interface StoreHostOptions {
   /** `createScheduledHandler()` from `@emdash-cms/cloudflare/worker`. */
