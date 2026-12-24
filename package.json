@@ -74,8 +74,8 @@
     "verify:full": "bin/verify-web full",
     "verify": "bin/verify-web full",
     "verify:paired-product-on-sale": "node scripts/verify-paired-product-on-sale.mjs",
-    "verify:access-routes": "node scripts/verify-access-routes.mjs --check",
-    "access:bypasses": "node scripts/verify-access-routes.mjs --format=checklist",
+    "verify:access-routes": "pnpm prepare:sources && node scripts/verify-access-routes.mjs --check",
+    "access:bypasses": "pnpm prepare:sources && node scripts/verify-access-routes.mjs --format=checklist",
     "verify:host-checkout": "node scripts/verify-host-checkout.mjs"
   },
   "dependencies": {

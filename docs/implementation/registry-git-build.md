@@ -199,6 +199,8 @@ Outer Access still covers those paths unless a separately reviewed exact-path
 exception exists. Verify the installed plugin ID and declared public routes
 before changing that policy; never add a wildcard bypass. Test anonymous admin
 denial, authorized email/role, and intended public catalog behavior separately.
+The full list, for Commerce, Payments, Ship, Email, media and search, is in
+[Deployment and Cloudflare Access](../DEPLOY.md#rule).
 
 Sources: [EmDash authentication](https://docs.emdashcms.com/guides/authentication/)
 and the resolved 1.2.0 `@emdash-cms/cloudflare/src/auth/cloudflare-access.ts`,

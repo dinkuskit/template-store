@@ -16,6 +16,8 @@ import {
 import { ensureDemoCatalogThroughCommerce, type CommerceSeedRuntime } from "./features/playground/demo-registry-seed.js";
 import {
   filterPublicSearchApiResponse,
+  filterPublicSitemapResponse,
+  isProductSitemapPath,
 } from "./features/store-shell/index.js";
 import { storefrontUpgrader } from "./features/store-shell/storefront-upgrades.js";
 import { isDemoCatalogProfile } from "./features/playground/demo-products.js";
@@ -177,6 +179,13 @@ const storeRequest = defineMiddleware(async (context, next) => {
     context.url.pathname === "/_emdash/api/search" ||
     context.url.pathname === "/_emdash/api/search/suggest";
 
+  // EmDash's own search and sitemap know what is published, not what the shop shows.
+  const onlyVisibleProducts = async (response: Response): Promise<Response> => {
+    const catalog = { runtime: context.locals.emdash, request: context.request };
+    if (isPublicSearchApi) return filterPublicSearchApiResponse(response, catalog);
+    return isProductSitemapPath(context.url.pathname) ? filterPublicSitemapResponse(response, catalog) : response;
+  };
+
   if (context.url.pathname === "/search" || isPublicSearchApi) {
     const searchCheck = validatePublicSearchQuery(context.url.search);
     if (!searchCheck.allowed) {
@@ -333,12 +342,7 @@ const storeRequest = defineMiddleware(async (context, next) => {
     }
 
     const rawResponse = await withProductOnSale(productOnSale(), () => next());
-    const response = isPublicSearchApi
-      ? await filterPublicSearchApiResponse(rawResponse, {
-          runtime: context.locals.emdash,
-          request: context.request,
-        })
-      : rawResponse;
+    const response = await onlyVisibleProducts(rawResponse);
     applySecurityHeaders(response.headers);
     return response;
   }
@@ -374,12 +378,7 @@ const storeRequest = defineMiddleware(async (context, next) => {
   }
 
   const rawResponse = await withProductOnSale(productOnSale(), () => next());
-  const response = isPublicSearchApi
-    ? await filterPublicSearchApiResponse(rawResponse, {
-        runtime: context.locals.emdash,
-        request: context.request,
-      })
-    : rawResponse;
+  const response = await onlyVisibleProducts(rawResponse);
   applySecurityHeaders(response.headers);
   return response;
 });

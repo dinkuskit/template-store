@@ -5,21 +5,23 @@
  *
  * This deliberately does not maintain a second hand-written path list. The
  * installed @dinkuskit/commerce package supplies its own route manifest, or
- * --commerce-manifest names one to compare with it; Payments supplies its
- * exported manifest with --payments-manifest. ACCESS_ROUTES_COMMERCE_ROOT
- * previews a Commerce source checkout instead. Missing route declarations
- * fail closed.
+ * --commerce-manifest names one to compare with it. Payments and Email are read
+ * from their installed packages too, and Ship from the Registry release
+ * `pnpm prepare:sources` packs; --payments-manifest names another Payments.
+ * ACCESS_ROUTES_COMMERCE_ROOT previews a Commerce source checkout instead.
+ * Missing route declarations fail closed.
  *
  * Modes: --checkout=off always emits zero bypasses (the
  * PAYMENTS_UNAVAILABLE=1 shipping default). --checkout=on emits only the
  * exact public routes from the manifests. With no --checkout flag the JSON
  * carries both modes, and the effective mode follows PAYMENTS_UNAVAILABLE.
+ * Either way `conditional` lists the ones a store needs only for a feature it uses.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { extractCommerceRoutes } from "./access-route-extractor.mjs";
-import { assessSuppliedCommerceManifest, deriveBypasses, normalizeManifestRoutes, readInstalledCommerce } from "./lib/access-policy.mjs";
+import { assessSuppliedCommerceManifest, deriveBypasses, deriveConditionalBypasses, normalizeManifestRoutes, readInstalledCommerce, readInstalledPlugin, readRegistryShip } from "./lib/access-policy.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const commerceManifestArg = process.argv.find((value) => value.startsWith("--commerce-manifest="));
@@ -80,6 +82,8 @@ function wildcardBypassExists() {
 
 let commerce = [];
 let payments = [];
+let email = null;
+let ship = null;
 let extractionUnsupported = [];
 let unresolvedRouteIds = [];
 let manifestDecision = null;
@@ -97,7 +101,9 @@ try {
     extractionUnsupported = extracted.unsupported;
     unresolvedRouteIds = extracted.unresolved.map((constant) => ({ constant }));
   }
-  payments = paymentsManifestArg ? normalizeManifestRoutes(readManifest(paymentsManifestArg), "payments") : [];
+  payments = paymentsManifestArg ? normalizeManifestRoutes(readManifest(paymentsManifestArg), "payments") : readInstalledPlugin("payments", root).routes;
+  email = readInstalledPlugin("email", root);
+  ship = readRegistryShip(root);
 } catch (error) {
   fail(error.message);
   process.exit();
@@ -106,7 +112,13 @@ try {
 const all = [...commerce, ...payments];
 const unresolved = unresolvedRouteIds;
 const on = deriveBypasses(all, { checkout: "on" });
-const { invalid, publicRoutes, undeclared } = on;
+const { publicRoutes } = on;
+const others = [...email.routes, ...(ship?.routes ?? [])];
+const otherRoutes = deriveBypasses(others);
+const conditional = deriveConditionalBypasses(others);
+const invalid = [...on.invalid, ...otherRoutes.invalid];
+const undeclared = [...on.undeclared, ...otherRoutes.undeclared];
+const shipMissing = "Ship's release is not prepared, so its routes are not listed; run `pnpm prepare:sources` first.";
 const wildcard = wildcardBypassExists();
 function commerceSourceCommit() {
   if (!commerceRoot) return null;
@@ -150,6 +162,9 @@ const policy = {
   checkoutEnabled: { bypasses: on.bypasses },
   commerce: { routes: commerce, publicRoutes: publicRoutes.filter((route) => route.source !== "payments").map((route) => route.path) },
   payments: { routes: payments, publicRoutes: publicRoutes.filter((route) => route.source === "payments").map((route) => route.path) },
+  email: { version: email.version, routes: email.routes },
+  ship: ship ? { version: ship.version, routes: ship.routes } : null,
+  conditional,
   invalidPublicRoutes: invalid.map(({ route, problem }) => ({ path: route.path, problem })),
   undeclaredRoutes: undeclared.map((route) => route.path),
   unresolvedRouteIds: unresolved.map((route) => route.constant),
@@ -173,20 +188,30 @@ if (format === "markdown") {
   for (const route of undeclared) console.log(`| blocked | ${route.methods.join(", ") || "unknown"} | \`${route.path}\` | **missing declaration** |`);
   for (const route of unresolved) console.log(`| blocked | unknown | \`${route.constant}\` | **unresolved route id** |`);
   for (const declaration of extractionUnsupported) console.log(`| blocked | unknown | \`${declaration.path ?? declaration.name ?? "unknown"}\` | **unsupported: ${declaration.diagnostic}** |`);
+  console.log("\nOnly for a feature the store uses, whether checkout is on or off:\n");
+  console.log("| Surface | Method | Path | Needed when |\n| --- | --- | --- | --- |");
+  for (const route of conditional) console.log(`| ${route.surface} | ${route.methods.join(", ")} | \`${route.path}\` | ${route.when} |`);
+  if (!ship) console.log(`\n${shipMissing}`);
 }
 
 if (format === "checklist") {
   console.log("Cloudflare Access bypass checklist (exact paths only; never a plugin-wide wildcard)");
   console.log(`Authority: ${policy.authority.kind}${policy.authority.deploymentReady ? "" : " (preview only, not deployment authority)"}`);
   console.log("");
-  console.log("Checkout off (PAYMENTS_UNAVAILABLE=1): keep all of /_emdash behind Access.");
+  console.log("Only needed if Cloudflare Access covers /_emdash. EmDash's own sign-in already lets these through.");
+  console.log("");
+  console.log("Checkout off (PAYMENTS_UNAVAILABLE=1): nothing for checkout.");
   console.log("  bypasses: []");
   console.log("");
-  console.log("Checkout on: create one Access bypass per exact path below, nothing else.");
+  console.log("Checkout on: create one Access bypass per exact path below.");
   if (on.bypasses.length === 0) console.log("  (no exact public routes derived)");
   for (const bypass of on.bypasses) {
     console.log(`  [ ] ${bypass.methods.join(", ")} ${bypass.path}${bypass.auth ? ` (${bypass.auth})` : ""}`);
   }
+  console.log("");
+  console.log("Checkout on or off: add one of these only for what your store uses.");
+  for (const route of conditional) console.log(`  [ ] ${route.methods.join(", ")} ${route.path}\n      if ${route.when}`);
+  if (!ship) console.log(`  ${shipMissing}`);
   for (const { route, problem } of invalid) console.log(`  [x] REFUSED ${String(route.path)}: ${problem}`);
   for (const route of undeclared) console.log(`  [x] REFUSED ${route.path}: missing public/admin declaration`);
   console.log("");
@@ -194,8 +219,9 @@ if (format === "checklist") {
 }
 
 if (format === "json") console.log(JSON.stringify(policy, null, 2));
-if (check && (wildcard || undeclared.length > 0 || unresolved.length > 0 || invalid.length > 0 || extractionUnsupported.length > 0 || (!commerceRoot && !manifestReady))) {
+if (check && (wildcard || undeclared.length > 0 || unresolved.length > 0 || invalid.length > 0 || extractionUnsupported.length > 0 || !ship || (!commerceRoot && !manifestReady))) {
   if (!commerceRoot && !manifestReady) fail(policy.authority.reason);
+  if (!ship) fail(shipMissing);
   if (wildcard) fail("a wildcard plugin bypass is present");
   for (const { route, problem } of invalid) fail(`refused public route ${JSON.stringify(route.path)}: ${problem}`);
   if (unresolved.length) fail(`route id(s) could not be resolved: ${unresolved.map((route) => route.constant).join(", ")}`);

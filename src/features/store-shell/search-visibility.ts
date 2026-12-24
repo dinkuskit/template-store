@@ -140,24 +140,44 @@ export function filterStorefrontSearchHits<
 export async function loadVisibleStorefrontProductSlugs(
   context: InstalledCatalogContext,
   env: NodeJS.ProcessEnv = process.env,
+  options?: { strict?: boolean },
 ): Promise<Set<string>> {
+  const strict = options?.strict === true;
   const [productCollection, categoryCollection, demonstrations] = await Promise.all([
-    getEmDashCollection<"products", Record<string, unknown>>("products", {
-      status: "published",
-    }).catch(() => ({ entries: [] })),
-    getEmDashCollection<"categories", Record<string, unknown>>("categories", {
-      status: "published",
-    }).catch(() => ({ entries: [] })),
+    strict
+      ? getEmDashCollection<"products", Record<string, unknown>>("products", {
+          status: "published",
+        })
+      : getEmDashCollection<"products", Record<string, unknown>>("products", {
+          status: "published",
+        }).catch(() => ({ entries: [] })),
+    strict
+      ? getEmDashCollection<"categories", Record<string, unknown>>("categories", {
+          status: "published",
+        })
+      : getEmDashCollection<"categories", Record<string, unknown>>("categories", {
+          status: "published",
+        }).catch(() => ({ entries: [] })),
     readProofDemonstrations(env).catch(() => null),
   ]);
 
   const profile = readStorefrontProfile(env);
 
   let catalogAvailable = true;
-  const commerceProducts = await readCommerceCatalog(context).catch(() => {
-    catalogAvailable = false;
-    return [];
-  });
+  let commerceProducts: Awaited<ReturnType<typeof readCommerceCatalog>>;
+  if (strict) {
+    if (profile === "proof" && typeof context.runtime?.handlePublicPluginApiRoute !== "function") {
+      catalogAvailable = false;
+      commerceProducts = [];
+    } else {
+      commerceProducts = await readCommerceCatalog(context);
+    }
+  } else {
+    commerceProducts = await readCommerceCatalog(context).catch(() => {
+      catalogAvailable = false;
+      return [];
+    });
+  }
   // Commerce keeps which page sells each product (template-no-commerce-box-20261029).
   const { products } = readProductEntries(
     productCollection.entries,
