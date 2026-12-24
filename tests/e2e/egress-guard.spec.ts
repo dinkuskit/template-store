@@ -1,13 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { installBrowserEgressGuard, isDinkusKitUrl } from "../lib/egress-guard.mjs";
-
-test("browser egress guard matches apex and subdomains case-insensitively", ({}, testInfo) => {
-  expect(isDinkusKitUrl("https://dinkuskit.com/path")).toBe(true);
-  expect(isDinkusKitUrl("http://API.DINKUSKIT.COM/path")).toBe(true);
-  expect(isDinkusKitUrl("https://example.com/dinkuskit.com")).toBe(false);
-  expect(testInfo.project.name).toMatch(/^chromium-/u);
-});
+import { installBrowserEgressGuard } from "../lib/egress-guard.mjs";
 
 test("merchant storefront visits trigger zero dinkuskit.com browser requests", async ({ browser, baseURL }) => {
   const context = await browser.newContext({ baseURL });

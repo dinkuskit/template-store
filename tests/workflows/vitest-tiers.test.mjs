@@ -31,6 +31,9 @@ test("verify-web runs the required commands once in each mode and propagates fai
   for (const tool of ["pnpm", "node", "git", "curl"]) {
     writeFileSync(join(dir, tool), `#!/bin/sh
 echo "${tool} $*"
+case "$*" in
+  "exec astro build"|"exec playwright test") echo "ENV($*): db=\${DINKUS_TEMPLATE_DB_URL:-} profile=\${DINKUS_STOREFRONT_PROFILE:-}" ;;
+esac
 case "$0" in
   */curl) case "$*" in *"http://127.0.0.1:4640/"*) echo "Dinkus Demo Heavyweight T-Shirt" ;; esac ;;
 esac
@@ -67,6 +70,12 @@ if [ "$*" = "$FAIL_AT" ]; then exit 9; fi
     const typecheck = "pnpm exec astro check";
     assert.equal(observed.filter((line) => line === typecheck).length, commands.includes(quick[0]) ? 1 : 0, mode);
     assert.deepEqual(observed.filter((line) => line !== typecheck), commands, mode);
+    if (mode === "checks" || mode === "full") {
+      assert.match(result.stdout, /ENV\(exec astro build\): db=file:.*\.artifacts\/verify-site\/content\.db profile=proof/u, mode);
+    }
+    if (mode === "full") {
+      assert.match(result.stdout, /ENV\(exec playwright test\): db= profile=$/mu, mode);
+    }
   }
   assert.equal(run("unknown").status, 2);
   assert.equal(run("quick", { FAIL_AT: "exec astro check" }).status, 9);

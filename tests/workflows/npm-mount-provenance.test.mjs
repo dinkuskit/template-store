@@ -30,13 +30,19 @@ test("starter npm mounts use exact registry pins and expected runtime IDs", () =
   }
 });
 
-test("npm mount resolver fails closed for a missing temporary plugin entrypoint", () => {
+test("npm mount resolver fails closed when a mounted plugin is missing its companion descriptor file", () => {
   const dir = mkdtempSync(join(tmpdir(), "npm-mount-negative-"));
   try {
-    writeFileSync(join(dir, "package.json"), JSON.stringify({ dependencies: { "@dinkuskit/commerce": "0.10.0-beta.2" } }));
-    mkdirSync(join(dir, "node_modules", "@dinkuskit", "commerce"), { recursive: true });
-    writeFileSync(join(dir, "node_modules", "@dinkuskit", "commerce", "package.json"), JSON.stringify({ name: "@dinkuskit/commerce", version: "0.10.0-beta.2" }));
-    assert.throws(() => publishedPluginDir("commerce", dir), /not installed|missing|is missing|installed/u);
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ dependencies: { "@dinkuskit/payments": "0.7.0-beta.2" } }));
+    const sandboxDir = join(dir, "node_modules", "@dinkuskit", "payments", "dist", "sandbox");
+    mkdirSync(sandboxDir, { recursive: true });
+    writeFileSync(
+      join(dir, "node_modules", "@dinkuskit", "payments", "package.json"),
+      JSON.stringify({ name: "@dinkuskit/payments", version: "0.7.0-beta.2" }),
+    );
+    // plugin.mjs resolves, but its required companion descriptor index.mjs is absent.
+    writeFileSync(join(sandboxDir, "plugin.mjs"), "export default {};\n");
+    assert.throws(() => publishedPluginDir("payments", dir), /missing required index\.mjs or plugin\.mjs/u);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

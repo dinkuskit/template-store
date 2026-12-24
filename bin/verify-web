@@ -90,16 +90,21 @@ fi
 if [[ "$MODE" == browser ]]; then
   run_browser
 elif [[ "$MODE" == full || "$MODE" == checks ]]; then
-  pnpm exec astro build
+  VERIFY_SITE_PORT="${VERIFY_SITE_PORT:-4640}"
+  VERIFY_SITE_ARTIFACT_DIR="$ROOT/.artifacts/verify-site"
+  rm -rf "$VERIFY_SITE_ARTIFACT_DIR"
+  mkdir -p "$VERIFY_SITE_ARTIFACT_DIR/uploads"
+  DINKUS_TEMPLATE_DB_URL="file:$VERIFY_SITE_ARTIFACT_DIR/content.db" \
+    DINKUS_TEMPLATE_UPLOADS_DIR="$VERIFY_SITE_ARTIFACT_DIR/uploads" \
+    DINKUS_STOREFRONT_PROFILE="proof" \
+    DINKUS_PROOF_MODE="1" \
+    EMDASH_SITE_URL="http://127.0.0.1:${VERIFY_SITE_PORT}" \
+    pnpm exec astro build
   if [[ "$MODE" == full ]]; then
     run_browser
   fi
   export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost,::1"
   export no_proxy="${no_proxy:+$no_proxy,}127.0.0.1,localhost,::1"
-  VERIFY_SITE_PORT="${VERIFY_SITE_PORT:-4640}"
-  VERIFY_SITE_ARTIFACT_DIR="$ROOT/.artifacts/verify-site"
-  rm -rf "$VERIFY_SITE_ARTIFACT_DIR"
-  mkdir -p "$VERIFY_SITE_ARTIFACT_DIR/uploads"
   VERIFY_SITE_LOG="${TMPDIR:-/tmp}/dinkuskit-verify-site-${VERIFY_SITE_PORT}.log"
   DINKUS_TEMPLATE_DB_URL="file:$VERIFY_SITE_ARTIFACT_DIR/content.db" \
     DINKUS_TEMPLATE_UPLOADS_DIR="$VERIFY_SITE_ARTIFACT_DIR/uploads" \

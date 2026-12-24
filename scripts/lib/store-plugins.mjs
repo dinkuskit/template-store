@@ -38,8 +38,8 @@ export function publishedPluginDir(name, root = projectRoot) {
   while (!existsSync(resolve(home, "package.json"))) home = dirname(home);
   const pinned = readPackage(root).dependencies?.[packageName], { version } = readPackage(home);
   if (version !== pinned) throw new Error(`package.json pins ${packageName} ${pinned}, but ${version} is installed. Run \`pnpm install --frozen-lockfile\`.`);
-  if (!existsSync(resolve(dir, "index.mjs")) && !existsSync(resolve(dir, "plugin.mjs"))) {
-    throw new Error(`${packageName} mounted directory or entrypoint is missing: ${dir}`);
+  if (!existsSync(resolve(dir, "index.mjs")) || !existsSync(resolve(dir, "plugin.mjs"))) {
+    throw new Error(`${packageName} mounted directory is missing required index.mjs or plugin.mjs: ${dir}`);
   }
   return dir;
 }

@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Kysely, sql } from "kysely";
 import { OptionsRepository } from "emdash";
@@ -165,20 +167,83 @@ describe("storefront upgrades a store runs on its own", () => {
 });
 
 describe("a fresh store from the current seed", () => {
-  it("starts with Products and Product categories in the Store folder, so 006 has nothing to do", async () => {
+  it("starts with Products and Product categories in the Store folder and SEO enabled, so 006 and 009 have nothing to do", async () => {
     const db = new Kysely<never>({ dialect: createDialect({ url: ":memory:" }) });
     try {
       await runMigrations(db as never);
       await applySeed(db as never, JSON.parse(readFileSync("seed/seed.json", "utf8")), options);
-      const rows = (await sql<{ slug: string; nav_group: string | null }>`
-        select slug, nav_group from _emdash_collections order by slug`.execute(db)).rows;
+      const rows = (await sql<{ slug: string; nav_group: string | null; has_seo: number }>`
+        select slug, nav_group, has_seo from _emdash_collections order by slug`.execute(db)).rows;
       expect(Object.fromEntries(rows.map((row) => [row.slug, row.nav_group]))).toMatchObject({
         products: STORE_FOLDER_GROUP,
         categories: STORE_FOLDER_GROUP,
         pages: null,
       });
+      expect(Object.fromEntries(rows.map((row) => [row.slug, row.has_seo]))).toMatchObject({
+        products: 1,
+        categories: 1,
+        pages: 0,
+      });
     } finally {
       await db.destroy();
+    }
+  });
+
+  it("upgrades a persisted on-disk pre-009 store across two startups while preserving products, categories, and settings", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "dinkus-upgrade-009-"));
+    const url = `file:${join(dir, "content.db")}`;
+    try {
+      // Seed an older on-disk store with 001..008 already recorded and merchant state saved.
+      const beforeDb = new Kysely<never>({ dialect: createDialect({ url }) });
+      try {
+        await runMigrations(beforeDb as never);
+        await applySeed(beforeDb as never, JSON.parse(readFileSync("tests/fixtures/seed-before-product-categories.json", "utf8")), options);
+        await upgradeStorefront(beforeDb, { upgrades: STOREFRONT_UPGRADES.slice(0, -1) });
+        const opts = new OptionsRepository(beforeDb as never);
+        await opts.set("emdash:setup_complete", true);
+        await opts.set("site:staging", false);
+        const beforeSeo = (await sql<{ slug: string; has_seo: number }>`
+          select slug, has_seo from _emdash_collections where slug in ('products', 'categories') order by slug`.execute(beforeDb)).rows;
+        expect(beforeSeo).toEqual([
+          { slug: "categories", has_seo: 0 },
+          { slug: "products", has_seo: 0 },
+        ]);
+      } finally {
+        await beforeDb.destroy();
+      }
+
+      // First startup on the new code runs only 009_collection_seo and keeps persisted rows + settings.
+      const startup1 = new Kysely<never>({ dialect: createDialect({ url }) });
+      let productSlugsBefore: string[];
+      try {
+        productSlugsBefore = (await sql<{ slug: string }>`select slug from ec_products where status = 'published' order by slug`.execute(startup1)).rows.map((r) => r.slug);
+        expect(productSlugsBefore.length).toBeGreaterThan(0);
+        expect(await upgradeStorefront(startup1)).toEqual(["009_collection_seo"]);
+        const afterSeo = (await sql<{ slug: string; has_seo: number; routable: number }>`
+          select slug, has_seo, routable from _emdash_collections where slug in ('products', 'categories') order by slug`.execute(startup1)).rows;
+        expect(afterSeo).toEqual([
+          { slug: "categories", has_seo: 1, routable: 1 },
+          { slug: "products", has_seo: 1, routable: 1 },
+        ]);
+        const productSlugsAfter = (await sql<{ slug: string }>`select slug from ec_products where status = 'published' order by slug`.execute(startup1)).rows.map((r) => r.slug);
+        expect(productSlugsAfter).toEqual(productSlugsBefore);
+        expect(await new OptionsRepository(startup1 as never).get("site:staging")).toBe(false);
+      } finally {
+        await startup1.destroy();
+      }
+
+      // Second startup on the same persisted DB is a strict no-op.
+      const startup2 = new Kysely<never>({ dialect: createDialect({ url }) });
+      try {
+        expect(await upgradeStorefront(startup2)).toEqual([]);
+        const productSlugsReopen = (await sql<{ slug: string }>`select slug from ec_products where status = 'published' order by slug`.execute(startup2)).rows.map((r) => r.slug);
+        expect(productSlugsReopen).toEqual(productSlugsBefore);
+        expect(await new OptionsRepository(startup2 as never).get("site:staging")).toBe(false);
+      } finally {
+        await startup2.destroy();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
