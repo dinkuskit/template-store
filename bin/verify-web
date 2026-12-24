@@ -90,20 +90,34 @@ fi
 if [[ "$MODE" == browser ]]; then
   run_browser
 elif [[ "$MODE" == full || "$MODE" == checks ]]; then
-  pnpm exec astro build
+  VERIFY_SITE_PORT="${VERIFY_SITE_PORT:-4640}"
+  VERIFY_SITE_ARTIFACT_DIR="$ROOT/.artifacts/verify-site"
+  rm -rf "$VERIFY_SITE_ARTIFACT_DIR"
+  mkdir -p "$VERIFY_SITE_ARTIFACT_DIR/uploads"
+  DINKUS_TEMPLATE_DB_URL="file:$VERIFY_SITE_ARTIFACT_DIR/content.db" \
+    DINKUS_TEMPLATE_UPLOADS_DIR="$VERIFY_SITE_ARTIFACT_DIR/uploads" \
+    DINKUS_STOREFRONT_PROFILE="proof" \
+    DINKUS_PROOF_MODE="1" \
+    EMDASH_SITE_URL="http://127.0.0.1:${VERIFY_SITE_PORT}" \
+    pnpm exec astro build
   if [[ "$MODE" == full ]]; then
     run_browser
   fi
   export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost,::1"
   export no_proxy="${no_proxy:+$no_proxy,}127.0.0.1,localhost,::1"
-  VERIFY_SITE_PORT="${VERIFY_SITE_PORT:-4640}"
   VERIFY_SITE_LOG="${TMPDIR:-/tmp}/dinkuskit-verify-site-${VERIFY_SITE_PORT}.log"
-  pnpm exec astro preview --host 127.0.0.1 --port "$VERIFY_SITE_PORT" </dev/null >"$VERIFY_SITE_LOG" 2>&1 &
+  DINKUS_TEMPLATE_DB_URL="file:$VERIFY_SITE_ARTIFACT_DIR/content.db" \
+    DINKUS_TEMPLATE_UPLOADS_DIR="$VERIFY_SITE_ARTIFACT_DIR/uploads" \
+    DINKUS_STOREFRONT_PROFILE="proof" \
+    DINKUS_PROOF_MODE="1" \
+    EMDASH_SITE_URL="http://127.0.0.1:${VERIFY_SITE_PORT}" \
+    pnpm exec astro preview --host 127.0.0.1 --port "$VERIFY_SITE_PORT" </dev/null >"$VERIFY_SITE_LOG" 2>&1 &
   VERIFY_SITE_PID=$!
   cleanup_verify_site() {
     pkill -P "$VERIFY_SITE_PID" 2>/dev/null || true
     kill "$VERIFY_SITE_PID" 2>/dev/null || true
     wait "$VERIFY_SITE_PID" 2>/dev/null || true
+    rm -rf "$VERIFY_SITE_ARTIFACT_DIR"
   }
   trap cleanup_verify_site EXIT
   for _ in {1..60}; do
@@ -117,7 +131,18 @@ elif [[ "$MODE" == full || "$MODE" == checks ]]; then
     cat "$VERIFY_SITE_LOG" >&2
     exit 1
   fi
-  if ! bin/verify-site "http://127.0.0.1:${VERIFY_SITE_PORT}" | tee "${VERIFY_SITE_LOG}.results"; then
+  for _ in {1..180}; do
+    if curl --silent --fail --max-time 15 "http://127.0.0.1:${VERIFY_SITE_PORT}/_emdash/api/setup/dev-bypass" >/dev/null &&
+       curl --silent --fail --max-time 15 "http://127.0.0.1:${VERIFY_SITE_PORT}/" | grep -q "Dinkus Demo Heavyweight T-Shirt"; then
+      break
+    fi
+    sleep 1
+  done
+  if ! curl --silent --fail --max-time 15 "http://127.0.0.1:${VERIFY_SITE_PORT}/" | grep -q "Dinkus Demo Heavyweight T-Shirt"; then
+    echo "::error::seeded verify-site catalog never became ready" >&2
+    exit 1
+  fi
+  if ! bin/verify-site "http://127.0.0.1:${VERIFY_SITE_PORT}" --strict-crawl --demo-host | tee "${VERIFY_SITE_LOG}.results"; then
     echo "::error::bin/verify-site failed against http://127.0.0.1:${VERIFY_SITE_PORT}" >&2
     exit 1
   fi

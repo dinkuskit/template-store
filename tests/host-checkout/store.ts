@@ -10,6 +10,7 @@ import { expect, type Browser, type BrowserContext, type Page, type TestInfo } f
 import { unstable_startWorker } from "wrangler";
 
 import { newPasskey } from "../unit/helpers/passkey.js";
+import { assertNoDinkusKitEgress } from "../lib/egress-guard.mjs";
 
 /*
  * The built store (scripts/verify-host-checkout.mjs) in workerd on its own D1 database, set up over HTTP the way its
@@ -78,6 +79,12 @@ export async function openStore() {
   const elsewhere: string[] = [];
   const outside = async (request: { url: string; method: string; headers: Iterable<[string, string]>; arrayBuffer(): Promise<ArrayBuffer> }) => {
     const url = new URL(request.url);
+    try {
+      assertNoDinkusKitEgress(url.href);
+    } catch (error) {
+      elsewhere.push(`worker: refused ${url.href}`);
+      return new Response(error instanceof Error ? error.message : "egress refused", { status: 599 });
+    }
     const init: RequestInit = { method: request.method, headers: [...request.headers], ...(request.method === "GET" ? {} : { body: await request.arrayBuffer() }) };
     if (url.hostname === "cloudflare-dns.com") {
       return Response.json({ Status: 0, Answer: url.searchParams.get("type") === "A" ? [{ type: 1, data: "104.16.0.1" }] : [] });
