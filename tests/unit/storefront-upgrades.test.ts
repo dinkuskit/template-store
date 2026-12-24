@@ -26,6 +26,8 @@ describe("storefront upgrades a store runs on its own", () => {
     where c.slug = 'products'`.execute(db)).rows.map((row) => [row.slug, row]));
   const groups = async () => Object.fromEntries((await sql<{ slug: string; nav_group: string | null }>`
     select slug, nav_group from _emdash_collections`.execute(db)).rows.map((row) => [row.slug, row.nav_group]));
+  const seoFlags = async () => Object.fromEntries((await sql<{ slug: string; has_seo: number }>`
+    select slug, has_seo from _emdash_collections`.execute(db)).rows.map((row) => [row.slug, row.has_seo]));
   const pageAddress = async () => (await sql<{ url_pattern: string | null }>`
     select url_pattern from _emdash_collections where slug = 'pages'`.execute(db)).rows[0]?.url_pattern;
 
@@ -44,7 +46,7 @@ describe("storefront upgrades a store runs on its own", () => {
     expect(await recorded()).toBeNull();
     expect((await products()).visual_label?.required).toBe(1);
 
-    expect(await upgradeStorefront(db)).toEqual(["001_storefront_search", "002_product_fields", "003_page_addresses", "004_category_products", "005_commerce_box_off", "006_store_folder", "007_start_in_staging", "008_product_category"]);
+    expect(await upgradeStorefront(db)).toEqual(["001_storefront_search", "002_product_fields", "003_page_addresses", "004_category_products", "005_commerce_box_off", "006_store_folder", "007_start_in_staging", "008_product_category", "009_collection_seo"]);
     expect(await recorded()).toEqual(ALL);
     // template-site-visibility-20261122: an upgraded store that never chose starts in staging.
     expect((await sql<{ value: string }>`select value from options where name = 'site:staging'`.execute(db)).rows[0]?.value).toBe("true");
@@ -59,6 +61,7 @@ describe("storefront upgrades a store runs on its own", () => {
     expect(await pageAddress()).toBe(PAGE_URL_PATTERN);
     // admin-one-store-folder-128: the catalog joins the Store folder; Pages stays inline.
     expect(await groups()).toMatchObject({ products: STORE_FOLDER_GROUP, categories: STORE_FOLDER_GROUP, pages: null });
+    expect(await seoFlags()).toMatchObject({ products: 1, categories: 1, pages: 0 });
 
     // Recorded steps never run again, so an owner's later change stays.
     await sql`update _emdash_collections set url_pattern = null where slug = 'pages'`.execute(db);

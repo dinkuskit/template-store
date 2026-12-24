@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+
+import { publishedPluginDir } from "../../scripts/lib/store-plugins.mjs";
+import { PLUGIN_IDS } from "../../packages/host/src/contract.ts";
+
+const root = resolve(import.meta.dirname, "../..");
+
+test("starter npm mounts use exact registry pins and expected runtime IDs", () => {
+  const packageJson = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const lock = readFileSync(join(root, "pnpm-lock.yaml"), "utf8");
+  const names = ["commerce", "payments", "email", "courier"];
+  for (const name of names) {
+    const spec = packageJson.dependencies[`@dinkuskit/${name}`];
+    assert.match(spec ?? "", /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u, `@dinkuskit/${name} must be exact-pinned`);
+  }
+  for (const name of ["commerce", "payments", "email", "courier"]) {
+    assert.match(lock, new RegExp(`^  '@dinkuskit/${name}@[^:]+':$`, "mu"));
+  }
+  assert.doesNotMatch(lock, /@dinkuskit\/(?:commerce|payments|email|courier)@.*(?:file:|link:|github:|git:)/iu);
+  assert.deepEqual(
+    { commerce: PLUGIN_IDS.commerce, payments: PLUGIN_IDS.payments, email: PLUGIN_IDS.email },
+    { commerce: "r_gshdrqaldna3r7sn", payments: "r_3brsc2on3bu673rn", email: "r_u4r5iuhb2q7onxac" },
+  );
+  for (const name of ["commerce", "payments", "email"]) {
+    assert.ok(publishedPluginDir(name, root), `${name} published plugin directory`);
+  }
+});
+
+test("npm mount resolver fails closed for a missing temporary plugin entrypoint", () => {
+  const dir = mkdtempSync(join(tmpdir(), "npm-mount-negative-"));
+  try {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ dependencies: { "@dinkuskit/commerce": "0.10.0-beta.2" } }));
+    mkdirSync(join(dir, "node_modules", "@dinkuskit", "commerce"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", "@dinkuskit", "commerce", "package.json"), JSON.stringify({ name: "@dinkuskit/commerce", version: "0.10.0-beta.2" }));
+    assert.throws(() => publishedPluginDir("commerce", dir), /not installed|missing|is missing|installed/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

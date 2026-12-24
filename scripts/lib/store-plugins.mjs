@@ -27,6 +27,7 @@ const readPackage = (dir) => JSON.parse(readFileSync(resolve(dir, "package.json"
  */
 export function publishedPluginDir(name, root = projectRoot) {
   const packageName = `@dinkuskit/${name}`;
+  if (!Object.hasOwn(SANDBOX_FILES, name)) throw new Error(`Unknown required mounted plugin: ${packageName}`);
   let dir;
   try {
     dir = dirname(createRequire(resolve(root, "package.json")).resolve(SANDBOX_FILES[name]));
@@ -37,5 +38,8 @@ export function publishedPluginDir(name, root = projectRoot) {
   while (!existsSync(resolve(home, "package.json"))) home = dirname(home);
   const pinned = readPackage(root).dependencies?.[packageName], { version } = readPackage(home);
   if (version !== pinned) throw new Error(`package.json pins ${packageName} ${pinned}, but ${version} is installed. Run \`pnpm install --frozen-lockfile\`.`);
+  if (!existsSync(resolve(dir, "index.mjs")) && !existsSync(resolve(dir, "plugin.mjs"))) {
+    throw new Error(`${packageName} mounted directory or entrypoint is missing: ${dir}`);
+  }
   return dir;
 }

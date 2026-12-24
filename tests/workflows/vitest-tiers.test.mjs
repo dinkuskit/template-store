@@ -31,6 +31,9 @@ test("verify-web runs the required commands once in each mode and propagates fai
   for (const tool of ["pnpm", "node", "git", "curl"]) {
     writeFileSync(join(dir, tool), `#!/bin/sh
 echo "${tool} $*"
+case "$0" in
+  */curl) case "$*" in *"http://127.0.0.1:4640/"*) echo "Dinkus Demo Heavyweight T-Shirt" ;; esac ;;
+esac
 if [ "$*" = "$FAIL_AT" ]; then exit 9; fi
 `, { mode: 0o755 });
   }
@@ -51,7 +54,7 @@ if [ "$*" = "$FAIL_AT" ]; then exit 9; fi
   const reviews = "node scripts/prepare-paired-reviews.mjs";
   const build = "pnpm exec astro build";
   const browser = "pnpm exec playwright test";
-  const crawl = "node bin/verify-site http://127.0.0.1:4640";
+  const crawl = "node bin/verify-site http://127.0.0.1:4640 --strict-crawl --demo-host";
   for (const [mode, commands] of Object.entries({
     quick, runtime, browser: [reviews, browser],
     checks: [...quick, reviews, build, crawl],
