@@ -19,6 +19,7 @@ Neutral EmDash `1.8.0` storefront starter (`pnpm@11.9.0`, Node `24.22.0` per `.n
 - `pnpm verify:host-checkout` — real workerd + D1 proof with Commerce, Payments, and Ship (required for checkout/host/Worker/public-boundary edits).
 - `bin/verify-web full` (`pnpm verify`) — checks, runtime, and desktop + mobile Playwright (available on demand; sharded CI `Store verification` on the exact PR head SHA is the authoritative full browser matrix, so local `full` is no longer required before closeout on every slice).
 - `pnpm run build:registry`, `pnpm run verify:access-routes`, `pnpm run verify:playground-config` — Registry/Access/Playground checks. `pnpm verify:playground-http` — the built playground Worker's checkout and tour (for playground edits).
+- `pnpm scaffold:baseline` — report only: the size of a new store and what still ties it to this repository.
 
 ## Hard traps
 
