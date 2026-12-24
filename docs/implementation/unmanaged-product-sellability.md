@@ -30,7 +30,7 @@ proof route is the local playground stand-in until Commerce ships admin UI.
 | Package | Exact source | Consumer status |
 | --- | --- | --- |
 | `@dinkuskit/commerce` | prepared source checkout at `81a6f571b5ad3dcc73ba6af9a89bdb438c6a8e06` | exact landed Products admin source pin |
-| `@dinkuskit/inventory` | `5889c7d59398376da51ac400d5c1f1214aba2c6b` | unused by this feature |
+| `@dinkuskit/inventory` | `11c317bfd348e91d68cde932c0ab695df838d65c` | unused by this feature |
 | `emdash` | `0.41.0` | exact released CMS baseline |
 
 ## Public feature contract

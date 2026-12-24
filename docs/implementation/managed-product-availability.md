@@ -32,7 +32,7 @@ authoring.
 | Package | Exact source | Consumer status |
 | --- | --- | --- |
 | `@dinkuskit/commerce` | the npm release `package.json` pins | its public package exports |
-| `@dinkuskit/inventory` | `5889c7d59398376da51ac400d5c1f1214aba2c6b` | exact merged main pin (inventory #25–29); reservation lifecycle remains unused here |
+| `@dinkuskit/inventory` | `11c317bfd348e91d68cde932c0ab695df838d65c` | exact merged main pin (inventory #25–29); reservation lifecycle remains unused here |
 | `emdash` | `0.41.0` | exact released CMS baseline |
 
 Commerce resolves through its published package exports. Inventory is still a

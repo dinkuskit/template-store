@@ -26,6 +26,8 @@ import type {
   StoredOpeningBalanceConfirmation,
 } from "@dinkuskit/inventory";
 
+type ListManagedSkusQuery = Parameters<InventoryStore["listManagedSkus"]>[0];
+
 type ListStockTransfersQuery = Parameters<
   InventoryStore["listStockTransfers"]
 >[0];
@@ -49,6 +51,7 @@ type StoreState = {
   locations: Map<string, LocationRecord>;
   managedSkus: Map<string, ManagedSkuRecord>;
   managedSkuIdsByVisibleSku: Map<string, string>;
+  orderLineKeysByReservation: Map<string, string>;
   receiptCommandIds: Map<string, string>;
   receipts: Map<string, InventoryReceiptV2>;
   reservations: Map<string, ReservationRecord>;
@@ -65,6 +68,7 @@ function emptyState(): StoreState {
     locations: new Map(),
     managedSkus: new Map(),
     managedSkuIdsByVisibleSku: new Map(),
+    orderLineKeysByReservation: new Map(),
     receiptCommandIds: new Map(),
     receipts: new Map(),
     reservations: new Map(),
@@ -90,6 +94,7 @@ function cloneState(source: StoreState): StoreState {
     locations: cloneMap(source.locations),
     managedSkus: cloneMap(source.managedSkus),
     managedSkuIdsByVisibleSku: new Map(source.managedSkuIdsByVisibleSku),
+    orderLineKeysByReservation: new Map(source.orderLineKeysByReservation),
     receiptCommandIds: new Map(source.receiptCommandIds),
     receipts: cloneMap(source.receipts),
     reservations: cloneMap(source.reservations),
@@ -227,6 +232,32 @@ class MemoryInventoryTransaction implements InventoryTransaction {
     return reservationId === undefined
       ? null
       : this.getReservation(reservationId);
+  }
+
+  getReservationByOrderLineKey(
+    orderLineKey: string,
+  ): ReservationRecord | null {
+    const rank = (status: ReservationRecord["status"]): number =>
+      status === "not_shipped" || status === "partially_packed"
+        ? 0
+        : status === "packed" || status === "delivered"
+          ? 1
+          : 2;
+    const [match] = [...this.state.reservations.values()]
+      .filter(
+        (reservation) =>
+          reservation.poolId === this.poolId &&
+          this.state.orderLineKeysByReservation.get(
+            reservationKey(reservation.poolId, reservation.reservationId),
+          ) === orderLineKey,
+      )
+      .sort(
+        (left, right) =>
+          rank(left.status) - rank(right.status) ||
+          right.createdAt.localeCompare(left.createdAt) ||
+          left.reservationId.localeCompare(right.reservationId),
+      );
+    return match === undefined ? null : structuredClone(match);
   }
 
   getLocation(locationId: string): LocationRecord | null {
@@ -482,6 +513,7 @@ class MemoryInventoryTransaction implements InventoryTransaction {
       throw new Error("Reservation version drifted during commit.");
     }
     this.state.reservations.set(idKey, structuredClone(input.reservation));
+    this.state.orderLineKeysByReservation.set(idKey, input.orderLineKey);
     const lineKey = reservationOrderLineStoreKey(
       input.reservation.poolId,
       input.orderLineKey,
@@ -526,10 +558,15 @@ class MemoryInventoryTransaction implements InventoryTransaction {
       this.assertPool(entry.reservation.poolId);
       const key = reservationKey(entry.reservation.poolId, entry.reservation.reservationId);
       const current = this.state.reservations.get(key);
-      if (current === undefined || current.version !== entry.previous.version) {
+      if (entry.previous === null) {
+        if (current !== undefined) {
+          throw new Error("Reservation already exists.");
+        }
+      } else if (current === undefined || current.version !== entry.previous.version) {
         throw new Error("Reservation version drifted during commit.");
       }
       this.state.reservations.set(key, structuredClone(entry.reservation));
+      this.state.orderLineKeysByReservation.set(key, entry.orderLineKey);
       const lineKey = reservationOrderLineStoreKey(entry.reservation.poolId, entry.orderLineKey);
       if (entry.reservation.status === "not_shipped" ||
           entry.reservation.status === "partially_packed") {
@@ -608,6 +645,20 @@ export class MemoryInventoryStore implements InventoryStore {
     return sku === undefined ? null : structuredClone(sku);
   }
 
+  async listManagedSkus(
+    query: ListManagedSkusQuery,
+  ): Promise<readonly ManagedSkuRecord[]> {
+    await this.tail;
+    return [...this.state.managedSkus.values()]
+      .filter((sku) => sku.poolId === query.poolId)
+      .sort(
+        (left, right) =>
+          left.sku.localeCompare(right.sku) ||
+          left.inventorySkuId.localeCompare(right.inventorySkuId),
+      )
+      .map((sku) => structuredClone(sku));
+  }
+
   async readStockTransfer(
     query: ReadStockTransferInput,
   ): Promise<StockTransferRecord | null> {
@@ -637,6 +688,18 @@ export class MemoryInventoryStore implements InventoryStore {
         ? new Set(["created", "in_transit"])
         : new Set(["received", "canceled"]);
     const direction = query.view === "open" ? 1 : -1;
+    const snapshotUpdatedAt =
+      query.after?.snapshotUpdatedAt ??
+      [...this.state.transfers.values()]
+        .filter(
+          (transfer) =>
+            transfer.poolId === query.poolId && statuses.has(transfer.status),
+        )
+        .reduce(
+          (latest, transfer) =>
+            transfer.updatedAt > latest ? transfer.updatedAt : latest,
+          "",
+        );
     const rows = [...this.state.transfers.values()]
       .filter(
         (transfer) =>
@@ -680,6 +743,7 @@ export class MemoryInventoryStore implements InventoryStore {
             sortDate: transferSortDate(transfer) ?? "",
             updatedAt: transfer.updatedAt,
             transferId: transfer.transferId,
+            snapshotUpdatedAt,
           },
         };
       })
@@ -689,6 +753,9 @@ export class MemoryInventoryStore implements InventoryStore {
       .filter((row) => {
         if (query.after === undefined) {
           return true;
+        }
+        if (row.transfer.updatedAt > snapshotUpdatedAt) {
+          return false;
         }
         const compared =
           row.position.sortDate.localeCompare(query.after.sortDate) *

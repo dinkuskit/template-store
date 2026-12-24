@@ -3,7 +3,7 @@ import { createStoreHost } from "../../src/index.ts";
 import { CONTACT, openStore, ORIGIN, outside, pinned } from "./store.mjs";
 
 /*
- * The owner replaces the payment account while checkouts are open on the old one. Real EmDash 1.7.1, SQLite, workerd,
+ * The owner replaces the payment account while checkouts are open on the old one. Real EmDash 1.8.0, SQLite, workerd,
  * Commerce and Payments; every refusal here is a real plugin's. Every request a provider gets is kept with the account
  * whose key it carried, and searched for the old account's checkouts.
  */

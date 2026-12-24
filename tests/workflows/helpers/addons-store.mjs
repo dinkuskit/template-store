@@ -32,7 +32,8 @@ export const REAL_ADDONS = Boolean(taxDir && couponsDir);
 /** What the store's build would generate: EmDash's `virtual:emdash/*` modules read this store. */
 const store = globalThis.__addonsStore = { config: {}, entries: [] };
 const VIRTUAL = {
-  build: "export const buildTime = 0; export const devServer = false;",
+  build: "export const devServer = false;",
+  "build-time": "export const buildTime = 0;",
   config: "export default globalThis.__addonsStore.config;",
   dialect: "export const createDialect = (config) => globalThis.__addonsStore.createDialect(config); export const createRequestScopedDb = () => null; export const createCoalescingDialect = undefined; export const dialectType = 'sqlite';",
   "media-providers": "export const mediaProviders = [];",
@@ -200,6 +201,9 @@ export async function openStore({ mounts = [], installs = [] }) {
   process.env.EMDASH_SITE_URL = ORIGIN;
   process.env.EMDASH_ENCRYPTION_KEY = `emdash_enc_v1_${randomBytes(32).toString("base64url")}`;
   const stripe = fakeStripe();
+  const egress = await import("emdash/internal/egress/testing");
+  const priorTransport = egress.setDefaultHostTransport(egress.createFetchHostTransport());
+  const priorResolver = egress.setDefaultDnsResolver(async () => ["104.16.0.1"]);
   globalThis.fetch = async (input, init) => {
     const target = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     if (target.hostname === "127.0.0.1") return realFetch(input, init);
@@ -215,6 +219,8 @@ export async function openStore({ mounts = [], installs = [] }) {
     await runner?.terminateAll();
     await db?.destroy().catch(() => {});
     globalThis.fetch = realFetch;
+    egress.setDefaultHostTransport(priorTransport);
+    egress.setDefaultDnsResolver(priorResolver);
     for (const name of ["EMDASH_SITE_URL", "EMDASH_ENCRYPTION_KEY"]) {
       if (env[name] === undefined) delete process.env[name]; else process.env[name] = env[name];
     }

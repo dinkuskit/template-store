@@ -4,7 +4,7 @@ The store Worker's own code between the DinkusKit plugins on an EmDash store. Co
 each other; this package carries every message between them, over private plugin routes that refuse anyone signed in.
 
 **Status:** not published. This repository's store uses it ([how](../../docs/implementation/host-checkout.md)). Tested
-against real EmDash 1.7.1 with the npm Commerce and Payments and the pinned Ship, on SQLite and, as the built store, on D1
+against real EmDash 1.8.0 with the npm Commerce and Payments and the pinned Ship, on SQLite and, as the built store, on D1
 in local workerd. Stripe, Authorize.net and hosted Ship are stand-ins. Not run on a deployed Worker or production D1.
 
 ## Use it
@@ -110,7 +110,7 @@ These are host code, not Registry plugins:
 | Run in | EmDash's sandbox. Each has its own storage and settings, and EmDash gives it no way to call another plugin | The Worker, beside `startCheckout` and the schedule |
 | Hold | The store's data and rules | Nothing. They read Commerce's existing routes through the host |
 
-They are listed under `plugins` because EmDash 1.7.1 has no other way to add a tool to `/_emdash/api/mcp`: the endpoint
+They are listed under `plugins` because EmDash 1.8.0 has no other way to add a tool to `/_emdash/api/mcp`: the endpoint
 serves EmDash's own tools and `getEnabledPluginMcpTools()`, which reads only plugins. A sandboxed
 Registry plugin may declare tools too, but EmDash gives it no way to call another plugin, and Commerce's `orders` route
 is private. The owner decided in [#357](https://github.com/dinkuskit/template-store/pull/357) that the four tools live

@@ -7,7 +7,7 @@ const featureMap = readFileSync(resolve(root, "FEATURE_MAP.md"), "utf8");
 const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
 const expectedPins = {
   "@dinkuskit/inventory":
-    "github:dinkuskit/inventory#5889c7d59398376da51ac400d5c1f1214aba2c6b",
+    "github:dinkuskit/inventory#11c317bfd348e91d68cde932c0ab695df838d65c",
 };
 
 const failures = [];

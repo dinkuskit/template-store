@@ -6,7 +6,7 @@ import { CONTACT, openStore, outside, pinned, releasedStore } from "./store.mjs"
 
 /*
  * A store with orders, carts and encrypted settings from the last stable releases (Commerce 0.9.0, Payments 0.6.1) gets
- * the current plugins and the host, and is then started again with money on its way. Real EmDash 1.7.1, SQLite and workerd.
+ * the current plugins and the host, and is then started again with money on its way. Real EmDash 1.8.0, SQLite and workerd.
  */
 
 type Store = Awaited<ReturnType<typeof openStore>>;
