@@ -129,7 +129,10 @@ describe("/feeds/google-merchant.xml", () => {
   });
 
   it("links to the storefront root without credentials, path or query", async () => {
-    const site = new URL("https://merchant:secret-pass@shop.example.test:8443/nested/page?preview=1#top");
+    const site = new URL("https://shop.example.test:8443/nested/page?preview=1#top");
+    site.username = "example-user";
+    site.password = "example-password";
+    expect(site.href).toContain("example-user:example-password@");
     expect((await readChannel({ site }))[1]).toEqual(["link", "https://shop.example.test:8443/"]);
   });
 
