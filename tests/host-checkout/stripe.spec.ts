@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { chromium, expect, test, type Browser } from "@playwright/test";
 
 import { GUEST_CART_MAX_LINES } from "../../src/features/guest-cart/intent.js";
-import { COMMERCE, CONTACT, EMAIL, fillCheckout, fillContact, openStore, PAYMENTS, SITE, type Store } from "./store.js";
+import { COMMERCE, CONTACT, EMAIL, fillCheckout, fillContact, openStore, PAYMENTS, shown, SITE, type Store } from "./store.js";
 
 // Checkout with the owner's own Stripe key, on the built store (scripts/verify-host-checkout.mjs). The tests share one
 // store and run in order.
@@ -96,13 +96,14 @@ test("someone signed in to the store checks out like any other shopper", async (
   const form = { "content-type": "application/x-www-form-urlencoded" };
   const send = (path: string, body: Record<string, string>) => store.ask("POST", path, { jar, headers: form, body: String(new URLSearchParams(body)) });
   expect((await send("/cart/add", { id, quantity: "1" })).status).toBe(303);
+  let page = "";
   for (const path of ["/cart", "/checkout"]) {
-    const page = await store.ask("GET", path, { jar });
-    expect(page.text).not.toContain("Checkout is not available yet");
-    expect(page.text).toContain(path === "/cart" ? "data-guest-cart-proceed" : "data-guest-cart-checkout");
+    page = (await store.ask("GET", path, { jar })).text;
+    expect(page).not.toContain("Checkout is not available yet");
+    expect(page).toContain(path === "/cart" ? "data-guest-cart-proceed" : "data-guest-cart-checkout");
   }
   const calls = sessionCalls(), known = orderIds().length;
-  const started = await send("/checkout", CONTACT);
+  const started = await send("/checkout", { ...CONTACT, ...shown(page) });
   expect([started.status, started.headers.get("location"), sessionCalls()]).toEqual([303, String(lastSession().url), calls + 1]);
   store.stripe.pay();
   expect((await store.ask("GET", "/checkout/success", { jar })).text).toContain('data-guest-checkout-return-state="paid"');
@@ -141,6 +142,77 @@ test("another tab never turns an open or finished payment into something else", 
   await context.close();
 });
 
+test("a checkout form left open buys nothing the shopper wasn't shown, not even for $0", async ({}, info) => {
+  const mug = (await store.ask("GET", "/products/camp-mug")).text.match(/name="id" value="([^"]+)"/)![1]!;
+  const free = async (slug: string, title: string) => ({ id: (await store.product(slug, title, "0")).catalogItemId, title });
+  const items = { mug: { id: mug, title: "Camp mug" }, east: await free("east-map", "East trail map"), west: await free("west-map", "West trail map") };
+  type Item = keyof typeof items;
+  const titles = (some: Item[]) => some.map((item) => items[item].title).sort();
+  const changes: Array<{ name: string; before: Item[]; remove: Item; add?: Item; after: Item[]; subtotal: string }> = [
+    { name: "paid-item-removed", before: ["east", "mug"], remove: "mug", after: ["east"], subtotal: "$25.00" },
+    { name: "free-item-swapped", before: ["east"], remove: "east", add: "west", after: ["west"], subtotal: "$0.00" },
+  ];
+  for (const { name, before, remove, add, after, subtotal } of changes) {
+    // Script off: a plain form, which nothing draws again by itself.
+    const context = await store.shopper(browser, info, { javaScriptEnabled: false }), page = await context.newPage(), other = await context.newPage();
+    const put = (item: Item) => store.send(context, "POST", "/cart/add", new URLSearchParams({ id: items[item].id, quantity: "1" }));
+    // Commerce keeps a cart's lines by item id, so their order says nothing.
+    const sees = async (expected: Item[], total: string) => {
+      await expect.poll(async () => (await page.locator("[data-guest-cart-line] h2").allTextContents()).sort()).toEqual(titles(expected));
+      await expect(page.locator("[data-guest-cart-subtotal-amount]")).toHaveText(total);
+    };
+    for (const item of before) await put(item);
+    await page.goto("/checkout");
+    const pay = await fillContact(page);
+    await sees(before, subtotal);
+
+    if (add) await put(add);
+    await other.goto("/cart");
+    await other.locator(`[data-guest-cart-remove="${items[remove].id}"]`).click();
+    await expect(other.locator("[data-guest-cart-line] h2")).toHaveText(titles(after));
+    await sees(before, subtotal);
+
+    const known = orderIds().length, pages = sessionCalls();
+    // By key: with script off, Playwright's click waits half a minute more after a form that was refused.
+    await pay.focus();
+    const [answer] = await Promise.all([page.waitForResponse((response) => response.request().method() === "POST"), page.keyboard.press("Enter")]);
+    expect(answer.status()).toBe(422);
+    await expect(page.locator("[data-checkout-validation-summary]")).toHaveText("Your cart or a price changed since you opened this page. Check your items and total, then continue.");
+    await sees(after, "$0.00");
+    expect([orderIds().length, sessionCalls()]).toEqual([known, pages]);
+    await page.screenshot({ path: `runs/host-checkout/${info.project.name}-changed-${name}.png`, fullPage: true });
+
+    // What was typed is still there, so another look is all it takes.
+    await expect(page.locator("[data-guest-cart-email]")).toHaveValue(CONTACT.email);
+    await expect(page.locator("[data-guest-cart-billing-line1]")).toHaveValue(CONTACT["billing[line1]"]);
+    await expect(page.locator("[data-guest-cart-billing-country]")).toHaveValue("US");
+    await page.locator("[data-guest-cart-checkout]").click();
+    await expect(page.locator("[data-guest-checkout-return]")).toHaveAttribute("data-guest-checkout-return-state", "paid");
+    await expect(page.locator("[data-guest-checkout-item]")).toHaveCount(after.length);
+    await expect(page.locator("[data-guest-checkout-order]")).toContainText(titles(after)[0]!);
+    expect([orderIds().length, sessionCalls()]).toEqual([known + 1, pages]);
+    await context.close();
+  }
+});
+
+test("a cart that costs more by now is shown again before Stripe is asked", async ({}, info) => {
+  const context = await store.shopper(browser, info), page = await context.newPage(), other = await context.newPage();
+  const pay = await fillCheckout(page, "camp-mug"), pages = sessionCalls();
+  await other.goto("/cart");
+  await other.locator("[data-guest-cart-qty]").fill("3");
+  await other.locator("[data-guest-cart-update]").click();
+  await expect(other.locator("[data-guest-cart-subtotal-amount]")).toHaveText("$75.00");
+  await expect(page.locator("[data-guest-cart-subtotal-amount]")).toHaveText("$25.00");
+  await pay.click();
+  await expect(page.locator("[data-checkout-validation-summary]")).toContainText("Your cart or a price changed");
+  await expect(page.locator("[data-guest-cart-subtotal-amount]")).toHaveText("$75.00");
+  expect(sessionCalls()).toBe(pages);
+  await page.locator("[data-guest-cart-checkout]").click();
+  await expect(page.locator("[data-provider-page=stripe]")).toBeVisible();
+  expect(lastSession()).toMatchObject({ amount_total: 7500 });
+  await context.close();
+});
+
 test("a shopper who closes the tab is still paid for, by the timer alone", async ({}, info) => {
   const context = await store.shopper(browser, info), page = await context.newPage();
   await (await fillCheckout(page, "camp-mug")).click();
@@ -161,7 +233,7 @@ test("a shopper who comes back unpaid goes on to the same payment page, and a pa
   const context = await store.shopper(browser, info, { javaScriptEnabled: false }), page = await context.newPage();
   const cart = (await store.ask("GET", "/products/camp-mug")).text.match(/name="id" value="([^"]+)"/)![1]!;
   await store.send(context, "POST", "/cart/add", new URLSearchParams({ id: cart, quantity: "2" }));
-  const start = (extra = {}) => store.send(context, "POST", "/checkout", new URLSearchParams({ ...CONTACT, ...extra }));
+  const start = (extra = {}) => store.checkout(context, extra);
   const cartRecord = () => store.rows("checkout_carts").at(-1)! as { news?: boolean };
   expect((await start()).status).toBe(303);
   // The news box was left alone (commerce-abandoned-cart-email-20261122).
@@ -262,7 +334,7 @@ test("a full cart of long-named choices goes to Stripe, and an order with nothin
     const saved = await store.send(context, "POST", "/cart/update.js", { version: cart.version, lines: ids.map((catalogItemId) => ({ catalogItemId, quantity: 1 })) });
     expect(saved.json.cart.lines).toHaveLength(ids.length);
     const before = sessionCalls(), known = orderIds().length;
-    const checkout = await store.send(context, "POST", "/checkout", new URLSearchParams(CONTACT));
+    const checkout = await store.checkout(context);
     expect([checkout.status, sessionCalls() - before]).toEqual([303, free ? 0 : 1]);
     expect(checkout.headers.get("location")).toBe(free ? "/checkout/success" : String(lastSession().url));
     if (!free) store.stripe.pay();
@@ -294,10 +366,10 @@ test("the agents' tools stay off until the owner turns them on, and read orders 
 });
 
 test("Commerce's news of a paid order reaches Email, and no sender is missing", async () => {
-  // Commerce gives its news out a minute after the order.
+  // Commerce gives its news out a minute after the order. Email keeps the order's number; its id goes once the email is sent.
   await expect(async () => {
     await store.minute();
-    expect(JSON.stringify(store.rows("emails", EMAIL))).toContain(orderIds()[0]);
+    expect(JSON.stringify(store.rows("emails", EMAIL))).toContain(`Order #${store.orders()[0]!.number} confirmed`);
   }).toPass({ timeout: 120_000, intervals: [5_000] });
   expect((await health(store.owner)).json).toMatchObject({ checkoutOpen: true, warnings: [], banners: [] });
   expect(store.logs.filter((line) => line.includes("SENDER_MISSING"))).toEqual([]);

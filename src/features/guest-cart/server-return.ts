@@ -1,9 +1,8 @@
 import { readCommerceCatalogSnapshots } from "../commerce-catalog/index.js";
 import { projectGuestCartCatalogSnapshots } from "./present.js";
-import { storeHost } from "../store-host/index.js";
 import { FORM_ENDED, LEFT_BEHIND } from "./host-checkout.js";
 import { confirmedOrderView, type ConfirmedOrderView } from "./order-view.js";
-import { cartKeyId, isPlayground, readCartKey, readServerCart, writeCartCookies, type ServerCartContext } from "./server-cart.js";
+import { cartKeyId, isPlayground, readCartKey, readServerCart, settleCart, writeCartCookies, type ServerCartContext } from "./server-cart.js";
 
 /** How many times the confirming page reloads itself before it stops and says so. */
 export const CONFIRMING_MAX_CHECKS = 10;
@@ -54,7 +53,7 @@ const NOT_PAID: CheckoutReturn = { kind: "not-paid", redirect: "/checkout?cart_e
 async function settle(ctx: ServerCartContext): Promise<CheckoutReturn | null> {
   const cartKey = readCartKey(ctx.cookies);
   if (!cartKey) return null;
-  const settled = await storeHost.settleCheckout({ cartKey });
+  const settled = await settleCart(ctx, cartKey);
   switch (settled.status) {
     case "unpaid": return ctx.url.searchParams.get(FORM_ENDED) === settled.orderId ? formEnded(settled.orderId) : { kind: "unpaid" };
     // Without an order nothing was under way in this cart, or it ended earlier: the cart below knows which.

@@ -10,8 +10,8 @@ import { playgroundCheckoutConfigured, playgroundEnvOf } from "../../features/pl
 import { isDemoCatalogProfile } from "../../features/playground/demo-products.js";
 import { PLAYGROUND_FLAT_RATE_SHIPPING } from "../../features/playground/flat-rate-shipping.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../../features/store-shell/checkout-copy.js";
-import { loadGuestCheckoutSsrData, loadServerCartPage } from "../../features/guest-cart/server-view.js";
-import { cartErrorText, checkoutStartError, readBoundedForm, readContactForm, sameStoreRequest, seeOther, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
+import { loadGuestCheckoutSsrData, loadServerCartPage, reviewError } from "../../features/guest-cart/server-view.js";
+import { cartErrorText, checkoutStartError, readBoundedForm, readContactForm, releaseUnpaidCoupons, sameStoreRequest, seeOther, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
 import { COUPONS_OFF, blockCouponPay, checkCoupons, couponBoxOn, redrawCouponsAfterStop, type CouponBox } from "../../features/coupons/checkout.js";
 import { readCouponForm } from "../../features/coupons/index.js";
 import { TAX_UNAVAILABLE, checkTax } from "../../features/tax/index.js";
@@ -63,6 +63,12 @@ if (Astro.request.method === "POST") {
   const held = page.continuePayment;
   const otherCart = form?.has("cart") && form.get("cart") !== page.cartId;
   const read = form && !held && !otherCart && intent !== "continue" ? readContactForm(form, page.view.needsDelivery, contactRequirements.phoneMode) : null;
+  // An earlier checkout of this browser may be over by now. The codes it held go back first, or they would count
+  // against this one.
+  if (read) await releaseUnpaidCoupons(cartContext);
+  // What the shopper was shown when they filled in this form. The page drawn below shows the cart as it is now.
+  const reviewToken = String(form?.get("reviewToken") ?? "");
+  const unreviewed = reviewError(page, reviewToken);
   let cartReloaded = false;
   if (form && intent === "continue") {
     const next = await continueServerCheckout(cartContext);
@@ -78,8 +84,13 @@ if (Astro.request.method === "POST") {
     const email = read?.values.email ?? "";
     coupons = (await checkCoupons(cartContext, page, typed.codes, /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) ? email : undefined, false)).box;
     values = read?.values ?? null;
+    // Nothing starts here, but the next Pay comes from the page drawn now: a changed cart is said at once.
+    if (unreviewed && page.reviewToken) error = { field: null, message: unreviewed };
   } else if (!read) {
     error = { field: null, message: "Checkout could not start. Try again." };
+  } else if (unreviewed) {
+    values = read.values;
+    error = { field: null, message: unreviewed };
   } else if (read.error) {
     values = read.values;
     error = read.error;
@@ -104,12 +115,15 @@ if (Astro.request.method === "POST") {
       // it goes to Commerce beside the coupon's answer, and a Tax that does not answer stops checkout, so no order is
       // ever paid without the tax it owes. Tax is asked first, so a checkout it stops holds no coupon use.
       const tax = await checkTax(cartContext, page, read.contact);
-      // Each code is checked again and holds a use for this cart; a code refused now stops here, so the shopper sees why.
+      // Each code is checked again and holds a use for this Pay; a code refused now stops here, so the shopper sees why.
       const checked = typed && tax.kind !== "unavailable" ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true) : null;
       if (checked) coupons = checked.box;
       const started = tax.kind === "unavailable" || (checked && !checked.ok)
         ? null
-        : await startServerCheckout(cartContext, read.contact, read.news, [...(checked?.answer ? [checked.answer] : []), ...(tax.kind === "answer" ? [tax.answer] : [])]);
+        : await startServerCheckout(cartContext, read.contact, {
+          reviewToken, held: checked?.held ?? null, news: read.news,
+          addons: [...(checked?.answer ? [checked.answer] : []), ...(tax.kind === "answer" ? [tax.answer] : [])],
+        });
       if (!started) {
         values = read.values;
         error = { field: null, message: tax.kind === "unavailable" ? TAX_UNAVAILABLE : coupons.message ?? "Check your discount codes, then continue." };

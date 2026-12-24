@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test, { after, before, beforeEach } from "node:test";
 
-import { CART_COOKIE, CODE, COUPONS, couponsPlugin, openStore, REAL_ADDONS, TAX, taxPlugin } from "./helpers/addons-store.mjs";
+import { CART_COOKIE, CODE, COUPONS, couponsPlugin, HOLD_COOKIE, openStore, REAL_ADDONS, TAX, taxPlugin } from "./helpers/addons-store.mjs";
 
 let store;
 before(async () => { store = await openStore({ mounts: [taxPlugin, couponsPlugin] }); });
@@ -39,21 +39,21 @@ test("a refused or revoked cart changes nothing in Coupons", async () => {
   const owner = await store.shopper();
   assert.equal((await store.holdCodes(owner, [CODE])).ok, true, "the same calls hold a use for a cart Commerce accepts");
   assert.equal(await store.holds(), 1);
-  const key = owner.cookies.get(CART_COOKIE).value;
+  const key = owner.cookies.get(CART_COOKIE).value, hold = owner.cookies.get(HOLD_COOKIE).value;
   const kept = await store.addonRows();
 
   const zeroCouponCalls = async (ctx, why) => {
     store.forget();
     assert.equal((await store.pay(ctx)).started, null, why);
-    // Past Tax too: with a code it would hold a use, and with none it would give back the cart's hold.
+    // Past Tax too: it would hold a use, and give back the hold the owner's browser remembers.
     assert.equal((await store.holdCodes(ctx, [CODE])).ok, false, why);
-    await store.holdCodes(ctx, []);
+    await store.giveBack(ctx);
     assert.deepEqual(store.addonRan(), [], why);
     assert.deepEqual(store.charged, [], why);
     assert.deepEqual(await store.addonRows(), kept, why);
   };
-  await zeroCouponCalls(store.visitor(`${key.split(".")[0]}.${"0".repeat(64)}`), "the owner's cart with a wrong secret");
-  await zeroCouponCalls(store.visitor("no-such-cart.secret"), "a key Commerce never made");
+  await zeroCouponCalls(store.visitor(`${key.split(".")[0]}.${"0".repeat(64)}`, hold), "the owner's cart and hold with a wrong secret");
+  await zeroCouponCalls(store.visitor("no-such-cart.secret", "no-such-cart.hold"), "a key Commerce never made");
   await store.expireCart(owner);
   await zeroCouponCalls(owner, "the owner's own key, once Commerce ends it");
 });
@@ -75,12 +75,12 @@ test("a mount whose row is off, or belongs to a deactivated Registry install, is
     const { tax, started } = await store.pay(ctx);
     assert.deepEqual([tax, started], [{ kind: "unavailable" }, null], "the config says the store charges tax, so checkout waits");
     assert.equal((await store.holdCodes(ctx, [CODE])).ok, false, why);
-    await store.holdCodes(ctx, []);
+    await store.giveBack(ctx);
     assert.deepEqual(store.addonRan(), [], why);
     assert.deepEqual(store.charged, [], why);
     assert.deepEqual(await store.addonRows(), kept, why);
   }
   await mountsOn();
   assert.equal((await store.pay(ctx)).started.ok, true, "and works again once its row is back");
-  assert.deepEqual(store.addonRan(), ["tax answer", "coupons hold"]);
+  assert.deepEqual(store.addonRan(), ["coupons release", "tax answer", "coupons hold"], "first giving back what no payment came of");
 });

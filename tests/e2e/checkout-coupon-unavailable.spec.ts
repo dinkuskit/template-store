@@ -65,10 +65,11 @@ test("checkout keeps an applied code, unchecked with its Remove control, when Co
   expect(added.ok()).toBe(true);
   await shopper.goto("/checkout");
   const origin = new URL(shopper.url()).origin;
+  const contact = { ...CONTACT, reviewToken: await shopper.locator("input[name=reviewToken]").inputValue() };
 
   // Pay with an already-applied code while Coupons is unavailable: 422 on /checkout, contact and code kept.
   const blocked = await shopper.request.post("/checkout", {
-    form: { ...CONTACT, coupon: "FIELD25" },
+    form: { ...contact, coupon: "FIELD25" },
     headers: { origin },
     maxRedirects: 0,
   });
@@ -91,7 +92,7 @@ test("checkout keeps an applied code, unchecked with its Remove control, when Co
 
   // Explicitly removing the unchecked code clears it and starts nothing.
   const removed = await shopper.request.post("/checkout", {
-    form: { ...CONTACT, coupon: "FIELD25", couponRemove: "FIELD25" },
+    form: { ...contact, coupon: "FIELD25", couponRemove: "FIELD25" },
     headers: { origin },
     maxRedirects: 0,
   });
@@ -103,7 +104,7 @@ test("checkout keeps an applied code, unchecked with its Remove control, when Co
 
   // With no code left, Pay behaves exactly as before.
   const nocode = await shopper.request.post("/checkout", {
-    form: { ...CONTACT },
+    form: contact,
     headers: { origin },
     maxRedirects: 0,
   });

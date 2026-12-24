@@ -623,7 +623,7 @@ test("storefront product and checkout expose accessible live regions, sale price
 
     // A refused checkout POST renders the validation summary jump link and invalid-field ARIA wiring.
     const invalid = await shopper.request.post("/checkout", {
-      form: { email: "" },
+      form: { email: "", reviewToken: await shopper.locator("input[name=reviewToken]").inputValue() },
       headers: { origin: new URL(testInfo.project.use.baseURL!).origin },
     });
     expect(invalid.status()).toBe(422);
