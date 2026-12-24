@@ -13,10 +13,12 @@ import {
   type GuestCheckoutProjection,
 } from "./checkout-protocol.js";
 import { canDispatchInstalledGuestCheckout, readInstalledCheckoutReadiness } from "./checkout-admission.js";
+import { readCommerceCatalogSnapshots } from "../commerce-catalog/index.js";
 import { releaseCoupons, withStoreRuntime, type AddonAnswer } from "../coupons/index.js";
 import { storeHost } from "../store-host/index.js";
 import type { TaxAnswer } from "../tax/index.js";
 import { GUEST_CART_MAX_LINES, GUEST_CART_MAX_QUANTITY } from "./intent.js";
+import { lineBlockReason } from "./present.js";
 import { playgroundSession } from "../playground/contract.js";
 import { checkoutLimited, playgroundCheckoutConfigured, visitorIp } from "../playground-checkout/index.js";
 import { withCheckoutVisitor } from "../playground-checkout/payments-port.js";
@@ -48,6 +50,11 @@ const MAX_PREPARE_RESPONSE_BYTES = 64 * 1024;
 // Cart reads and writes can also return that checkout (including retry/replay), unlike prepare.
 const MAX_CHECKOUT_RESPONSE_BYTES = MAX_PREPARE_RESPONSE_BYTES + GUEST_CART_MAX_LINES * 24 * 1024;
 const CAPABILITY = /^[A-Za-z0-9._~-]{1,256}\.[A-Za-z0-9._~-]{1,256}$/u;
+/** The stop link's key, kept apart from the cart's until the shopper confirms. Only the cart's own pages get it. */
+export const CART_STOP_COOKIE = "dk_cart_stop";
+const CART_STOP_COOKIE_SECONDS = 3_600;
+/** The cart link this browser last opened, and with which items (linkTag). Only the link's own address gets it. */
+export const CART_LINK_COOKIE = "dk_cart_link";
 
 export type ServerCartLine = Readonly<{ catalogItemId: string; quantity: number }>;
 export type ServerCart = Readonly<{
@@ -90,7 +97,8 @@ export const CART_ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
   NO_CART: "Your cart is empty.",
   NOT_PAID: "Your payment was not completed. Your items are still in your cart.",
   STOP_EXPIRED: "That link has expired, so cart reminder emails could not be stopped here. Contact the store to stop them.",
-  STOP_LINK: "Nothing was stopped: this browser now holds a different cart. Open the stop link in the email again.",
+  STOP_LINK: "Nothing was stopped. Open the stop link in the email again.",
+  LEFT_OUT: "Items that are sold out or no longer for sale were left out of your cart.",
   RATE_LIMITED: "Too many test checkouts from here. Try again in about 10 minutes.",
   PAYMENTS_UNAVAILABLE: "Checkout is not available yet.",
   CHECKOUT_PENDING: "Checkout could not start just now. Try again in a minute.",
@@ -613,7 +621,8 @@ export async function changeServerCart(
       ...(options.key ? { key: options.key } : {}),
     }, key);
     if (answer.ok && answer.cart) {
-      writeCartCookies(ctx, null, answer.cart.itemCount);
+      // Commerce keeps the cart 30 days from this change, so its key lasts as long.
+      writeCartCookies(ctx, key, answer.cart.itemCount);
       return { ok: true, cart: answer.cart, checkout: answer.checkout };
     }
     if (!answer.ok && answer.code === "CONTENTION" && options.version === undefined && tries === 0) continue;
@@ -753,16 +762,68 @@ export async function startPlaygroundCheckout(
 }
 
 /**
- * The abandoned cart email's link, /cart/c/<id>?key=<secret>: a fresh key Commerce made for the shopper's cart. It
- * becomes this browser's cart key when Commerce accepts it (commerce-abandoned-cart-email-20261122).
+ * A cart link, /cart/c/<id>?key=<secret>: the abandoned cart email's (commerce-abandoned-cart-email-20261122), or an
+ * agent's for its own cart (agents.md). The link keeps its key, and the cart's items open in a cart with a key of this
+ * browser's own. A browser that has those items, or opened the link before, keeps what it has until the linked cart's
+ * items change. So does one whose own payment is open, and one whose link has nothing left to buy. Answers what the
+ * cart page has to say about it, if anything: a CART_ERROR_TEXT code.
  */
-export async function pickUpServerCart(ctx: ServerCartContext, id: string, secret: string): Promise<boolean> {
+export async function pickUpServerCart(ctx: ServerCartContext, id: string, secret: string): Promise<string | null> {
+  const lines = (await readLinkedCart(ctx, `${id}.${secret}`))?.cart?.lines;
+  if (!lines?.length) return null;
+  const tag = await linkTag(id, lines), held = readCartKey(ctx.cookies);
+  const mine = held ? await callCommerce(ctx, "cart", {}, held) : null;
+  if (mine?.ok) {
+    if (JSON.stringify(mine.cart?.lines) === JSON.stringify(lines) || ctx.cookies.get(CART_LINK_COOKIE)?.value === tag) return null;
+    // The shopper comes back from an open payment to the order behind this key.
+    if (mine.checkout.attemptId !== null && mine.checkout.state !== "paid" && mine.checkout.state !== "released-retry") return "CHECKOUT_FROZEN";
+  } else if (mine && mine.code !== "CAPABILITY_DENIED" && !mine.playgroundBindingDenied) {
+    // A cart that can't be read just now may still be the shopper's.
+    return mine.code;
+  }
+  const own = await newCartKey(ctx);
+  if (!own) return "UNAVAILABLE";
+  const save = (wanted: readonly ServerCartLine[]) => callCommerce(ctx, "cart", { version: null, lines: wanted.map(lineForCommerce) }, own);
+  let copy = await save(lines);
+  // Commerce refuses the whole cart for one item it no longer sells; the others open without it.
+  const leftOut = !copy.ok && copy.code === "PRODUCT_UNAVAILABLE";
+  if (leftOut) {
+    const forSale = await linesForSale(ctx, lines);
+    if (!forSale) return "UNAVAILABLE";
+    if (!forSale.length) return "LEFT_OUT";
+    copy = await save(forSale);
+  }
+  if (!copy.ok || !copy.cart) return copy.ok ? "UNAVAILABLE" : copy.code;
+  writeCartCookies(ctx, own, copy.cart.itemCount);
+  ctx.cookies.set(CART_LINK_COOKIE, tag, { path: "/cart/c", sameSite: "lax", secure: secureCookies(ctx), httpOnly: true, maxAge: CART_COOKIE_SECONDS });
+  return leftOut ? "LEFT_OUT" : null;
+}
+
+/** Names a cart link by its items. The linked cart's version won't do: its own checkout moves that too. */
+async function linkTag(id: string, lines: readonly ServerCartLine[]): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([id, lines])));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** The lines the cart page would let the shopper buy, or null when the catalog can't be read. */
+async function linesForSale(ctx: ServerCartContext, lines: readonly ServerCartLine[]): Promise<readonly ServerCartLine[] | null> {
+  const snapshots = await readCommerceCatalogSnapshots(lines.map((line) => line.catalogItemId), { runtime: ctx.locals.emdash as never, request: ctx.request })
+    .catch(() => null);
+  const forSale = new Set(snapshots?.filter((snapshot) => lineBlockReason(snapshot).sellable).map((snapshot) => snapshot.id));
+  return snapshots && lines.filter((line) => forSale.has(line.catalogItemId));
+}
+
+/** The same link with `&stop=1`: its key waits for the shopper's confirmation, and this browser's cart stays as it is. */
+export async function keepStopLink(ctx: ServerCartContext, id: string, secret: string): Promise<boolean> {
   const key = `${id}.${secret}`;
-  if (!CAPABILITY.test(key)) return false;
-  const answer = await callCommerce(ctx, "cart", {}, key);
-  if (!answer.ok) return false;
-  writeCartCookies(ctx, key, answer.cart?.itemCount ?? 0);
+  if (!await readLinkedCart(ctx, key)) return false;
+  ctx.cookies.set(CART_STOP_COOKIE, key, { path: "/cart", sameSite: "lax", secure: secureCookies(ctx), httpOnly: true, maxAge: CART_STOP_COOKIE_SECONDS });
   return true;
+}
+
+async function readLinkedCart(ctx: ServerCartContext, key: string) {
+  const answer = CAPABILITY.test(key) ? await callCommerce(ctx, "cart", {}, key) : null;
+  return answer?.ok ? answer : null;
 }
 
 /** A cart key's public half, as the stop link names its cart; never the secret. */
@@ -773,12 +834,12 @@ export function cartKeyId(value: string | null | undefined): string | null {
 
 /**
  * The email's stop link, once the shopper confirms: no more cart reminder emails to that checkout's email. The
- * confirmation names the cart its link opened; when another link has since replaced this browser's cart, nothing
- * is stopped ("STOP_LINK"). Commerce refusing the key is "STOP_EXPIRED".
+ * confirmation names the cart its link opened; when another stop link was opened since, or this one an hour ago,
+ * nothing is stopped ("STOP_LINK"). Commerce refusing the key is "STOP_EXPIRED".
  */
 export async function stopCartEmails(ctx: ServerCartContext, cartId: string | null): Promise<"STOPPED" | "STOP_LINK" | "STOP_EXPIRED"> {
-  const key = readCartKey(ctx.cookies);
-  if (!key || !cartId || cartKeyId(key) !== cartId) return "STOP_LINK";
+  const key = ctx.cookies.get(CART_STOP_COOKIE)?.value ?? "";
+  if (!CAPABILITY.test(key) || !cartId || cartKeyId(key) !== cartId) return "STOP_LINK";
   return (await callCommerce(ctx, "cart", { stop: true }, key)).ok ? "STOPPED" : "STOP_EXPIRED";
 }
 

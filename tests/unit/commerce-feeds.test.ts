@@ -432,7 +432,10 @@ describe("installed Commerce feed facts", () => {
     expect(agentsMd).toMatch(/https?:\/\/[^/`]+\/cart\/c\/<capabilityId>\?key=<secret>/u);
     expect(agentsMd).toContain("released-retry");
     expect(agentsMd).toContain("Pre-Start Checkout DOM Estimate Attributes");
-    expect(agentsMd).toContain("exclusively from Commerce's authoritative frozen `data.checkout.pricing.finalTotal.minor`");
+    expect(agentsMd).toContain("exclusively from the total on the payment page, which Commerce freezes when checkout starts");
+    // The handed-over items open in a cart of that browser's own, so the agent's token follows neither its total nor its order.
+    expect(agentsMd).toContain("Read the Total, Status & Receipt in That Browser");
+    expect(agentsMd).not.toContain("data.checkout");
   });
 
   it("uses the current EmDash site title in the agent catalog and discovery guides", async () => {

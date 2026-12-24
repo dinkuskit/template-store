@@ -15,6 +15,8 @@ import {
 import {
   CART_COOKIE,
   CART_COUNT_COOKIE,
+  CART_LINK_COOKIE,
+  CART_STOP_COOKIE,
   addToServerCart,
   changeServerCart,
   cartJson,
@@ -45,8 +47,11 @@ import { PLAYGROUND_COOKIE_NAME } from "../../src/features/playground/contract.j
 type Line = { catalogItemId: string; quantity: number };
 type Attempt = { attemptId: string; state: "pending" | "paid" | "recoverable-failure" | "released-retry"; redirectUrl: string | null; order?: Record<string, unknown> };
 
-/** A stand-in for Commerce's public guest routes: prepare, cart (read or versioned replace) and start. */
-function fakeCommerce(options: { requirePhoneNumber?: boolean } = {}) {
+/**
+ * A stand-in for Commerce's public guest routes: prepare, cart (read or versioned replace) and start. With `catalog`
+ * it also answers what an item is, and only item_gone is sold out.
+ */
+function fakeCommerce(options: { requirePhoneNumber?: boolean; catalog?: boolean } = {}) {
   const carts = new Map<string, { lines: Line[]; version: string | null; writes: number; attempt?: Attempt }>();
   const calls: { route: string; body: Record<string, unknown>; key: string | null }[] = [];
   let next = 0;
@@ -79,6 +84,10 @@ function fakeCommerce(options: { requirePhoneNumber?: boolean } = {}) {
   };
   const refuse = (code: string) => ({ success: true, data: { ok: false, error: { code, message: code } } });
   const dispatch = async (pluginId: string, method: string, path: string, request: Request) => {
+    if (options.catalog && path === "catalog/public/item") {
+      const id = new URL(request.url).searchParams.get("itemId")!, sellable = id !== "item_gone";
+      return { success: true, data: { id, name: id, sku: id, price: { currency: "USD", minor: "1500" }, availability: { status: sellable ? "in-stock" : "out-of-stock", sellable, listable: true } } };
+    }
     if (!path.startsWith("checkout/guest/")) return { success: false, error: { code: "NOT_FOUND", message: "not found" } };
     expect(pluginId).toBe(COMMERCE_REGISTRY_RUNTIME_ID);
     expect(method).toBe("POST");
@@ -109,7 +118,8 @@ function fakeCommerce(options: { requirePhoneNumber?: boolean } = {}) {
         merged.set(itemId, (merged.get(itemId) ?? 0) + line.quantity);
       }
       cart.lines = [...merged].map(([catalogItemId, quantity]) => ({ catalogItemId, quantity })).sort((a, b) => a.catalogItemId.localeCompare(b.catalogItemId));
-      cart.version = `v${++cart.writes}`;
+      // As in Commerce, no two carts ever share a version.
+      cart.version = `${id === "cap1" ? "" : `${id}-`}v${++cart.writes}`;
       return ok(id);
     }
     if (route === "start") {
@@ -119,7 +129,7 @@ function fakeCommerce(options: { requirePhoneNumber?: boolean } = {}) {
     }
     return refuse("UNAVAILABLE");
   };
-  return { carts, calls, dispatch };
+  return { carts, calls, dispatch, catalog: options.catalog ?? false };
 }
 
 function fakeCookies(initial: Record<string, string> = {}) {
@@ -143,7 +153,8 @@ function context(commerce: ReturnType<typeof fakeCommerce>, jar = fakeCookies(),
         handlePublicPluginApiRoute: commerce.dispatch,
         getRuntimePluginSettingsSchema: () => ({}),
         getPluginRouteMeta: (_id: string, path: string) =>
-          SUPPORTED_GUEST_CHECKOUT_ROUTES.includes(path as never) ? { public: true, methods: ["POST"] } : null,
+          SUPPORTED_GUEST_CHECKOUT_ROUTES.includes(path as never) ? { public: true, methods: ["POST"] }
+            : commerce.catalog && path === "catalog/public/item" ? { public: true, methods: ["GET"] } : null,
       },
     } as unknown as App.Locals,
     request: new Request(url, init),
@@ -189,6 +200,15 @@ describe("server cart", () => {
       .toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
     expect(commerce.calls.map(call => call.route)).toEqual(["prepare"]);
     expect(ctx.jar.set).toHaveLength(0);
+  });
+
+  it("renews the cart key's 30 days with every saved change", async () => {
+    const commerce = fakeCommerce();
+    const jar = fakeCookies();
+    await addToServerCart(context(commerce, jar), { catalogItemId: "item_hat", quantity: 1 });
+    jar.set.length = 0;
+    await setServerCartQuantity(context(commerce, jar), "item_hat", 2);
+    expect(jar.set.find((entry) => entry.name === CART_COOKIE)).toMatchObject({ value: "cap1.secret", options: { httpOnly: true, secure: true, maxAge: 30 * 86_400 } });
   });
 
   it("adds to, changes and removes from the same cart, quoting what it read", async () => {
@@ -813,18 +833,131 @@ describe("abandoned cart email links (commerce-abandoned-cart-email-20261122)", 
     return { ...ctx, params: { id } } as never;
   }
 
-  it("makes the email's cart this browser's cart and opens it", async () => {
+  it("opens the email's items in a cart of this browser's own", async () => {
     const commerce = fakeCommerce();
     await addToServerCart(context(commerce, fakeCookies()), { catalogItemId: "item_hat", quantity: 2 });
     const jar = fakeCookies({ [CART_COOKIE]: "other.secret" });
     const picked = await getPickUp(getContext(commerce, jar, "/cart/c/cap1?key=secret", "cap1"));
     expect(picked.status).toBe(303);
     expect(picked.headers.get("location")).toBe("/cart");
-    expect(jar.jar.get(CART_COOKIE)).toBe("cap1.secret");
+    // The email keeps its key; this browser gets one of its own.
+    expect(jar.jar.get(CART_COOKIE)).toBe("cap2.secret");
+    expect(jar.set.filter((cookie) => cookie.value.includes("cap1"))).toEqual([]);
     expect(jar.set.find((cookie) => cookie.name === CART_COOKIE)?.options).toMatchObject({ httpOnly: true, sameSite: "lax", path: "/" });
     expect(jar.jar.get(CART_COUNT_COOKIE)).toBe("2");
-    const stop = await getPickUp(getContext(commerce, fakeCookies(), "/cart/c/cap1?key=secret&stop=1", "cap1"));
-    expect(stop.headers.get("location")).toBe("/cart?stop=cap1");
+    expect(commerce.carts.get("cap2")!.lines).toEqual([{ catalogItemId: "item_hat", quantity: 2 }]);
+    await addToServerCart(context(commerce, jar), { catalogItemId: "item_cap", quantity: 1 });
+    expect(commerce.carts.get("cap1")!.lines).toEqual([{ catalogItemId: "item_hat", quantity: 2 }]);
+  });
+
+  it("keeps what this browser has when the link is opened again, until the linked cart changes", async () => {
+    const commerce = fakeCommerce();
+    const other = fakeCookies(), jar = fakeCookies();
+    await addToServerCart(context(commerce, other), { catalogItemId: "item_hat", quantity: 1 });
+    const open = async () => {
+      expect((await getPickUp(getContext(commerce, jar, "/cart/c/cap1?key=secret", "cap1"))).headers.get("location")).toBe("/cart");
+      return jar.jar.get(CART_COOKIE);
+    };
+    expect(await open()).toBe("cap2.secret");
+    expect(jar.set.find((cookie) => cookie.name === CART_LINK_COOKIE)).toEqual({ name: CART_LINK_COOKIE, value: expect.stringMatching(/^[0-9a-f]{64}$/u), options: { path: "/cart/c", sameSite: "lax", secure: true, httpOnly: true, maxAge: 30 * 86_400 } });
+    await addToServerCart(context(commerce, jar), { catalogItemId: "item_cap", quantity: 1 });
+    expect(await open()).toBe("cap2.secret");
+    expect(commerce.carts.get("cap2")!.lines.map((line) => line.catalogItemId)).toEqual(["item_cap", "item_hat"]);
+    // The linked cart's own checkout moves its version, not its items.
+    commerce.carts.get("cap1")!.version = "moved";
+    expect(await open()).toBe("cap2.secret");
+    // Paid: the order stays behind this browser's key, and so does the cart it starts next.
+    commerce.carts.get("cap2")!.attempt = { attemptId: "att_1", state: "paid", redirectUrl: null };
+    expect(await open()).toBe("cap2.secret");
+    await addToServerCart(context(commerce, jar), { catalogItemId: "item_cap", quantity: 1 });
+    expect(await open()).toBe("cap3.secret");
+    // An agent changes its cart and hands it over again.
+    await setServerCartQuantity(context(commerce, other), "item_hat", 3);
+    expect(await open()).toBe("cap4.secret");
+    expect(commerce.carts.get("cap4")!.lines).toEqual([{ catalogItemId: "item_hat", quantity: 3 }]);
+  });
+
+  it("opens the items still for sale and says that others were left out", async () => {
+    const commerce = fakeCommerce({ catalog: true });
+    commerce.carts.set("mail", { lines: [{ catalogItemId: "item_gone", quantity: 1 }, { catalogItemId: "item_hat", quantity: 2 }], version: "m1", writes: 1 });
+    const jar = fakeCookies();
+    const answer = await getPickUp(getContext(commerce, jar, "/cart/c/mail?key=secret", "mail"));
+    expect(answer.headers.get("location")).toBe("/cart?cart_error=LEFT_OUT");
+    expect(jar.jar.get(CART_COOKIE)).toBe("cap1.secret");
+    expect(jar.jar.get(CART_COUNT_COOKIE)).toBe("2");
+    expect(commerce.carts.get("cap1")!.lines).toEqual([{ catalogItemId: "item_hat", quantity: 2 }]);
+    const page = await loadServerCartPage(context(commerce, jar, { url: "https://shop.test/cart?cart_error=LEFT_OUT" }), true);
+    expect(page.error).toBe("Items that are sold out or no longer for sale were left out of your cart.");
+  });
+
+  it("gives the shopper a fresh checkout when the linked cart is held by a payment", async () => {
+    const commerce = fakeCommerce();
+    await addToServerCart(context(commerce, fakeCookies()), { catalogItemId: "item_hat", quantity: 1 });
+    commerce.carts.get("cap1")!.attempt = { attemptId: "att_1", state: "pending", redirectUrl: "https://checkout.stripe.com/c/pay/cs_test_1" };
+    const jar = fakeCookies();
+    await getPickUp(getContext(commerce, jar, "/cart/c/cap1?key=secret", "cap1"));
+    expect(jar.jar.get(CART_COOKIE)).toBe("cap2.secret");
+    expect(commerce.carts.get("cap2")!.lines).toEqual([{ catalogItemId: "item_hat", quantity: 1 }]);
+    expect(commerce.carts.get("cap2")!.attempt).toBeUndefined();
+  });
+
+  it("leaves a browser alone that already has the linked cart", async () => {
+    const commerce = fakeCommerce();
+    const jar = fakeCookies();
+    await addToServerCart(context(commerce, jar), { catalogItemId: "item_hat", quantity: 1 });
+    // The email's key is another key of the same cart.
+    commerce.carts.set("mail", commerce.carts.get("cap1")!);
+    await getPickUp(getContext(commerce, jar, "/cart/c/mail?key=secret", "mail"));
+    expect(jar.jar.get(CART_COOKIE)).toBe("cap1.secret");
+    expect(commerce.calls.filter((call) => call.route === "prepare")).toHaveLength(1);
+  });
+
+  it("keeps the browser's own cart when the link has nothing left to buy or its items can't be saved", async () => {
+    for (const [id, catalog, note] of [
+      ["empty", true, ""], ["paid", true, ""], ["gone", true, "?cart_error=LEFT_OUT"],
+      // Nobody can say what is still for sale.
+      ["gone", false, "?cart_error=UNAVAILABLE"],
+    ] as const) {
+      const commerce = fakeCommerce({ catalog });
+      const mine = fakeCookies();
+      await addToServerCart(context(commerce, mine), { catalogItemId: "item_cap", quantity: 1 });
+      commerce.carts.set("empty", { lines: [], version: "e1", writes: 1 });
+      commerce.carts.set("paid", { lines: [{ catalogItemId: "item_hat", quantity: 1 }], version: "p1", writes: 1, attempt: { attemptId: "att_1", state: "paid", redirectUrl: null } });
+      commerce.carts.set("gone", { lines: [{ catalogItemId: "item_gone", quantity: 1 }], version: "g1", writes: 1 });
+      const answer = await getPickUp(getContext(commerce, mine, `/cart/c/${id}?key=secret`, id));
+      expect(answer.headers.get("location"), id).toBe(`/cart${note}`);
+      expect(mine.jar.get(CART_COOKIE), id).toBe("cap1.secret");
+      expect(mine.jar.get(CART_COUNT_COOKIE), id).toBe("1");
+      expect(mine.jar.has(CART_LINK_COOKIE), id).toBe(false);
+    }
+  });
+
+  it("never replaces a cart whose payment is open, so the shopper comes back to its order", async () => {
+    const commerce = fakeCommerce();
+    const jar = fakeCookies();
+    await addToServerCart(context(commerce, jar), { catalogItemId: "item_cap", quantity: 1 });
+    commerce.carts.set("mail", { lines: [{ catalogItemId: "item_hat", quantity: 1 }], version: "m1", writes: 1 });
+    const open = async () => (await getPickUp(getContext(commerce, jar, "/cart/c/mail?key=secret", "mail"))).headers.get("location");
+    const attempt = commerce.carts.get("cap1")!.attempt = { attemptId: "att_1", state: "pending", redirectUrl: "https://checkout.stripe.com/c/pay/cs_test_1" } as Attempt;
+    expect(await open()).toBe("/cart?cart_error=CHECKOUT_FROZEN");
+    expect(jar.jar.get(CART_COOKIE)).toBe("cap1.secret");
+    // Over without a charge, it holds nothing any more.
+    attempt.state = "released-retry";
+    expect(await open()).toBe("/cart");
+    expect(jar.jar.get(CART_COOKIE)).toBe("cap2.secret");
+  });
+
+  it("does not replace a cart of this browser's that Commerce can't read just now", async () => {
+    const commerce = fakeCommerce();
+    const jar = fakeCookies();
+    await addToServerCart(context(commerce, jar), { catalogItemId: "item_cap", quantity: 1 });
+    commerce.carts.set("mail", { lines: [{ catalogItemId: "item_hat", quantity: 1 }], version: "m1", writes: 1 });
+    const { dispatch } = commerce;
+    commerce.dispatch = async (...call) => call[3].headers.get(GUEST_CHECKOUT_CAPABILITY_HEADER) === "cap1.secret"
+      ? { success: false, error: { code: "UNAVAILABLE", message: "down" } } : dispatch(...call);
+    const answer = await getPickUp(getContext(commerce, jar, "/cart/c/mail?key=secret", "mail"));
+    expect(answer.headers.get("location")).toBe("/cart?cart_error=UNAVAILABLE");
+    expect(jar.jar.get(CART_COOKIE)).toBe("cap1.secret");
   });
 
   it("opens the cart page and keeps the browser's own cart when Commerce refuses the link", async () => {
@@ -837,27 +970,39 @@ describe("abandoned cart email links (commerce-abandoned-cart-email-20261122)", 
     }
   });
 
-  it("stops cart reminder emails only when the shopper confirms from this store, for the cart the link opened", async () => {
+  it("stops cart reminder emails only when the shopper confirms from this store, for the link they opened", async () => {
     const commerce = fakeCommerce();
-    const jar = fakeCookies();
-    await addToServerCart(context(commerce, jar), { catalogItemId: "item_hat", quantity: 1 });
+    await addToServerCart(context(commerce, fakeCookies()), { catalogItemId: "item_hat", quantity: 1 });
+    commerce.carts.set("cap2", { lines: [{ catalogItemId: "item_hat", quantity: 1 }], version: "b1", writes: 1 });
+    const jar = fakeCookies({ [CART_COOKIE]: "mine.secret" });
+    const open = (id: string) => getPickUp(getContext(commerce, jar, `/cart/c/${id}?key=secret&stop=1`, id));
     const confirm = (cart: string | null) => { const form = new FormData(); if (cart !== null) form.set("cart", cart); return form; };
     const stops = () => commerce.calls.filter((call) => "stop" in call.body).length;
+    expect((await open("cap1")).headers.get("location")).toBe("/cart?stop=cap1");
+    // The link's key waits in a cookie of its own, and this browser's cart stays as it is.
+    expect(jar.set).toEqual([{ name: CART_STOP_COOKIE, value: "cap1.secret", options: { path: "/cart", sameSite: "lax", secure: true, httpOnly: true, maxAge: 3600 } }]);
     const cross = await postStop(apiContext(commerce, jar, "/cart/stop", confirm("cap1"), { origin: "https://evil.test" }));
     expect(cross.headers.get("location")).toBe("/cart?cart_error=INVALID_CART");
-    // Another email's link replaced this browser's cart after the stop page opened: nothing is stopped.
     for (const cart of ["cap2", null, "cap1.secret"]) {
       const changed = await postStop(apiContext(commerce, jar, "/cart/stop", confirm(cart)));
       expect(changed.headers.get("location")).toBe("/cart?cart_error=STOP_LINK");
     }
+    // Another email's stop link was opened after this one asked: the first question stops nothing.
+    await open("cap2");
+    expect((await postStop(apiContext(commerce, jar, "/cart/stop", confirm("cap1")))).headers.get("location")).toBe("/cart?cart_error=STOP_LINK");
     expect(stops()).toBe(0);
-    const stopped = await postStop(apiContext(commerce, jar, "/cart/stop", confirm("cap1")));
-    expect(stopped.headers.get("location")).toBe("/cart?stopped=1");
-    expect(commerce.calls.at(-1)).toEqual({ route: "cart", body: { stop: true }, key: "cap1.secret" });
-    // A key Commerce refuses (unknown or revoked) stops nothing.
-    const refused = await postStop(apiContext(commerce, fakeCookies({ [CART_COOKIE]: "cap9.secret" }), "/cart/stop", confirm("cap9")));
+    await open("cap1");
+    // Pressed twice, it says the same twice.
+    for (let press = 0; press < 2; press += 1) {
+      const stopped = await postStop(apiContext(commerce, jar, "/cart/stop", confirm("cap1")));
+      expect(stopped.headers.get("location")).toBe("/cart?stopped=1");
+      expect(commerce.calls.at(-1)).toEqual({ route: "cart", body: { stop: true }, key: "cap1.secret" });
+    }
+    expect(jar.jar.get(CART_COOKIE)).toBe("mine.secret");
+    // A key Commerce refuses (unknown or revoked) asks nothing and stops nothing.
+    expect((await open("cap9")).headers.get("location")).toBe("/cart");
+    const refused = await postStop(apiContext(commerce, fakeCookies({ [CART_STOP_COOKIE]: "cap9.secret" }), "/cart/stop", confirm("cap9")));
     expect(refused.headers.get("location")).toBe("/cart?cart_error=STOP_EXPIRED");
-    expect(stops()).toBe(2);
   });
 });
 
