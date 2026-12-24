@@ -5,16 +5,14 @@ import { onRequest as emdashPlayground } from "@emdash-cms/cloudflare/db/playgro
 import {
   checkPlaygroundCreationLimit,
   HOST_PLAYGROUND_COOKIE,
+  isUsablePlaygroundSession,
   playgroundSession,
   PLAYGROUND_CREATION_LIMITER_BINDING,
   PLAYGROUND_GLOBAL_LIMITER_BINDING,
 } from "./features/playground/contract.js";
 import { PLAYGROUND_CHECKOUT_LIMITER_BINDING } from "./features/playground-checkout/index.js";
 import { publishPlaygroundCheckoutBindings } from "./features/playground-checkout/binding-auth.js";
-import {
-  resolveSharedPlaygroundCheckoutStore,
-  SHARED_CHECKOUT_DO_NAME,
-} from "./features/playground-checkout/binding-store.js";
+import { resolveSharedPlaygroundCheckoutStore } from "./features/playground-checkout/binding-store.js";
 
 const PLAYGROUND_USER_CREATED_AT = "2026-10-22T00:00:00.000Z";
 
@@ -42,12 +40,10 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // applies it to checkout starts before the per-visitor database is touched.
   (context.locals as { __playgroundCheckoutLimiter?: unknown }).__playgroundCheckoutLimiter =
     runtimeEnv[PLAYGROUND_CHECKOUT_LIMITER_BINDING];
-  // Reject reserved internal DO session identifiers before EmDash resolves `PLAYGROUND_DB.idFromName(cookie)`.
+  // EmDash next resolves `PLAYGROUND_DB.idFromName(cookie)` from these same cookies, so only a fresh session it made
+  // passes: no expired or made-up name, and none reserved for the playground's own internal stores.
   const sessionCookie = playgroundSession(context);
-  if (
-    sessionCookie &&
-    (sessionCookie === SHARED_CHECKOUT_DO_NAME || sessionCookie.toLowerCase().startsWith("__dinkus_"))
-  ) {
+  if (sessionCookie && !isUsablePlaygroundSession(sessionCookie)) {
     context.cookies.delete(HOST_PLAYGROUND_COOKIE, { path: "/", secure: true });
     context.cookies.delete("emdash_playground", { path: "/" });
     return Response.json(

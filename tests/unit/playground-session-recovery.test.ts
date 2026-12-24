@@ -38,6 +38,21 @@ describe("playground session recovery", () => {
       startedPlaygroundSession(new Headers({ "set-cookie": "__Host-emdash_playground=new; Secure; Path=/" })),
     ).toBe("new");
   });
+
+  it.each(["https", "http"])("reads the cookie EmDash opens over %s, so a reserved name can't hide behind an ordinary session", (scheme) => {
+    const own = `emdash_playground=${ulidAt(Date.now())}`;
+    for (const cookie of [
+      `__Host-emdash_playground=__dinkus_reserved; ${own}`,
+      `${own}; __Host-emdash_playground=__dinkus_reserved`,
+      // EmDash passes over an empty cookie.
+      "__Host-emdash_playground=; emdash_playground=__dinkus_reserved",
+    ]) {
+      const request = new Request(`${scheme}://play.example`, { headers: { cookie } });
+      expect(readPlaygroundSession(request), cookie).toBe("__dinkus_reserved");
+      expect(isUsablePlaygroundSession(readPlaygroundSession(request)!), cookie).toBe(false);
+      expect(readPlaygroundSession(withoutPlaygroundSession(request)), cookie).toBeUndefined();
+    }
+  });
   const now = Date.parse("2026-10-12T14:00:00Z");
 
   it("accepts a fresh ULID session and rejects made-up or expired ones", () => {

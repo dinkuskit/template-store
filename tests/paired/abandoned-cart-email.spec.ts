@@ -25,7 +25,7 @@ const row = (collection: string, id: string) => sql((db) => {
   return found ? JSON.parse(found.data) : null;
 });
 
-test("one email 10 hours after an unpaid checkout, its link opens the cart, and its stop link stops them", async ({ page, browser }, info) => {
+test("one email 10 hours after an unpaid checkout, its link opens the cart's items, and its stop link stops them", async ({ page, browser }, info) => {
   test.skip(info.project.name !== "desktop", "one run makes the proof; the phone views are taken inside it");
   test.setTimeout(420_000);
   mkdirSync(out, { recursive: true });
@@ -90,8 +90,9 @@ test("one email 10 hours after an unpaid checkout, its link opens the cart, and 
   const link = after!.leftLink!;
   const stopLink = `${link}&stop=1`;
   expect(link.startsWith(origin + "/cart/c/")).toBe(true);
+  const linkId = link.split("/cart/c/")[1]!.split("?")[0]!;
 
-  // The link, on another device: the same cart opens.
+  // The link, on another device: the same items open, in a cart with a key of that device's own.
   for (const [name, phone] of [["desktop", false], ["phone", true]] as const) {
     const other = await fresh(phone ? { width: 412, height: 915 } : info.project.use.viewport, phone);
     const tab = await other.newPage();
@@ -100,15 +101,39 @@ test("one email 10 hours after an unpaid checkout, its link opens the cart, and 
     await expect(tab.locator(`[data-guest-cart-line="${id}"]`)).toBeVisible();
     await expect(tab.locator(`[data-guest-cart-line="${id}"] h2`)).toHaveText("Trail mug");
     await tab.screenshot({ path: `${out}/link-opens-cart-${name}.png`, fullPage: !phone });
-    expect((await other.cookies()).find((cookie) => cookie.name === "dk_cart")!.value).not.toBe(key);
+    const own = async () => (await other.cookies()).find((cookie) => cookie.name === "dk_cart")!.value;
+    const opened = await own();
+    expect(opened).not.toBe(key);
+    expect(opened.split(".")[0]).not.toBe(linkId);
+    // Opened again after a change there, the link leaves that cart as it is.
+    await tab.locator(`[data-guest-cart-qty="${id}"]`).fill("2");
+    await tab.locator(`[data-guest-cart-update="${id}"]`).click();
+    await expect(tab.locator("[data-guest-cart-subtotal-amount]")).toHaveText("$24.00");
+    await tab.goto(link);
+    await expect(tab).toHaveURL(/\/cart$/u);
+    await expect(tab.locator(`[data-guest-cart-qty="${id}"]`)).toHaveValue("2");
+    expect(await own()).toBe(opened);
     await other.close();
   }
+  expect(row("checkout_carts", cartId).cart.lines).toEqual([{ catalogItemId: id, quantity: 1 }]);
+
+  // Sold out since the email went: the cart page says why the item is not there.
+  const stock = async (stockStatus: string) => expect((await post(base + "catalog", { op: "prices", catalogItemId: id, regular: "12", sale: "", stockStatus })).saved).toBe(true);
+  await stock("out-of-stock");
+  const soldOutContext = await fresh();
+  const soldOut = await soldOutContext.newPage();
+  await soldOut.goto(link);
+  await expect(soldOut).toHaveURL(/cart_error=LEFT_OUT$/u);
+  await expect(soldOut.getByText("Items that are sold out or no longer for sale were left out of your cart.")).toBeVisible();
+  await soldOut.screenshot({ path: `${out}/link-item-sold-out.png` });
+  await soldOutContext.close();
+  await stock("in-stock");
 
   // A link Commerce refuses (a made-up or revoked key) opens the cart page and leaves this browser's cart alone.
   const guessContext = await fresh();
   await guessContext.addCookies([{ name: "dk_cart", value: key, url: origin }, { name: "dk_cart_count", value: "1", url: origin }]);
   const guess = await guessContext.newPage();
-  await guess.goto(`/cart/c/${link.split("/cart/c/")[1]!.split("?")[0]}?key=${"0".repeat(64)}&stop=1`);
+  await guess.goto(`/cart/c/${linkId}?key=${"0".repeat(64)}&stop=1`);
   await expect(guess).toHaveURL(/\/cart$/u);
   expect((await guessContext.cookies()).find((cookie) => cookie.name === "dk_cart")!.value).toBe(key);
   await guessContext.close();
@@ -128,19 +153,18 @@ test("one email 10 hours after an unpaid checkout, its link opens the cart, and 
   // The stop link asks first, naming the cart its link opened.
   const stopperContext = await fresh();
   const stopper = await stopperContext.newPage();
-  const linkId = link.split("/cart/c/")[1]!.split("?")[0]!;
   await stopper.goto(stopLink);
   await expect(stopper).toHaveURL(new RegExp(`/cart\\?stop=${linkId}$`, "u"));
   await expect(stopper.getByText("Stop cart reminder emails from this store?")).toBeVisible();
   await stopper.screenshot({ path: `${out}/stop-link-asks.png` });
-  // Another link opened in a second tab replaces this browser's cart: the first tab's confirmation stops nothing.
+  // Another stop link opened in a second tab asks about its own cart: the first tab's confirmation stops nothing.
   const second = await stopperContext.newPage();
-  await second.goto(`/cart/c/${key.split(".")[0]}?key=${key.split(".")[1]}`);
-  await expect(second).toHaveURL(/\/cart$/u);
+  await second.goto(`/cart/c/${key.split(".")[0]}?key=${key.split(".")[1]}&stop=1`);
+  await expect(second).toHaveURL(new RegExp(`/cart\\?stop=${key.split(".")[0]}$`, "u"));
   await stopper.getByRole("button", { name: "Stop emails" }).click();
   await expect(stopper).toHaveURL(/cart_error=STOP_LINK$/u);
-  await expect(stopper.getByText("Nothing was stopped: this browser now holds a different cart. Open the stop link in the email again.")).toBeVisible();
-  await stopper.screenshot({ path: `${out}/stop-link-changed-cart.png` });
+  await expect(stopper.getByText("Nothing was stopped. Open the stop link in the email again.")).toBeVisible();
+  await stopper.screenshot({ path: `${out}/stop-link-other-link.png` });
   expect(stopCount()).toEqual({ n: 0 });
   // A stop link accepted while the cart lived, confirmed only after the cart's 30 days: Commerce refuses the key
   // at the stop itself, so nothing is stopped.

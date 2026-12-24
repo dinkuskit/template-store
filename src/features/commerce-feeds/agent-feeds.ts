@@ -411,7 +411,7 @@ export function buildStorefrontAgentsMd(options: StorefrontAgentFeedOptions): st
         "- `data-checkout-shipping-minor=\"<estimated-shipping-cents>\"`",
         "- `data-checkout-tax-minor=\"0\"`",
         "- `data-checkout-total-minor=\"<estimated-total-cents>\"`",
-        "- **Important**: Treat these DOM attributes strictly as pre-start browser estimates (for example, a physical 5000-cent basket with a 500-cent flat rate publishes `data-checkout-total-minor=\"5500\"` in the DOM estimate even when a 5000-cent free-shipping threshold applies at start). Provision single-use virtual cards exclusively from Commerce's authoritative frozen `data.checkout.pricing.finalTotal.minor`, which a cart read answers once checkout has started (section 3).",
+        "- **Important**: Treat these DOM attributes strictly as pre-start browser estimates (for example, a physical 5000-cent basket with a 500-cent flat rate publishes `data-checkout-total-minor=\"5500\"` in the DOM estimate even when a 5000-cent free-shipping threshold applies at start). Provision single-use virtual cards exclusively from the total on the payment page, which Commerce freezes when checkout starts (section 3).",
       ]
     : [];
   return [
@@ -427,7 +427,7 @@ export function buildStorefrontAgentsMd(options: StorefrontAgentFeedOptions): st
     `- **Meta Catalog CSV Feed**: \`GET ${feed.siteOrigin}/feeds/meta-catalog.csv\``,
     "",
     "## 2. Deterministic Virtual Card Sizing (`USD` Minor Units)",
-    "Agents provisioning single-use virtual payment cards (Stripe Issuing, Privacy, Lithic, Ramp, or consumer agent wallets) must set the final card limit exclusively from Commerce's authoritative frozen `data.checkout.pricing.finalTotal.minor`, which a cart read answers once checkout has started (and can pre-estimate totals in USD minor units before starting checkout using the rules below):",
+    "Agents provisioning single-use virtual payment cards (Stripe Issuing, Privacy, Lithic, Ramp, or consumer agent wallets) must set the final card limit exclusively from the total on the payment page, which Commerce freezes when checkout starts (and can pre-estimate totals in USD minor units before starting checkout using the rules below):",
     `- **Currency**: \`${feed.virtualCardSizing.currency}\``,
     `- **Tax**: Always \`${feed.virtualCardSizing.taxMinor}\` minor units (\`tax: { currency: "USD", minor: "0" }\`). Tax is not added at payment session creation.`,
     `- **Shipping**: ${shippingSummaryLine(feed.virtualCardSizing.shipping)}`,
@@ -439,17 +439,17 @@ export function buildStorefrontAgentsMd(options: StorefrontAgentFeedOptions): st
     `The storefront offers the same cart at Shopify-style addresses for the shopper's own browser: \`GET ${feed.siteOrigin}/cart.js\` reads it and \`POST ${feed.siteOrigin}/cart/update.js\` replaces it with \`{ version, lines }\` (unwrapped \`{ ok, cart, checkout }\`; a \`409\` with \`CONTENTION\` means read it again). The shopper's browser holds the cart key in an HttpOnly cookie, so these work only inside that browser.`,
     `1. **Prepare Capability**: \`POST ${pluginBase}/checkout/guest/prepare\` with an empty JSON body \`{}\` and same-origin \`Origin\` header (\`sec-fetch-site: same-origin\`). Retain the capability token string at \`data.capability.capability\` from the JSON response and send it on subsequent requests via the \`x-commerce-guest-capability\` header. Also inspect \`data.contactRequirements.requirePhoneNumber\` to determine whether \`contact.phone\` is required.`,
     `2. **Save the Cart**: \`POST ${pluginBase}/checkout/guest/cart\` with header \`x-commerce-guest-capability: <token>\`. An empty body \`{}\` reads the cart (\`data.cart\`: \`lines\`, \`version\`, \`expiresAt\`). To change it, send the whole cart with the version you read: \`{ "version": "<data.cart.version or null>", "lines": [{ catalogItemId, quantity }] }\` (for products with options, use the chosen sellable member's \`catalogItemId\` from \`variants.members\`, or \`{ productId, options: { "<option label>": "<value label>" }, quantity }\`), plus an optional idempotency \`key\`. \`CONTENTION\` means the cart changed since you read it: read it again and confirm with the shopper. Sold-out, unknown or unpriced items are refused with \`PRODUCT_UNAVAILABLE\`.`,
-    `3. **Start Checkout on the Store's Own Page**: checkout starts only from the form at \`${feed.siteOrigin}/checkout\`, in the browser that holds the cart; there is no public start route. To give your cart to that browser, open \`${feed.siteOrigin}/cart/c/<capabilityId>?key=<secret>\`, where the capability token is \`<capabilityId>.<secret>\`. The form asks for:`,
+    `3. **Start Checkout on the Store's Own Page**: checkout starts only from the form at \`${feed.siteOrigin}/checkout\`, in the browser that holds the cart; there is no public start route. To hand your cart to that browser, open \`${feed.siteOrigin}/cart/c/<capabilityId>?key=<secret>\` in it, where the capability token is \`<capabilityId>.<secret>\`. The items open in a cart of that browser's own, which your token does not read. If you change your cart, open the link again: that replaces the browser's cart, unless its payment is open. The form asks for:`,
     "   - `email` (required)",
     "   - `phone` (required when `data.contactRequirements.requirePhoneNumber === true`)",
     "   - `billing[...]`: required on every checkout (including digital-only orders): `name`, `line1`, `line2` (optional), `city`, `region` (optional), `postalCode`, `country` as 2-letter ISO code. A physical order may tick `billingSame` instead",
     "   - `delivery[...]`: the same fields, required when a line has `fulfillment: \"physical\"`, in a shipping destination supported by the store (published in the storefront shipping policy; US delivery requires a valid 2-letter state or full state name in `region`)",
     "   - The store then sends the browser to the store owner's own payment page at Stripe or Authorize.net. An order with nothing to pay is complete at once.",
-    `4. **Read the Frozen Total, Status & Receipt**: \`POST ${pluginBase}/checkout/guest/cart\` with header \`x-commerce-guest-capability: <token>\` and JSON body \`{}\` answers \`data.checkout\`:`,
-    "   - Once checkout has started, `data.checkout.pricing` holds `merchandiseSubtotal`, `couponDiscount`, `netMerchandise`, `shipping: { mode, charge }`, `tax` and `finalTotal`, each amount as `{ currency: \"USD\", minor: \"...\" }`. Size the virtual card to `data.checkout.pricing.finalTotal.minor` (in USD cents).",
-    "   - When `data.checkout.state === \"paid\"`, read `data.checkout.order` (`orderId`, `receiptId`, `lines`, `total`, `pricing`).",
-    `   - While a payment is open the cart is held. Go back to it at \`${feed.siteOrigin}/checkout\` (Continue to payment) and never start a second purchase. \`${feed.siteOrigin}/checkout/success\`, opened in that browser, asks the payment provider again. Bound status checks to 5 per checkout.`,
-    "   - When `data.checkout.state === \"released-retry\"`, the payment ended without a charge: the cart is free again, and checkout can be started again from the same form.",
+    "4. **Read the Total, Status & Receipt in That Browser**, where the checkout was started:",
+    "   - The payment page shows the total Commerce froze when checkout started. Size the virtual card to it.",
+    `   - \`GET ${feed.siteOrigin}/cart.js\` answers \`checkout.state\`. When it is \`"paid"\`, \`${feed.siteOrigin}/checkout/success\` shows the order.`,
+    `   - While a payment is open (\`checkout.open\`) the cart is held. Go back to it at \`${feed.siteOrigin}/checkout\` (Continue to payment) and never start a second purchase. \`${feed.siteOrigin}/checkout/success\` asks the payment provider again. Bound status checks to 5 per checkout.`,
+    "   - When `checkout.state` is `\"released-retry\"`, the payment ended without a charge: the cart is free again, and checkout can be started again from the same form.",
     "",
   ].join("\n");
 }

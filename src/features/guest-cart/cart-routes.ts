@@ -6,6 +6,7 @@ import {
   changeServerCart,
   cartKeyId,
   isPlayground,
+  keepStopLink,
   pickUpServerCart,
   stopCartEmails,
   readAddForm,
@@ -206,15 +207,18 @@ export const postUpdate: APIRoute = async (context) => {
 };
 
 /**
- * GET /cart/c/<id>?key=<secret>: the abandoned cart email's link (commerce-abandoned-cart-email-20261122). The
- * cart becomes this browser's cart and the shopper lands on /cart; `&stop=1` lands there asking to stop the emails.
- * A link Commerce does not accept just opens the cart page.
+ * GET /cart/c/<id>?key=<secret>: the abandoned cart email's link (commerce-abandoned-cart-email-20261122), or an
+ * agent's. The cart's items open in a cart of this browser's own and the shopper lands on /cart; `&stop=1` lands there
+ * asking to stop the emails and leaves the cart alone. A link Commerce does not accept just opens the cart page.
  */
 export const getPickUp: APIRoute = async (context) => {
   const id = context.params.id ?? "", key = context.url.searchParams.get("key") ?? "";
-  const picked = await pickUpServerCart(contextOf(context), id, key);
-  // The confirmation names the cart this link opened, so a later link in another tab cannot change its target.
-  return seeOther(picked && context.url.searchParams.has("stop") ? withQuery("/cart", "stop", id) : "/cart");
+  if (context.url.searchParams.has("stop")) {
+    // The confirmation names the cart this link opened, so a later link in another tab cannot change its target.
+    return seeOther(await keepStopLink(contextOf(context), id, key) ? withQuery("/cart", "stop", id) : "/cart");
+  }
+  const note = await pickUpServerCart(contextOf(context), id, key);
+  return seeOther(note ? withQuery("/cart", "cart_error", note) : "/cart");
 };
 
 /** POST /cart/stop: the shopper confirmed stopping cart reminder emails. A plain form, so no script is needed. */
