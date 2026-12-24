@@ -28,6 +28,7 @@ const SHIPPING_ONLY_SPECS = [
 
 const SHIPPING_SHARED_SPECS = [
   "tests/e2e/site-visibility.spec.ts",
+  "tests/e2e/sitemap-visibility.spec.ts",
 ];
 
 export const SHIPPING_SPEC_PATHS = Object.freeze([

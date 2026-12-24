@@ -3,7 +3,7 @@
  * EmDash's runtime can't be loaded.
  *
  * These two are the store Worker's own code, not products for the Registry like Commerce, Payments, Ship, Email,
- * Reviews, Tax and Coupons. They have the shape of a plugin because EmDash 1.7.1 offers no other: `/_emdash/api/mcp`
+ * Reviews, Tax and Coupons. They have the shape of a plugin because EmDash 1.8.0 offers no other: `/_emdash/api/mcp`
  * serves EmDash's own tools and those of `EmDashRuntime.getEnabledPluginMcpTools()`, which reads plugins and nothing
  * else. They are native because the orders tools need Commerce's private route: a sandboxed plugin may declare tools
  * too, but EmDash gives it no way to call another plugin, and over HTTP only the public catalog would answer it.

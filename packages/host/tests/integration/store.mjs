@@ -1,5 +1,5 @@
 /*
- * One real store: EmDash 1.7.1's runtime on Node's SQLite with the Commerce and Payments npm releases a store runs, and
+ * One real store: EmDash 1.8.0's runtime on Node's SQLite with the Commerce and Payments npm releases a store runs, and
  * Ship built as the Registry ships it, in EmDash's workerd sandbox. HTTP requests pass EmDash's own auth middleware and routes. The
  * host reaches the store through the real `withEmDashRuntime`, fed the modules an Astro build would make.
  *
@@ -23,7 +23,8 @@ const site = globalThis.__hostSite = { config: {}, sandboxed: [], opened: false 
 const asModule = (source) => ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
 const SITE = "globalThis.__hostSite";
 const MODULES = {
-  "virtual:emdash/build": "export const buildTime = 0; export const devServer = false;",
+  "virtual:emdash/build": "export const devServer = false;",
+  "virtual:emdash/build-time": "export const buildTime = 0;",
   "virtual:emdash/config": `export default ${SITE}.config;`,
   "virtual:emdash/dialect": `export const createDialect = (config) => ${SITE}.createDialect(config); export const createCoalescingDialect = undefined; export const createRequestScopedDb = () => null;`,
   "virtual:emdash/plugins": `export const plugins = () => ${SITE}.plugins;`,
@@ -84,6 +85,10 @@ globalThis.fetch = async (input, init) => {
   outside.elsewhere.push(address.href);
   throw new Error(`the store reached ${address.origin}`);
 };
+// EmDash 1.8.0 pins outbound connections to addresses it resolved itself; send them through the stand-in fetch above instead.
+const { setDefaultHostTransport, createFetchHostTransport, setDefaultDnsResolver } = await import("emdash/internal/egress/testing");
+setDefaultHostTransport(createFetchHostTransport());
+setDefaultDnsResolver(async () => ["104.16.0.1"]);
 
 const { pinnedPlugin } = await import("./plugins.mjs");
 const { createDialect } = await import("emdash/db/sqlite");

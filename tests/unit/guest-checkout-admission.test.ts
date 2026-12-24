@@ -49,7 +49,7 @@ describe("a store that mounts Commerce in its config", () => {
   const request = new Request("https://store.example.test/checkout");
   const handlePublicPluginApiRoute = vi.fn(async () => ({ success: true, data: { schema: CHECKOUT_READINESS_SCHEMA, status: "supported", mode: "test" } }));
   const routes: readonly string[] = SUPPORTED_GUEST_CHECKOUT_ROUTES;
-  /** What EmDash 1.7.1 puts on a signed-in person's request: a settings schema only for a Registry install, so null here. */
+  /** What EmDash 1.8.0 puts on a signed-in person's request: a settings schema only for a Registry install, so null here. */
   const signedIn = (start: { public: boolean; methods: string[] } | null = { public: true, methods: ["POST"] }) => ({
     handlePublicPluginApiRoute,
     getRuntimePluginSettingsSchema: () => null,

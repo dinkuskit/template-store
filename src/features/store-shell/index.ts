@@ -75,3 +75,4 @@ export {
   type HighlightedSnippetPart,
   type SearchProductVisibilityOptions,
 } from "./search-visibility.js";
+export { filterPublicSitemapResponse, isProductSitemapPath } from "./sitemap-visibility.js";

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Kysely, sql } from "kysely";
-import { OptionsRepository } from "emdash";
+import { OptionsRepository, SchemaRegistry } from "emdash";
 import { runMigrations } from "emdash/db";
 import { createDialect } from "emdash/db/sqlite";
 import { applySeed } from "emdash/seed";
@@ -69,6 +69,24 @@ describe("storefront upgrades a store runs on its own", () => {
     await sql`update _emdash_collections set url_pattern = null where slug = 'pages'`.execute(db);
     expect(await upgradeStorefront(db)).toEqual([]);
     expect(await pageAddress()).toBeNull();
+  });
+
+  it("lists products and categories in EmDash's sitemap, and keeps an owner's No index and later switch-off (template-store#312)", async () => {
+    const seo = async () => Object.fromEntries((await sql<{ slug: string; has_seo: number; supports: string }>`
+      select slug, has_seo, supports from _emdash_collections`.execute(db)).rows.map((row) => [row.slug, [row.has_seo, (JSON.parse(row.supports) as string[]).includes("seo")]]));
+    const noIndex = async () => (await sql<{ seo_no_index: number }>`select seo_no_index from _emdash_seo`.execute(db)).rows;
+    expect(await seo()).toMatchObject({ products: [0, false], categories: [0, false], pages: [0, false] });
+    await sql`insert into _emdash_seo (collection, content_id, seo_no_index) select 'products', id, 1 from ec_products limit 1`.execute(db);
+
+    await upgradeStorefront(db);
+    // Pages stay out: the homepage is one of them, and /home is not its address.
+    expect(await seo()).toMatchObject({ products: [1, true], categories: [1, true], pages: [0, false] });
+    expect(await noIndex()).toEqual([{ seo_no_index: 1 }]);
+
+    // The owner turns it off for categories; not even a full rerun turns it back on.
+    await new SchemaRegistry(db as never).updateCollection("categories", { hasSeo: false });
+    await upgradeStorefront(db, { all: true });
+    expect(await seo()).toMatchObject({ products: [1, true], categories: [0, true] });
   });
 
   it("keeps a folder the owner already gave a collection", async () => {

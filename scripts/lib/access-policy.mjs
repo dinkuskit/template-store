@@ -13,7 +13,7 @@ import { resolve } from "node:path";
 import { commerceProfile } from "../../src/features/commerce-profile/profiles.mjs";
 import { PLAYGROUND_INSTALLED_PLUGIN_IDS } from "../../src/features/playground-plugins/registry-plugins.mjs";
 import { pairedCommerceRuntimeId } from "./paired-commerce.mjs";
-import { publishedPluginDir } from "./store-plugins.mjs";
+import { PLUGIN_IDS, publishedPluginDir } from "./store-plugins.mjs";
 
 export const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 // Probes are read-only. POST may be declared on a public route, but it is never sent.
@@ -47,6 +47,9 @@ export function accessPolicyEntryProtected(path) {
   return false;
 }
 
+/** A route of Payments, by its package's name or the id a store runs it under. */
+const PAYMENTS_ROUTE = new RegExp(`^/_emdash/api/plugins/(?:dinkus-payments|${PLUGIN_IDS.payments})/([^/].*)$`, "u");
+
 export function normalizeManifestRoutes(manifest, source) {
   if (!manifest || !Array.isArray(manifest.routes)) {
     throw new Error(`${source} manifest must contain routes[]`);
@@ -77,7 +80,7 @@ export function bypassProblem(route) {
     if (!/^\/_emdash\/api\/plugins\/[a-z0-9_-]+\/[^/]/u.test(path)) {
       return "registry route must be one exact route under a named plugin";
     }
-    if (route.source === "payments" && !/^\/_emdash\/api\/plugins\/dinkus-payments\/[^/]/u.test(path)) {
+    if (route.source === "payments" && !PAYMENTS_ROUTE.test(path)) {
       return "Payments registry route must belong to dinkus-payments";
     }
   } else if (surface === "hosted") {
@@ -96,7 +99,9 @@ export function bypassProblem(route) {
   if (accessPolicyEntryProtected(path)) {
     return "admin or protected route must not be an Access bypass";
   }
-  if (route.source === "payments" && route.auth !== "provider-signature") {
+  // An older Payments (0.6) answers DinkusKit.com's Connect at one read-only route; every other public one is a provider's.
+  const storeProof = surface === "registry" && PAYMENTS_ROUTE.exec(path)?.[1] === "store-proof" && methods.join() === "GET";
+  if (route.source === "payments" && !storeProof && route.auth !== "provider-signature") {
     return "public Payments route must declare auth exactly as provider-signature";
   }
   return null;
@@ -383,6 +388,57 @@ export function pinnedPaymentsDiscovery() {
 
 export function pinnedPaymentsProbeRoutes() {
   return pinnedPaymentsDiscovery().routes;
+}
+
+/** A plugin's routes as its own built manifest declares them, at the addresses a store answers them on. */
+function declaredRoutes(source, manifest) {
+  return normalizeManifestRoutes({
+    routes: manifest.routes.map((route) => ({ ...route, path: `/_emdash/api/plugins/${PLUGIN_IDS[source]}/${route.name}` })),
+  }, source);
+}
+
+/** The Payments or Email release a store runs from its config, and its declared routes. */
+export function readInstalledPlugin(name, root) {
+  const manifest = JSON.parse(readFileSync(resolve(publishedPluginDir(name, root), "manifest.json"), "utf8"));
+  return { version: manifest.version, runtimeId: PLUGIN_IDS[name], routes: declaredRoutes(name, manifest) };
+}
+
+/**
+ * The Ship release an owner installs from the Registry, as `pnpm prepare:sources` packs it from the release tag
+ * package.json pins. Null until that has run, or while the packed one is not the pinned one.
+ */
+export function readRegistryShip(root) {
+  const packed = resolve(root, ".artifacts/playground-plugins/ship");
+  const pin = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")).dinkuskit.playgroundPlugins.ship;
+  if (!["source.json", "package/manifest.json"].every((file) => existsSync(resolve(packed, file)))) return null;
+  if (JSON.parse(readFileSync(resolve(packed, "source.json"), "utf8")).commit !== pin.commit) return null;
+  const manifest = JSON.parse(readFileSync(resolve(packed, "package/manifest.json"), "utf8"));
+  return { version: manifest.version, runtimeId: PLUGIN_IDS.ship, routes: declaredRoutes("ship", manifest) };
+}
+
+/** What a store loses while Access blocks each plugin's public routes; a plugin not named here needs none of them. */
+const PLUGIN_ROUTE_NEEDS = {
+  ship: "you installed DinkusKit Ship: DinkusKit.com reads it when you press Connect",
+  email: "your store emails show a logo: the customer's mail app loads it",
+};
+
+/** EmDash's own public addresses the storefront's pages use. EmDash answers them signed out (its auth middleware's list). */
+const EMDASH_ROUTE_NEEDS = [
+  { path: "/_emdash/api/media/file/*", when: "your store shows uploaded pictures: pages and product feeds link to them here" },
+  { path: "/_emdash/api/search", when: "you want the instant search dropdown; the /search page works without it" },
+];
+
+/**
+ * The bypasses a store needs only for a feature it uses, whether or not checkout is on. They are kept apart from the
+ * checkout ones because a store may rightly leave each out, so nothing checks that they are there.
+ */
+export function deriveConditionalBypasses(routes) {
+  const { bypasses } = deriveBypasses(routes);
+  const owner = new Map(routes.map((route) => [route.path, route.source]));
+  return [
+    ...bypasses.map(({ path, methods }) => ({ surface: owner.get(path), path, methods, when: PLUGIN_ROUTE_NEEDS[owner.get(path)] })),
+    ...EMDASH_ROUTE_NEEDS.map(({ path, when }) => ({ surface: "emdash", path, methods: ["GET"], when })),
+  ];
 }
 
 /** Each route's name, methods and whether it is public, in one comparable text. An undeclared `public` stays undeclared. */

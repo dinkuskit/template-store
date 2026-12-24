@@ -198,12 +198,15 @@ export async function ensureStorefrontStoreFolder(db: unknown): Promise<void> {
 
 /**
  * Enables built-in SEO (and therefore sitemap inclusion) on an older store's
- * Products and Product categories collections, matching seed/seed.json.
+ * Products and Product categories collections, matching seed/seed.json. It is
+ * recorded in `supports` as the seed does, so a full rerun leaves it off for an
+ * owner who switched it off.
  */
 export async function ensureStorefrontCollectionSeo(db: unknown): Promise<void> {
   const registry = new SchemaRegistry(db as never);
   for (const slug of STORE_FOLDER_COLLECTIONS) {
     const collection = await registry.getCollection(slug);
-    if (collection && !collection.hasSeo) await registry.updateCollection(slug, { hasSeo: true });
+    if (!collection || collection.hasSeo || collection.supports.includes("seo")) continue;
+    await registry.updateCollection(slug, { supports: [...collection.supports, "seo"] });
   }
 }

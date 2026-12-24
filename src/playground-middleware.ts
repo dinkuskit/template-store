@@ -4,6 +4,8 @@ import { defineMiddleware } from "astro:middleware";
 import { onRequest as emdashPlayground } from "@emdash-cms/cloudflare/db/playground-middleware";
 import {
   checkPlaygroundCreationLimit,
+  HOST_PLAYGROUND_COOKIE,
+  playgroundSession,
   PLAYGROUND_CREATION_LIMITER_BINDING,
   PLAYGROUND_GLOBAL_LIMITER_BINDING,
 } from "./features/playground/contract.js";
@@ -41,11 +43,12 @@ export const onRequest = defineMiddleware(async (context, next) => {
   (context.locals as { __playgroundCheckoutLimiter?: unknown }).__playgroundCheckoutLimiter =
     runtimeEnv[PLAYGROUND_CHECKOUT_LIMITER_BINDING];
   // Reject reserved internal DO session identifiers before EmDash resolves `PLAYGROUND_DB.idFromName(cookie)`.
-  const sessionCookie = context.cookies.get("emdash_playground")?.value;
+  const sessionCookie = playgroundSession(context);
   if (
     sessionCookie &&
     (sessionCookie === SHARED_CHECKOUT_DO_NAME || sessionCookie.toLowerCase().startsWith("__dinkus_"))
   ) {
+    context.cookies.delete(HOST_PLAYGROUND_COOKIE, { path: "/", secure: true });
     context.cookies.delete("emdash_playground", { path: "/" });
     return Response.json(
       { error: { code: "INVALID_SESSION", message: "Invalid playground session" } },
@@ -80,7 +83,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
     }
   }
 
-  // EmDash 1.7.1's playground user still has no createdAt, which every plugin route
+  // EmDash 1.8.0's playground user still has no createdAt, which every plugin route
   // reads for ctx.user; without it Payments' and Ship's pages fail with a 500.
   const response = await emdashPlayground(context, ((...args: Parameters<typeof next>) => {
     const locals = context.locals as { user?: { createdAt?: unknown } };

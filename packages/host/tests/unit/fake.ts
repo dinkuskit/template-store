@@ -5,7 +5,7 @@ import type { HostRuntime, RunWithRuntime } from "../../src/call.ts";
 
 export interface Sent { plugin: string; route: string; method: string; body: unknown; headers: Record<string, string>; user: unknown }
 export type Answers = Record<string, (body: never, sent: Sent) => unknown>;
-/** A sandboxed plugin's refusal as EmDash 1.7.1 passes it on. */
+/** A sandboxed plugin's refusal as EmDash 1.8.0 passes it on. */
 export class Refusal extends Error {}
 export const refuse = (message: string): never => { throw new Refusal(`Plugin r_demo:1.0.0 route demo failed: ${message}`); };
 

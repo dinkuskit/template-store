@@ -9,7 +9,7 @@ import type { HostRuntime } from "../../src/call.ts";
 import { CONTACT, HOME, newEncryptionKey, openStore, ORIGIN, outside, pinned } from "./store.mjs";
 
 /*
- * The host against real EmDash 1.7.1, SQLite, workerd and the merged Commerce, Payments and Ship builds (store.mjs).
+ * The host against real EmDash 1.8.0, SQLite, workerd and the merged Commerce, Payments and Ship builds (store.mjs).
  * The first store is reached through EmDash's real `withEmDashRuntime`.
  */
 
