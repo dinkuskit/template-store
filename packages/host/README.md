@@ -3,9 +3,25 @@
 The store Worker's own code between the DinkusKit plugins on an EmDash store. Commerce, Payments and Ship never call
 each other; this package carries every message between them, over private plugin routes that refuse anyone signed in.
 
-**Status:** not published. This repository's store uses it ([how](../../docs/implementation/host-checkout.md)). Tested
-against real EmDash 1.8.0 with the npm Commerce and Payments and the pinned Ship, on SQLite and, as the built store, on D1
-in local workerd. Stripe, Authorize.net and hosted Ship are stand-ins. Not run on a deployed Worker or production D1.
+**Status:** ready to publish, not published yet. The
+[DinkusKit store starter](https://github.com/dinkuskit/template-store) uses it from source
+([how](https://github.com/dinkuskit/template-store/blob/main/docs/implementation/host-checkout.md)). Tested against real
+EmDash 1.8.0 with the npm Commerce and Payments and the pinned Ship, on SQLite and, as the built store, on D1 in local
+workerd. Stripe, Authorize.net and hosted Ship are stand-ins. Not run on a deployed Worker or production D1.
+
+## What it works with
+
+| | Accepted | Tested |
+| --- | --- | --- |
+| [EmDash](https://www.npmjs.com/package/emdash) | `>=1.7.1 <2` | 1.8.0 |
+| Astro | `>=7.0.0 <8` | 7.1.3 |
+| Node | `>=24.15.0 <25` | 24.22.0 |
+| `@dinkuskit/commerce` | Host contract 1, with every route in `src/contract.ts` | 0.10.0-beta.2 |
+| `@dinkuskit/payments` | Every route in `src/contract.ts` | 0.7.0-beta.2 |
+
+EmDash and Astro are peer dependencies: the store brings both. When either plugin lacks a route, or Commerce speaks
+another version of the contract, new checkouts close and `host.health()` says why. What changed is in
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Use it
 
@@ -71,6 +87,46 @@ Start checkouts only through the host. Commerce's own public start route doesn't
 - **Payment review is logged** as `[dinkus-host] payment review: <order> <codes>`. For a payment that never became an
   order, that line is the only place that says so.
 
+## What each request runs on
+
+`createStoreServices` keeps what a storefront runs on: its database, its settings, and whatever else its pages ask for. A
+merchant's store gets its own every time. Only a demo, where every visitor has a store to themselves, is given others, by
+its own middleware and for one request at a time. Pages ask, and never look for a demo themselves.
+
+```ts
+import { createStoreServices, type StoreServices } from "@dinkuskit/host";
+
+interface ShopServices extends StoreServices {
+  banner: string | null;
+}
+// Once for the storefront: the merchant's own services.
+export const shop = createStoreServices<ShopServices>({ database: env.DB, env, banner: null });
+
+// In a page:
+const { database, isDemoStore, banner } = shop.resolve(Astro.locals);
+
+// In a demo's middleware, and nowhere else:
+shop.provide(context.locals, { isDemoStore: true, database: visitorDatabase, banner: "Nothing here is for sale." });
+```
+
+- **A request can't ask for a demo.** What was provided is kept beside the request's own `locals` object, not on it.
+  Headers, the address, cookies, a JSON body and properties of `locals` are never read, so a store that calls `provide`
+  nowhere is always the merchant's.
+- **A demo brings its own database.** `provide` throws `DEMO_STORE_DATABASE` for a demo store without one, or with the
+  very value the merchant's store has. When that value is a function that opens a database, it is up to you what the
+  demo's function opens.
+- **What isn't named stays the merchant's**, also when `provide` is called again for the same request: the second call
+  replaces the first. What `resolve` answers is frozen.
+
+Two more things a request can't decide:
+
+| Call | Answers |
+| --- | --- |
+| `readTrustedReturnOrigin(env)` | The store's own origin from `EMDASH_SITE_URL`, or null when that is no bare `https://` origin. Null means closed: never fall back to the request's Host or Origin |
+| `visitorIp(request)` | The visitor's IP from `CF-Connecting-IP`, or null. Only Cloudflare sets that header; on another server a visitor can send one |
+
+## Webhooks and the schedule
+
 Webhooks live at `/webhooks/payments/stripe` and `/webhooks/payments/authorize-net`.
 
 | Answer | When |
@@ -127,4 +183,5 @@ here, on EmDash's endpoint, with nothing added to Commerce.
 
 `pnpm --filter @dinkuskit/host test` runs the unit and real-store tests. The first run fetches and builds the pinned
 plugins under `.artifacts/host-plugins` (`tests/integration/plugins.mjs`). `pnpm --filter @dinkuskit/host build` writes `dist`, which is
-what a published package would hold; inside this repository the source is used as it is.
+what a published package would hold; inside this repository the source is used as it is. Pack and publish it with pnpm:
+only pnpm swaps in the entry points under `publishConfig`, so `npm pack` and `npm publish` stop with an error.
