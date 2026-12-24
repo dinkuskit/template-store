@@ -6,6 +6,7 @@ import {
   PLAYGROUND_TTL_SECONDS,
   playgroundSessionExpiresAt,
   readPlaygroundSession,
+  startedPlaygroundSession,
   recoverFromPlaygroundInitFailure,
   withoutPlaygroundSession,
 } from "../../src/features/playground/contract.js";
@@ -27,6 +28,16 @@ const initError = () =>
   );
 
 describe("playground session recovery", () => {
+  it("prefers EmDash 1.8's host-only name and strips both on restart", () => {
+    const request = new Request("https://play.example", {
+      headers: { cookie: "emdash_playground=old; __Host-emdash_playground=new" },
+    });
+    expect(readPlaygroundSession(request)).toBe("new");
+    expect(readPlaygroundSession(withoutPlaygroundSession(request))).toBeUndefined();
+    expect(
+      startedPlaygroundSession(new Headers({ "set-cookie": "__Host-emdash_playground=new; Secure; Path=/" })),
+    ).toBe("new");
+  });
   const now = Date.parse("2026-10-12T14:00:00Z");
 
   it("accepts a fresh ULID session and rejects made-up or expired ones", () => {

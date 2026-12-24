@@ -3,7 +3,7 @@ import { EmDashPreviewDB } from "@emdash-cms/cloudflare/db/playground";
 import { PluginBridge } from "@emdash-cms/cloudflare/worker";
 import {
   CLEAR_PLAYGROUND_COOKIE,
-  PLAYGROUND_COOKIE_NAME,
+  HOST_PLAYGROUND_COOKIE,
   applyPlaygroundNoIndex,
   dropRewrittenBodyHeaders,
   injectPlaygroundNoIndex,
@@ -74,11 +74,13 @@ export default {
     }
     const headers = new Headers(response.headers);
     applyPlaygroundNoIndex(headers);
+    if (staleSession && !startedPlaygroundSession(headers)) headers.append("Set-Cookie", CLEAR_PLAYGROUND_COOKIE);
     if (
-      staleSession &&
-      !headers.getSetCookie().some((c) => c.startsWith(`${PLAYGROUND_COOKIE_NAME}=`))
+      request.url.startsWith("https:") &&
+      headers.getSetCookie().includes(CLEAR_PLAYGROUND_COOKIE) &&
+      !headers.getSetCookie().some((c) => c.startsWith(`${HOST_PLAYGROUND_COOKIE}=`))
     ) {
-      headers.append("Set-Cookie", CLEAR_PLAYGROUND_COOKIE);
+      headers.append("Set-Cookie", `__Host-${CLEAR_PLAYGROUND_COOKIE}; Secure`);
     }
 
     const pluginLinks = retargetPlaygroundPluginLinks(new URL(request.url).pathname, requestOrigin);

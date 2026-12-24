@@ -1,5 +1,15 @@
 /** Public contract for the disposable TemplateStore playground. */
 export const PLAYGROUND_COOKIE_NAME = "emdash_playground";
+export const HOST_PLAYGROUND_COOKIE = `__Host-${PLAYGROUND_COOKIE_NAME}`;
+const sessionNames = [HOST_PLAYGROUND_COOKIE, PLAYGROUND_COOKIE_NAME];
+
+/** EmDash 1.8 prefers the host-only session on HTTPS, retaining a legacy fallback. */
+export function playgroundSession({ cookies, url }: {
+  cookies: { get(name: string): { value: string } | undefined }; url: URL;
+}) {
+  return (url.protocol === "https:" ? cookies.get(HOST_PLAYGROUND_COOKIE)?.value : undefined)
+    ?? cookies.get(PLAYGROUND_COOKIE_NAME)?.value;
+}
 /** Matches PLAYGROUND_STORE_META in src/features/guest-cart/storage.ts. */
 export const PLAYGROUND_STORE_META = "dinkus-playground-store";
 export const PLAYGROUND_TTL_SECONDS = 60 * 60;
@@ -138,23 +148,23 @@ export function isUsablePlaygroundSession(token: string, now = Date.now()): bool
 export function readPlaygroundSession(request: Request): string | undefined {
   const header = request.headers.get("cookie");
   if (!header) return undefined;
-  for (const part of header.split(";")) {
-    const index = part.indexOf("=");
-    if (index === -1) continue;
-    if (part.slice(0, index).trim() === PLAYGROUND_COOKIE_NAME) {
-      return part.slice(index + 1).trim();
-    }
-  }
-  return undefined;
+  const parts = header.split(";").map((part) => part.trim());
+  return playgroundSession({
+    url: new URL(request.url),
+    cookies: {
+      get(name) {
+        const part = parts.find((value) => value.startsWith(`${name}=`));
+        return part ? { value: part.slice(name.length + 1) } : undefined;
+      },
+    },
+  });
 }
 
 /** The playground session a response starts, from its Set-Cookie, or undefined. */
 export function startedPlaygroundSession(headers: Headers): string | undefined {
-  for (const cookie of headers.getSetCookie()) {
-    const value = cookie.split(";")[0] ?? "";
-    if (value.startsWith(`${PLAYGROUND_COOKIE_NAME}=`)) {
-      return value.slice(PLAYGROUND_COOKIE_NAME.length + 1) || undefined;
-    }
+  for (const name of sessionNames) {
+    const cookie = headers.getSetCookie().find((value) => value.startsWith(`${name}=`));
+    if (cookie) return cookie.split(";")[0]?.slice(name.length + 1) || undefined;
   }
   return undefined;
 }
@@ -181,7 +191,7 @@ export function withoutPlaygroundSession(request: Request): Request {
   const header = request.headers.get("cookie") ?? "";
   const kept = header
     .split(";")
-    .filter((part) => part.split("=")[0]?.trim() !== PLAYGROUND_COOKIE_NAME)
+    .filter((part) => !sessionNames.includes(part.split("=")[0]?.trim() ?? ""))
     .join(";")
     .trim();
   const headers = new Headers(request.headers);
