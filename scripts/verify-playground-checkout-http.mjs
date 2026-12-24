@@ -165,10 +165,14 @@ async function sellableItem(cookie) {
   return members[0].catalogItemId;
 }
 const cookieValue = (setCookies, name) => setCookies.map((c) => c.split(";")[0]).find((c) => c.startsWith(`${name}=`))?.slice(name.length + 1) ?? null;
+const cookieToken = (pair) => pair.slice(pair.indexOf("=") + 1);
 
 const { cookie: session } = await startPlaygroundVisitor(base, "203.0.113.7", server.output);
 const { cookie: foreignSession } = await startPlaygroundVisitor(base, "203.0.113.8", server.output);
 const { cookie: resetSession } = await startPlaygroundVisitor(base, "203.0.113.9", server.output);
+// EmDash 1.8 HTTPS sets __Host-emdash_playground; also test both cookie names carrying competing sessions.
+const competingAuthorizedSession = `${session}; emdash_playground=${cookieToken(foreignSession)}`;
+const competingForeignSession = `${foreignSession}; emdash_playground=${cookieToken(session)}`;
 const provisionedCart = await cartAdmission(session);
 const catalogItemId = await sellableItem(session);
 
@@ -281,10 +285,14 @@ const hiddenPage = (entry) => entry.status === 200 && entry.state !== "paid" && 
 const cases = {};
 async function returnMatrix(label) {
   cases[`${label}:page:authorized`] = await page("/checkout/success?session_id=cs_ignored", cookie);
+  cases[`${label}:page:competing-authorized`] = await page("/checkout/success", `${competingAuthorizedSession}; dk_cart=${capability}`);
   cases[`${label}:page:foreign`] = await page("/checkout/success", `${foreignSession}; dk_cart=${capability}`);
+  cases[`${label}:page:competing-foreign`] = await page("/checkout/success", `${competingForeignSession}; dk_cart=${capability}`);
   cases[`${label}:page:reset`] = await page("/checkout/success", `${resetSession}; dk_cart=${capability}`);
   cases[`${label}:registry:authorized`] = await request(`${COMMERCE}/checkout/guest/cart`, session, {}, capability);
+  cases[`${label}:registry:competing-authorized`] = await request(`${COMMERCE}/checkout/guest/cart`, competingAuthorizedSession, {}, capability);
   cases[`${label}:registry:foreign`] = await request(`${COMMERCE}/checkout/guest/cart`, foreignSession, {}, capability);
+  cases[`${label}:registry:competing-foreign`] = await request(`${COMMERCE}/checkout/guest/cart`, competingForeignSession, {}, capability);
   cases[`${label}:registry:reset`] = await request(`${COMMERCE}/checkout/guest/cart`, resetSession, {}, capability);
   // The paid cart read with a forged key, or from another site with the real key: no order, no contact.
   cases[`${label}:registry:forged-key`] = await request(`${COMMERCE}/checkout/guest/cart`, session, {}, forgedKey);
@@ -332,11 +340,9 @@ async function screenshots(prefix) {
   // PLAYWRIGHT_CHROMIUM_PATH points at a preinstalled Chromium when the pinned browser is not downloaded.
   const browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH } : {});
   for (const [name, options] of [["desktop", { viewport: { width: 1280, height: 900 } }], ["phone", devices["Pixel 7"]]]) {
-    const context = await browser.newContext({ ...options, extraHTTPHeaders: { "cf-connecting-ip": "203.0.113.7" } });
-    await context.addCookies(cookie.split("; ").map((pair) => {
-      const at = pair.indexOf("=");
-      return { name: pair.slice(0, at), value: pair.slice(at + 1), url: base };
-    }));
+    // EmDash 1.8 issues __Host-emdash_playground on HTTPS; Chromium rejects __Host- via addCookies on http://127.0.0.1,
+    // so forward the exact Cookie header on the local wrangler proxy hop.
+    const context = await browser.newContext({ ...options, extraHTTPHeaders: { "cf-connecting-ip": "203.0.113.7", cookie } });
     const tab = await context.newPage();
     await tab.goto(`${base}/checkout/success`);
     await tab.screenshot({ path: join(artifact, `${prefix}-${name}.png`), fullPage: true, animations: "disabled" });
@@ -349,6 +355,40 @@ await server.stop();
 server = await startPlaygroundWorker({ name: "checkout-proof", port, vars: READY, persistTo });
 await warmSession(session);
 await returnMatrix("restarted");
+// Live POST /_playground/reset clears both __Host-emdash_playground and legacy emdash_playground; without a valid
+// session cookie, protected reads redirect/fail before any order output or Payments I/O.
+const resetCallsBefore = calls.length;
+const resetPost = await fetch(`${base}/_playground/reset`, {
+  method: "POST",
+  headers: { origin: PLAYGROUND_PROOF_SITE, cookie: competingAuthorizedSession, "cf-connecting-ip": "203.0.113.7", "x-emdash-request": "1" },
+  redirect: "manual",
+});
+const resetSetCookies = resetPost.headers.getSetCookie();
+const postResetPage = await page("/checkout/success", `dk_cart=${capability}`);
+const postResetRegistryRes = await fetch(`${base}${COMMERCE}/checkout/guest/cart`, {
+  method: "POST",
+  body: "{}",
+  redirect: "manual",
+  headers: {
+    "content-type": "application/json",
+    origin: PLAYGROUND_PROOF_SITE,
+    "cf-connecting-ip": "203.0.113.7",
+    "x-commerce-guest-capability": capability,
+  },
+});
+const postResetRegistryText = await postResetRegistryRes.text();
+const resetInvalidation = {
+  status: resetPost.status,
+  clearsHostCookie: resetSetCookies.some((c) => c.startsWith("__Host-emdash_playground=") && /Max-Age=0|Expires=Thu, 01 Jan 1970/i.test(c)),
+  clearsLegacyCookie: resetSetCookies.some((c) => c.startsWith("emdash_playground=") && /Max-Age=0|Expires=Thu, 01 Jan 1970/i.test(c)),
+  postResetPageStatus: postResetPage.status,
+  postResetPageLocation: postResetPage.location,
+  postResetPageOrder: postResetPage.order,
+  postResetRegistryStatus: postResetRegistryRes.status,
+  postResetRegistryLocation: postResetRegistryRes.headers.get("location"),
+  postResetRegistryLeaksOrder: postResetRegistryText.includes("orderId") || postResetRegistryText.includes(PROOF_EMAIL),
+  paymentsCalls: calls.length - resetCallsBefore,
+};
 await server.stop();
 
 server = await startPlaygroundWorker({ name: "checkout-proof-expired", port, persistTo,
@@ -395,11 +435,21 @@ if (!cartUnchanged) failures.push(`the cart changed under refused writes: ${JSON
 if (missingOriginPaymentsCalls !== 0) failures.push(`missing origin: ${missingOriginPaymentsCalls} Payments calls, expected 0`);
 if (emptied.status !== 200) failures.push(`the cart after payment answered ${emptied.status}`);
 for (const [key, entry] of Object.entries(cases)) {
-  // The paying visitor sees the paid order live and after a restart; every foreign, reset and expired case
-  // is refused, or shows no order, before any Payments call.
-  const authorized = /^(live|shipped|restarted):.*:authorized$/.test(key);
+  // The paying visitor sees the paid order live and after a restart (including when a stale legacy cookie carries a
+  // competing foreign session); every foreign, competing-foreign, reset and expired case is refused, or shows no order,
+  // before any Payments call.
+  const authorized = /^(live|shipped|restarted):.*:(authorized|competing-authorized)$/.test(key);
   const ok = key.includes(":page:") ? (authorized ? paidPage(entry) : hiddenPage(entry)) : (authorized ? paidRead(entry) : refused(entry));
   if (!ok) failures.push(`${key} -> ${entry.status} ${JSON.stringify(entry.body ?? { state: entry.state, order: entry.order })?.slice(0, 200)}`);
+}
+if (!session.startsWith("__Host-emdash_playground=")) {
+  failures.push(`expected HTTPS playground to issue __Host-emdash_playground, got ${session.split("=")[0]}`);
+}
+if (resetInvalidation.status !== 200 || !resetInvalidation.clearsHostCookie || !resetInvalidation.clearsLegacyCookie ||
+    resetInvalidation.postResetPageStatus !== 302 || resetInvalidation.postResetPageOrder !== null ||
+    resetInvalidation.postResetRegistryStatus !== 302 || resetInvalidation.postResetRegistryLeaksOrder ||
+    resetInvalidation.paymentsCalls !== 0) {
+  failures.push(`reset invalidation failed: ${JSON.stringify(resetInvalidation)}`);
 }
 // Processing before the owner acts; Completed with the tracking after, on the page and in Commerce's cart read.
 const orderOf = (entry) => checkoutOf(entry)?.order ?? null;
@@ -445,6 +495,9 @@ console.log(`unpaidReturn: ${JSON.stringify(unpaid)}`);
 console.log(`storefrontRefusals: ${JSON.stringify(storefrontRefusals)}`);
 console.log(`sizePicker: ${JSON.stringify(sizePicker)}`);
 console.log(`writeRefusals: ${JSON.stringify(writeRefusals)} cartUnchanged=${cartUnchanged}`);
+console.log(`sessionCookieName: ${session.split("=")[0]}`);
+console.log(`competingCookiePrecedence: ${paidPage(cases["live:page:competing-authorized"]) && paidRead(cases["live:registry:competing-authorized"]) && hiddenPage(cases["live:page:competing-foreign"]) && refused(cases["live:registry:competing-foreign"])}`);
+console.log(`resetInvalidation: ${JSON.stringify(resetInvalidation)}`);
 console.log(`missingOriginUnavailable: cart=${missingCart} prepare=${missingPrepare.status} checkout=${missingStart.status} paymentsCalls=${missingOriginPaymentsCalls}`);
 console.log(JSON.stringify(summary, null, 2));
 if (failures.length) throw new Error(`real HTTP paid-order proof failed:\n${failures.join("\n")}`);
