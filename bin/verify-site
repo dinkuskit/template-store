@@ -76,6 +76,9 @@ function validFeedDocument(path, body) {
     const stack = [];
     let roots = 0;
     let channels = 0;
+    // RSS 2.0 requires the store's title, link and description, sent before the products.
+    const required = ["title", "link", "description"].map((name) => ({ name, text: "" }));
+    let children = 0;
     let valid = true;
     parser.onopentag = (tag) => {
       if (stack.length === 0) {
@@ -86,16 +89,20 @@ function validFeedDocument(path, body) {
         channels += 1;
         valid &&= tag.name === "channel";
       } else if (stack.length === 2) {
-        valid &&= tag.name === "item";
+        valid &&= tag.name === (required[children]?.name ?? "item");
+        children += 1;
       }
       stack.push(tag.name);
     };
     parser.onclosetag = () => stack.pop();
-    parser.ontext = (text) => { if (stack.length <= 2 && text.trim()) valid = false; };
+    parser.ontext = (text) => {
+      if (stack.length <= 2 && text.trim()) valid = false;
+      if (stack.length === 3 && children <= required.length) required[children - 1].text += text;
+    };
     parser.ondoctype = () => { valid = false; };
     parser.onerror = (error) => { throw error; };
     parser.write(body).close();
-    return valid && roots === 1 && channels === 1 && stack.length === 0;
+    return valid && roots === 1 && channels === 1 && stack.length === 0 && required.every(({ text }) => text.trim());
   } catch {
     return false;
   }

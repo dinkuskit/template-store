@@ -33,6 +33,8 @@ export type ServerCartPage = Readonly<{
   error: string | null;
   /** The cart key's public half, which names the cart a form was drawn for. */
   cartId: string | null;
+  /** Names what this page shows of the cart: its items, prices and shipping rate. Null when Commerce gave no token. */
+  reviewToken: string | null;
   /** Arrived from the abandoned cart email's stop link: the cart it opened, which the confirmation names. */
   askStop: string | null;
 }>;
@@ -82,6 +84,7 @@ function buildServerCartPage(
     view,
     snapshots,
     cartId: cartKeyId(readCartKey(ctx.cookies)),
+    reviewToken: (result.ok && result.reviewToken) || null,
     paymentHeld: paymentHoldsCart(result),
     continuePayment: paymentHoldsCart(result) && !isPlayground(ctx.locals),
     openPayment: isPlayground(ctx.locals) ? openPaymentUrl(result) : null,
@@ -116,6 +119,19 @@ export async function loadServerCartPage(ctx: ServerCartContext, checkoutAdmitte
     }
   }
   return buildServerCartPage(ctx, result, snapshots, snapshotFailed, checkoutAdmitted);
+}
+
+/**
+ * Why checkout can't start from the posted form yet, or null: the cart is not the one its `reviewToken` names, because
+ * another tab or a new price changed it, and the shopper has to see it first. A $0 order has no payment page to see it
+ * on (template-store#287). Commerce compares the token again as it locks the cart, for a change that lands in between.
+ */
+export function reviewError(page: ServerCartPage, reviewToken: string): string | null {
+  // An empty cart says so itself.
+  if (page.view.empty) return null;
+  if (page.reviewToken) return reviewToken === page.reviewToken ? null : cartErrorText("REVIEWED_CART_MISMATCH");
+  // Commerce gave this page no token, so it checks the posted one by itself. Without one, nothing starts.
+  return reviewToken ? null : cartErrorText("UNAVAILABLE");
 }
 
 export type CheckoutSsrData<TCouponBox> = Readonly<{

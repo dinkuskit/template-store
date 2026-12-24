@@ -108,7 +108,7 @@ export type AddonAnswer = Readonly<{ from: string; ref?: string; codes: readonly
 export type CouponAnswer = Readonly<{ codes: readonly CouponResult[]; answer: AddonAnswer | null }>;
 
 export type CouponAsk = Readonly<{
-  /** The cart key's public half; Coupons keeps only a hash of it. */
+  /** The cart key's public half, or the name one Pay holds its uses under (`checkCoupons`); Coupons keeps only a hash of it. */
   cart: string;
   connection?: string;
   email?: string;
@@ -195,7 +195,7 @@ export function readCouponForm(form: FormData): Readonly<{ codes: string[]; appl
   return { codes, applying: form.get("intent") === "apply" || removed.length > 0, draft: removed ? typed.slice(0, COUPON_CODE_MAX) : "" };
 }
 
-/** Gives a cart's held uses back when checkout starts with no code; holds lapse on their own after an hour. */
+/** Gives back the uses held under a Pay's own name. Holds lapse on their own after an hour. */
 export async function releaseCoupons(origin: string, cart: string): Promise<void> {
   await withStoreRuntime(async (runtime) => {
     const id = await couponsPluginId(runtime);
