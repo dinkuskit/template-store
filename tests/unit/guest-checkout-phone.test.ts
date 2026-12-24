@@ -26,6 +26,7 @@ import {
   startPlaygroundCheckout,
   type ServerCartContext,
 } from "../../src/features/guest-cart/server-cart.js";
+import { providePlaygroundStore } from "../../src/features/playground/store-services.js";
 
 type Line = { catalogItemId: string; quantity: number };
 type Attempt = { attemptId: string; redirectUrl: string | null };
@@ -175,7 +176,7 @@ function createContext(
   options: { url?: string; playground?: boolean } = {},
 ): ServerCartContext {
   const url = new URL(options.url ?? "https://shop.test/checkout");
-  return {
+  const ctx: ServerCartContext = {
     locals: {
       ...(options.playground ? { __playgroundDb: {} } : {}),
       emdash: {
@@ -195,6 +196,8 @@ function createContext(
     url,
     cookies: jar.cookies as never,
   };
+  if (options.playground) providePlaygroundStore(ctx.locals);
+  return ctx;
 }
 
 function billingForm(overrides: Record<string, string | null> = {}): FormData {

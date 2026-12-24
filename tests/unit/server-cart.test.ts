@@ -43,6 +43,7 @@ import {
 } from "../../src/features/playground-checkout/binding-auth.js";
 import { playgroundPaymentsFetch, withCheckoutVisitor } from "../../src/features/playground-checkout/payments-port.js";
 import { PLAYGROUND_COOKIE_NAME } from "../../src/features/playground/contract.js";
+import { providePlaygroundStore } from "../../src/features/playground/store-services.js";
 
 type Line = { catalogItemId: string; quantity: number };
 type Attempt = { attemptId: string; state: "pending" | "paid" | "recoverable-failure" | "released-retry"; redirectUrl: string | null; order?: Record<string, unknown> };
@@ -174,6 +175,7 @@ afterEach(() => {
 function playgroundContext(...args: Parameters<typeof context>) {
   const ctx = context(...args);
   Object.assign(ctx.locals, { __playgroundDb: {} });
+  providePlaygroundStore(ctx.locals);
   return ctx;
 }
 
@@ -293,9 +295,9 @@ describe("server cart", () => {
     cart.attempt = { attemptId: "att_1", state: "pending", redirectUrl: pay };
     // Every other store goes on through /checkout, whatever address Commerce has.
     expect(await loadServerCartPage(context(commerce, jar), true)).toMatchObject({ paymentHeld: true, continuePayment: true, openPayment: null });
-    expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: true, openPayment: pay });
+    expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: true, continuePayment: false, openPayment: pay });
     cart.attempt.redirectUrl = null;
-    expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: true, openPayment: null });
+    expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: true, continuePayment: false, openPayment: null });
     cart.attempt.state = "recoverable-failure";
     expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: true, openPayment: null });
     cart.attempt.state = "released-retry";
@@ -1089,6 +1091,7 @@ describe("playground receipt lifetime and cart rotation", () => {
     const locals = base.locals as unknown as Record<string, unknown>;
     locals.__playgroundDb = {};
     locals.__playgroundEnv = env;
+    providePlaygroundStore(locals);
     publishPlaygroundCheckoutBindings(locals, bindings);
     return base;
   }

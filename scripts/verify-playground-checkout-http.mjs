@@ -167,12 +167,15 @@ async function sellableItem(cookie) {
 const cookieValue = (setCookies, name) => setCookies.map((c) => c.split(";")[0]).find((c) => c.startsWith(`${name}=`))?.slice(name.length + 1) ?? null;
 const cookieToken = (pair) => pair.slice(pair.indexOf("=") + 1);
 
-const { cookie: session } = await startPlaygroundVisitor(base, "203.0.113.7", server.output);
+const { cookie: session, home } = await startPlaygroundVisitor(base, "203.0.113.7", server.output);
 const { cookie: foreignSession } = await startPlaygroundVisitor(base, "203.0.113.8", server.output);
 const { cookie: resetSession } = await startPlaygroundVisitor(base, "203.0.113.9", server.output);
 // EmDash 1.8 HTTPS sets __Host-emdash_playground; also test both cookie names carrying competing sessions.
 const competingAuthorizedSession = `${session}; emdash_playground=${cookieToken(foreignSession)}`;
 const competingForeignSession = `${foreignSession}; emdash_playground=${cookieToken(session)}`;
+// Only the playground's build puts the tour's card, and its styles, under the shop's header (astro.playground.config.mjs).
+const sheets = await Promise.all([...home.matchAll(/<link[^>]+href="(\/_astro\/[^"]+\.css)"/gu)].map(async ([, href]) => (await fetch(`${base}${href}`)).text()));
+const guide = { shown: home.includes("data-playground-guide-card"), styled: /\.playground-guide__card\b[^{}]*\{/u.test([home, ...sheets].join("\n")) };
 const provisionedCart = await cartAdmission(session);
 const catalogItemId = await sellableItem(session);
 
@@ -469,6 +472,7 @@ if (!otherShopper.ok) failures.push(`another shopper's cart showed the order: ${
 const sessionCalls = calls.filter((call) => call.path === "/v1/checkout/session");
 if (!sizePicker.refused || !sizePicker.cartUntouched || !sizePicker.merged || sizePicker.paymentsCalls !== 0) failures.push(`the size picker wrote a cart that did not fit: ${JSON.stringify(sizePicker)}`);
 if (sessionCalls.length === 0) failures.push("no Payments session was created");
+if (!guide.shown || !guide.styled) failures.push(`the shop's tour card: ${JSON.stringify(guide)}`);
 if (sessionCalls.some((call) => call.clientIp !== "203.0.113.7")) failures.push("a Payments session call lacked the visitor's IP");
 console.log(`trace: ${trace.length} cases`);
 console.log(`paymentsCalls: ${calls.map((call) => call.path).join(", ")}`);
@@ -491,6 +495,7 @@ console.log(`orderStatusHiddenFromOthers: ${otherShopper.ok && ["foreign", "rese
 console.log(`restartRecoveryPaid: ${paidPage(cases["restarted:page:authorized"]) && paidRead(cases["restarted:registry:authorized"])}`);
 console.log(`expiredRefused: ${hiddenPage(cases["expired:page:authorized"]) && refused(cases["expired:registry:authorized"])}`);
 console.log(`fieldCorrection: ${JSON.stringify(fieldCorrection)}`);
+console.log(`tourCard: ${JSON.stringify(guide)}`);
 console.log(`unpaidReturn: ${JSON.stringify(unpaid)}`);
 console.log(`storefrontRefusals: ${JSON.stringify(storefrontRefusals)}`);
 console.log(`sizePicker: ${JSON.stringify(sizePicker)}`);

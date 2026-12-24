@@ -27,6 +27,9 @@ const tourEntry = fileURLToPath(
 const mailEntry = fileURLToPath(
   new URL("./src/features/playground-plugins/mail-plugin.ts", import.meta.url),
 );
+const guideEntry = fileURLToPath(
+  new URL("./src/features/playground-tour/PlaygroundGuide.astro", import.meta.url),
+);
 
 export default defineConfig({
   output: "server",
@@ -72,6 +75,8 @@ export default defineConfig({
     },
     resolve: {
       alias: {
+        // The tour's card, where the shop's header has a place for a demo's guide (store-shell/StoreHeader.astro).
+        "./DemoGuide.astro": guideEntry,
         "@dinkuskit/commerce/features/checkout": fileURLToPath(
           new URL("./.artifacts/source-deps/playground-commerce/src/features/checkout/index.ts", import.meta.url),
         ),

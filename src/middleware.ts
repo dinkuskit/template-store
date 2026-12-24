@@ -23,6 +23,7 @@ import { storefrontUpgrader } from "./features/store-shell/storefront-upgrades.j
 import { isDemoCatalogProfile } from "./features/playground/demo-products.js";
 import { madeBeforeRegistryCommerce, restartPlaygroundStore } from "./features/playground/store-generation.js";
 import { playgroundSession } from "./features/playground/contract.js";
+import { provideDemoCatalog } from "./features/playground/store-services.js";
 import {
   COMMERCE_REGISTRY_RUNTIME_ID,
   GUEST_CHECKOUT_CAPABILITY_HEADER,
@@ -46,6 +47,7 @@ import { playgroundCheckoutBindingsFor } from "./features/playground-checkout/bi
 import { storedUser, withProductOnSale, type OnSaleRuntime } from "./features/product-on-sale/index.js";
 import { clearPagesWhenCatalogChanged, labelPageCaching } from "./features/page-caching/index.js";
 import { isStorefrontPath, siteIsStaging, withStagingRobots } from "./features/site-visibility/index.js";
+import { storeServices } from "./features/store-host/services.js";
 import {
   checkoutJsonError,
   checkoutLimited,
@@ -136,11 +138,9 @@ const storeRequest = defineMiddleware(async (context, next) => {
   const isProofMode =
     process.env.DINKUS_STOREFRONT_PROFILE === "proof" ||
     process.env.DINKUS_PROOF_MODE === "1";
-  const isPlayground =
-    Boolean((context.locals as { __playgroundDb?: unknown }).__playgroundDb);
-  const playgroundEnv =
-    ((context.locals as { __playgroundEnv?: Record<string, unknown> }).__playgroundEnv ??
-      process.env) as Record<string, unknown>;
+  // Only src/playground-middleware.ts makes a request a playground visitor's; nothing the request says can.
+  const { isDemoStore: isPlayground, env: playgroundEnv, database } = storeServices.resolve(context.locals);
+  if (!isPlayground && isDemoCatalogProfile()) provideDemoCatalog(context.locals);
   (globalThis as { __dinkusPlaygroundEnv?: Record<string, unknown> }).__dinkusPlaygroundEnv = playgroundEnv;
   // Resolve (and publish on locals) the persistent binding store once, so a cart read authorizes against
   // the same store start wrote.
@@ -218,7 +218,7 @@ const storeRequest = defineMiddleware(async (context, next) => {
     const session = playgroundSession(context);
     const runtime = context.locals.emdash as unknown as CommerceSeedRuntime | undefined;
     if (session && !seededPlaygroundSessions.has(session) && typeof runtime?.handlePluginApiRoute === "function") {
-      const db = (context.locals as { __playgroundDb: Parameters<typeof ensurePlaygroundDemoCatalog>[0] }).__playgroundDb;
+      const db = await database() as Parameters<typeof ensurePlaygroundDemoCatalog>[0];
       let pending = seedingPlaygroundSessions.get(session);
       if (!pending) {
         // A store the playground made before it ran Commerce's Registry build starts over (Ronald, 1 Nov 2026).
@@ -249,7 +249,7 @@ const storeRequest = defineMiddleware(async (context, next) => {
     // An older store takes the template's newer schema on its own database, D1 or
     // SQLite, as EmDash takes its migrations (template-store-self-upgrade-20261028).
     // Each playground visitor's database is seeded fresh, so it needs none.
-    await upgradeStorefrontSchema(async () => (await import("emdash/runtime")).getDb(), {
+    await upgradeStorefrontSchema(database, {
       mode: process.env.EMDASH_MIGRATIONS_MODE ?? import.meta.env.EMDASH_MIGRATIONS_MODE,
     });
   }

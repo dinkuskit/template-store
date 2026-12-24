@@ -8,6 +8,7 @@ const { COMMERCE_REGISTRY_RUNTIME_ID } = await import("../../src/features/guest-
 const { playgroundCheckoutAdmission } = await import("../../src/features/playground-checkout/index.js");
 const { storeBannerText } = await import("../../src/features/store-shell/checkout-copy.js");
 const { playgroundCheckoutConfigured, playgroundEnvOf } = await import("../../src/features/playground-checkout/payments-port.js");
+const { providePlaygroundStore } = await import("../../src/features/playground/store-services.js");
 
 const registryStart = `/_emdash/api/plugins/${COMMERCE_REGISTRY_RUNTIME_ID}/checkout/guest/start`;
 const nativeStart = "/_emdash/api/plugins/dinkus-commerce/checkout/guest/start";
@@ -36,6 +37,7 @@ async function call(path: string, opts: { playground?: boolean; ip?: string | nu
   if (opts.playground !== false) {
     locals.__playgroundDb = {};
     locals.__playgroundCheckoutLimiter = "limiter" in opts ? opts.limiter : { limit: async () => ({ success: true }) };
+    providePlaygroundStore(locals);
   }
   // The visitor's own Commerce (its Registry build, installed in the store) answers behind next().
   const next = vi.fn(async () => Response.json({ success: true, data: { forwardedBody: await request.text() } }));
@@ -158,10 +160,12 @@ describe("sandbox checkout body guard", () => {
       method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.7" }, body: stream, duplex: "half",
     } as RequestInit);
     const next = vi.fn(async () => new Response("native", { status: 200 }));
+    const locals = { emdash: null, __playgroundDb: {}, __playgroundCheckoutLimiter: { limit: async () => ({ success: true }) } };
+    providePlaygroundStore(locals);
     const response = await Promise.race([
       (onRequest as unknown as (c: unknown, n: unknown) => Promise<Response>)({
         url: new URL(request.url), request,
-        locals: { emdash: null, __playgroundDb: {}, __playgroundCheckoutLimiter: { limit: async () => ({ success: true }) } },
+        locals,
         cookies: { get: () => ({ value: "pg-session" }) },
       }, next),
       new Promise<Response>((_, reject) => setTimeout(() => reject(new Error("guard stalled")), 2_000)),
@@ -179,10 +183,12 @@ describe("the store's own checkout calls in the playground", () => {
     const dispatch = vi.fn(async () => ({ success: true, data: { ok: false, error: { code: "INVALID_CART", message: "x" } } }));
     const ctx = (ip: string | null, limiter: unknown) => {
       const url = new URL("https://playground.example/checkout");
+      const locals = { emdash: { handlePublicPluginApiRoute: dispatch }, __playgroundDb: {}, __playgroundCheckoutLimiter: limiter };
+      providePlaygroundStore(locals);
       return {
         url,
         request: new Request(url, { method: "POST", headers: ip ? { "cf-connecting-ip": ip } : {} }),
-        locals: { emdash: { handlePublicPluginApiRoute: dispatch }, __playgroundDb: {}, __playgroundCheckoutLimiter: limiter } as never,
+        locals: locals as never,
         cookies: { get: (name: string) => name === "dk_cart" ? { value: "cap1.secret" } : { value: "pg-session" }, set: () => undefined } as never,
       };
     };

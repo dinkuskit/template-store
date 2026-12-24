@@ -1,9 +1,14 @@
 ---
-import { SANDBOX_RATE_LIMIT_NOTICE, SANDBOX_TEST_CARD_NOTICE } from "./index.js";
+import type { TestCheckoutNotice } from "../store-host/services.js";
+
+interface Props {
+  notice: TestCheckoutNotice;
+}
+const { notice } = Astro.props;
 ---
 <aside class="sandbox-checkout-notice" data-sandbox-checkout-notice role="note">
-  <p data-sandbox-test-card>{SANDBOX_TEST_CARD_NOTICE}</p>
-  <p data-sandbox-rate-limit>{SANDBOX_RATE_LIMIT_NOTICE}</p>
+  <p data-sandbox-test-card>{notice.card}</p>
+  <p data-sandbox-rate-limit>{notice.limit}</p>
 </aside>
 <style>
   .sandbox-checkout-notice{width:min(70rem,calc(100% - 2rem));margin:1.5rem auto 0;padding:.9rem 1rem;border:1px solid var(--store-line);border-radius:.65rem;background:var(--store-surface);line-height:1.5}

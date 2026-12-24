@@ -10,7 +10,6 @@ import UnknownBlock from "../features/store-shell/blocks/UnknownBlock.astro";
 import CommerceCatalog from "../features/commerce-catalog/CommerceCatalog.astro";
 import { readCommerceCatalog } from "../features/commerce-catalog/index.js";
 import { acquireCheckoutAdmission } from "../features/guest-cart/host-checkout.js";
-import { playgroundCheckoutAdmission, playgroundCheckoutConfigured, playgroundEnvOf } from "../features/playground-checkout/index.js";
 import {
   STORE_DESCRIPTION,
   readStorefrontProfile,
@@ -38,10 +37,7 @@ if (productLinks.errors.length > 0) {
   console.error(`[product-url] excluded published product entries: ${productLinks.errors.join("; ")}`);
 }
 const productPaths = new Map(productLinks.products.map((product) => [product.commerceItemId, canonicalProductPath(product.slug)]));
-const isPlayground = Boolean((Astro.locals as { __playgroundDb?: unknown }).__playgroundDb);
-// A configured playground admits its sandbox checkout, as the cart page does.
-const checkoutAvailable = Boolean(playgroundCheckoutAdmission(isPlayground, playgroundCheckoutConfigured(playgroundEnvOf(Astro.locals)))) ||
-  Boolean(await acquireCheckoutAdmission(Astro).catch(() => null));
+const checkoutAvailable = Boolean(await acquireCheckoutAdmission(Astro).catch(() => null));
 const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 const guidanceState = catalogUnavailable ? "unavailable" : commerceProducts.length === 0 ? "empty" : "ready";
 const guidance = catalogGuidanceCopy(guidanceState, checkoutAvailable, showDemoBanner);

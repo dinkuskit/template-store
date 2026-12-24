@@ -2,7 +2,6 @@ import { getEmDashReferences } from "emdash";
 import { sql, type Kysely } from "kysely";
 import type { PublicCommerceProduct } from "../commerce-catalog/index.js";
 import { readInstalledCommerceProduct, type InstalledCatalogContext } from "../commerce-catalog/installed.js";
-import { offersCheckout, type CheckoutGateInput } from "../playground-checkout/index.js";
 import { SEEDED_PAGE_PRODUCTS } from "./seeded-page-products.js";
 
 export { SEEDED_PAGE_PRODUCTS };
@@ -360,9 +359,9 @@ export async function resolvePublishedProduct(
  * Product pages offer Add to cart wherever the shop sells: a shipping storefront, and the demo store, whose
  * guest cart is browser-only intent that stays honest about its closed checkout (hosted-demo-007). Every
  * product sells from its page on Commerce's Registry build (template-one-build-registry-20261031), so the
- * page is the one place to add to the cart. The playground offers it only once DINKUS_CHECKOUT_ENABLED turns
- * its sandbox checkout on; otherwise its page shows the cart-and-checkout-unavailable notice instead.
+ * page is the one place to add to the cart. A playground visitor's store offers it only once DINKUS_CHECKOUT_ENABLED
+ * turns its sandbox checkout on; otherwise its page shows the cart-and-checkout-unavailable notice instead.
  */
-export function productPageOffersCart(input: CheckoutGateInput): boolean {
-  return input.isPlayground ? offersCheckout(input) : true;
+export function productPageOffersCart(input: Readonly<{ isDemoStore: boolean; checkoutAvailable: boolean }>): boolean {
+  return !input.isDemoStore || input.checkoutAvailable;
 }

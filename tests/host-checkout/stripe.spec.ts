@@ -308,6 +308,36 @@ test("no plugin door that makes an order paid opens from outside, and neither do
   }
 });
 
+test("no request can ask for a demo: the store answers from its own D1, and Stripe sends the shopper back to its own address", async () => {
+  const session = "01KD8Z0000ABCDEFGHJKMNPQRS", evil = "https://evil.example";
+  const settings = { __playgroundDb: "1", isDemoStore: "true", demo: "1", DINKUS_CHECKOUT_ENABLED: "1", EMDASH_SITE_URL: evil };
+  const asking = String(new URLSearchParams(settings));
+  const claims = {
+    "x-playground-db": "1", "x-demo-store": "true", "x-forwarded-host": "evil.example", forwarded: "host=evil.example", referer: `${evil}/`,
+    "x-astro-locals": JSON.stringify({ __playgroundDb: {}, __playgroundEnv: settings, isDemoStore: true }),
+  };
+  const cookies = { emdash_playground: session, "__Host-emdash_playground": session, __playgroundDb: "1", isDemoStore: "true" };
+  const cookie = Object.entries(cookies).map((pair) => pair.join("=")).join("; ");
+  for (const path of ["/", "/products/camp-mug", "/cart", "/checkout", "/checkout/success", "/cart.js", "/playground-tour", "/connect-to-dinkuskit"]) {
+    const plain = await store.ask("GET", path), asked = await store.ask("GET", `${path}?${asking}`, { headers: { ...claims, cookie } });
+    expect([asked.status, asked.text], path).toEqual([plain.status, plain.text]);
+    expect(asked.text, path).not.toMatch(/data-store-demo-banner|data-playground|data-sandbox-checkout|data-demo-placeholder|evil\.example/);
+  }
+  const product = await store.ask("GET", `/products/camp-mug?${asking}`, { headers: { ...claims, cookie } });
+  expect([product.status, /<h1[^>]*>Camp mug<\/h1>/.test(product.text)]).toEqual([200, true]);
+
+  const jar = new Map(Object.entries(cookies)), headers = { ...claims, "cf-connecting-ip": "192.0.2.88" };
+  const post = (path: string, fields: Record<string, string>) =>
+    store.ask("POST", `${path}?${asking}`, { jar, headers: { ...headers, "content-type": "application/x-www-form-urlencoded" }, body: String(new URLSearchParams(fields)) });
+  expect((await post("/cart/add", { id: product.text.match(/name="id" value="([^"]+)"/)![1]!, quantity: "1" })).status).toBe(303);
+  const form = await store.ask("GET", `/checkout?${asking}`, { jar, headers });
+  const started = await post("/checkout", { ...CONTACT, ...shown(form.text), successUrl: evil, cancelUrl: "//evil.example", success_url: evil });
+  expect([started.status, new URL(started.headers.get("location")!).hostname]).toEqual([303, "checkout.stripe.com"]);
+  const sent = store.stripe.requests.filter(({ method, path }) => method === "POST" && path === "/v1/checkout/sessions").at(-1)!.form;
+  expect(["success_url", "cancel_url"].map((name) => sent.get(name)!.split("?")[0])).toEqual([`${SITE}/checkout/success`, `${SITE}/cart`]);
+  expect([...sent.values()].filter((value) => value.includes("evil.example"))).toEqual([]);
+});
+
 test("a full cart of long-named choices goes to Stripe, and an order with nothing to pay needs no payment page", async ({}, info) => {
   const catalog = (body: unknown) => store.plugin(COMMERCE, "catalog", body);
   const label = (prefix: string) => prefix.padEnd(160, "山"), key = (prefix: string) => prefix.padEnd(160, "x");

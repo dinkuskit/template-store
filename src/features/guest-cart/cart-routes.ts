@@ -5,7 +5,7 @@ import {
   cartJson,
   changeServerCart,
   cartKeyId,
-  isPlayground,
+  isDemoStore,
   keepStopLink,
   pickUpServerCart,
   stopCartEmails,
@@ -86,12 +86,12 @@ function asForm(body: FormData | Record<string, unknown>): FormData {
 function refused(context: APIContext, code: string): Response {
   const result: ServerCartResult = { ok: false, error: { code, message: "That cart change could not be made." } };
   return wantsJson(context.request, context.url)
-    ? json(cartJson(result, isPlayground(context.locals)), code === "FORBIDDEN" ? 403 : 400)
+    ? json(cartJson(result, isDemoStore(context.locals)), code === "FORBIDDEN" ? 403 : 400)
     : seeOther(withQuery("/cart", "cart_error", code === "FORBIDDEN" ? "INVALID_CART" : code));
 }
 
 /** GET /cart.js: the cart, as the page script and agents read it (Shopify's /cart.js). */
-export const getCart: APIRoute = async (context) => json(cartJson(await readServerCart(contextOf(context)), isPlayground(context.locals)));
+export const getCart: APIRoute = async (context) => json(cartJson(await readServerCart(contextOf(context)), isDemoStore(context.locals)));
 
 /** POST /cart/add (a plain form) and /cart/add.js (script): add one item, Shopify-style. */
 export const postAdd: APIRoute = async (context) => {
@@ -100,7 +100,7 @@ export const postAdd: APIRoute = async (context) => {
   const line = body ? readAddForm(asForm(body)) : null;
   if (!line) return refused(context, "INVALID_CART");
   const result = await addToServerCart(contextOf(context), line);
-  if (wantsJson(context.request, context.url)) return json(cartJson(result, isPlayground(context.locals)), statusFor(result));
+  if (wantsJson(context.request, context.url)) return json(cartJson(result, isDemoStore(context.locals)), statusFor(result));
   return result.ok
     ? seeOther(withQuery("/cart", "added", String(line.quantity)))
     : seeOther(withQuery("/cart", "cart_error", result.error.code));
@@ -113,7 +113,7 @@ export const postChange: APIRoute = async (context) => {
   const change = body ? readChangeForm(asForm(body)) : null;
   if (!change) return refused(context, "INVALID_CART");
   const result = await setServerCartQuantity(contextOf(context), change.id, change.quantity);
-  if (wantsJson(context.request, context.url)) return json(cartJson(result, isPlayground(context.locals)), statusFor(result));
+  if (wantsJson(context.request, context.url)) return json(cartJson(result, isDemoStore(context.locals)), statusFor(result));
   return result.ok ? seeOther("/cart") : seeOther(withQuery("/cart", "cart_error", result.error.code));
 };
 
@@ -203,7 +203,7 @@ export const postUpdate: APIRoute = async (context) => {
       (key !== undefined && (typeof key !== "string" || !key || key.length > 128))) return refused(context, "INVALID_CART");
   const result = await changeServerCart(contextOf(context), () => lines,
     { version, ...(typeof key === "string" ? { key } : {}) });
-  return json(cartJson(result, isPlayground(context.locals)), statusFor(result));
+  return json(cartJson(result, isDemoStore(context.locals)), statusFor(result));
 };
 
 /**

@@ -18,11 +18,12 @@ Neutral EmDash `1.8.0` storefront starter (`pnpm@11.9.0`, Node `24.22.0` per `.n
 - `pnpm exec playwright test <spec> --project=chromium-desktop` — targeted browser check (add `--project=chromium-mobile` for UI/layout edits).
 - `pnpm verify:host-checkout` — real workerd + D1 proof with Commerce, Payments, and Ship (required for checkout/host/Worker/public-boundary edits).
 - `bin/verify-web full` (`pnpm verify`) — checks, runtime, and desktop + mobile Playwright (available on demand; sharded CI `Store verification` on the exact PR head SHA is the authoritative full browser matrix, so local `full` is no longer required before closeout on every slice).
-- `pnpm run build:registry`, `pnpm run verify:access-routes`, `pnpm run verify:playground-config` — Registry/Access/Playground checks.
+- `pnpm run build:registry`, `pnpm run verify:access-routes`, `pnpm run verify:playground-config` — Registry/Access/Playground checks. `pnpm verify:playground-http` — the built playground Worker's checkout and tour (for playground edits).
 
 ## Hard traps
 
 - **Deploy & CSP:** run `pnpm run deploy` (not `pnpm deploy`); commit resource IDs in `wrangler.jsonc`, never secrets; never loosen `/checkout/pay` full-page `form-action` CSP (Authorize.net must never be framed); keep `/webhooks/payments/[provider]` rate-limited apart from shoppers; start/settle checkout only via `@dinkuskit/host`.
+- **Merchant by default:** pages and features ask `storeServices.resolve(locals)` (`src/features/store-host/services.ts`), never `locals.__playgroundDb`; only `src/playground-middleware.ts` may make a request a demo store, and what a demo adds goes through `src/features/playground/store-services.ts`.
 - **Schedule & fail-closed catalog:** every-minute cron runs late payments, Ship, and Courier beside EmDash's schedule (one failure must not stop the next); without Commerce mounted (`DINKUS_PAIRED_COMMERCE_DIR=""`), catalog fail-closes.
 - **Worktree hygiene & Node 24:** `scripts/check-worktree-text.mjs` fails on trailing whitespace or trailing blank lines; run `pnpm rebuild` if switching from Node 22; never commit `.env*`, secrets, or `runs/` media.
 
