@@ -9,6 +9,7 @@ import {
   readStorefrontProfile,
 } from "../features/store-shell/index.js";
 import { legacyPortableTextComponents } from "../features/store-shell/portable-text/index.js";
+import { offerSharedPage } from "../features/page-caching/index.js";
 import { hasPolicyBody } from "../features/store-shell/policy-content.js";
 import { canonicalUrl, jsonLdScript, storeReturnPolicyJsonLd } from "../features/store-shell/structured-data.js";
 import "../features/store-shell/global.css";
@@ -26,6 +27,7 @@ const canonical = canonicalUrl("/returns", Astro.site, Astro.url);
 const returnPolicyJsonLd = hasBody && !isPreview
   ? storeReturnPolicyJsonLd({ storeName: STORE_TITLE, storeUrl: canonicalUrl("/", Astro.site, Astro.url), returnsUrl: canonical })
   : null;
+if (entry) offerSharedPage(Astro.locals);
 ---
 <!doctype html>
 <html lang="en">

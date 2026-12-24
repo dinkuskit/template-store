@@ -36,6 +36,8 @@ it("builds Commerce, Payments and Email in from npm alone, and deletes the plain
       vars: { EMDASH_SITE_URL: saved.vars.EMDASH_SITE_URL, DINKUS_EMDASH_ADMIN_ENABLED: "1", DINKUS_CATALOG_PROFILE: "shipping", DINKUS_STOREFRONT_PROFILE: "shipping", DINKUS_PROOF_MODE: "0" },
       worker_loaders: [{ binding: "LOADER" }], triggers: { crons: ["* * * * *"] }, send_email: [{ name: "EMAIL" }], ratelimits: saved.ratelimits,
       kv_namespaces: saved.kv_namespaces,
+      // src/features/page-caching: the adapter turns this on for the cache provider in astro.config.mjs.
+      cache: { enabled: true },
     });
     expect(built.d1_databases).toMatchObject(saved.d1_databases);
     const mounted = [PLUGIN_IDS.commerce, PLUGIN_IDS.payments, PLUGIN_IDS.email];

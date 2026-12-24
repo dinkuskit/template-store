@@ -24,6 +24,11 @@ and Email come with the store, as the exact npm releases `package.json` pins.
 Checkout stays closed until your keys are saved; `/_emdash/api/dinkus/health`
 says why.
 
+Once your store is live, Cloudflare keeps the pages that are the same for every
+shopper for up to two minutes and shows them without running the store. A new
+price or a published page clears them. Carts, checkout and anyone signed in
+always get a page of their own ([page caching](docs/implementation/page-caching.md)).
+
 Org direction: [Vision](https://github.com/dinkuskit/.github/blob/main/VISION.md)
 and [Roadmap](https://github.com/dinkuskit/.github/blob/main/ROADMAP.md).
 

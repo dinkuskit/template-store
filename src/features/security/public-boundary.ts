@@ -1,4 +1,5 @@
 import { COMMERCE_RUNTIME_ID } from "../commerce-profile/selected.js";
+import { settleEdgeCaching } from "../page-caching/labels.js";
 import { providerOfWebhook } from "../store-host/webhook-paths.js";
 
 export interface SecurityPolicyCheck {
@@ -443,6 +444,7 @@ export function applySecurityHeaders(
  * (src/features/site-visibility) can't see them. None of them is a page a search
  * engine should keep, so each one asks search engines to stay away whether the
  * store is in staging or Live; the page a redirect points to answers for itself.
+ * They are not kept at the edge either.
  */
 export function applyWorkerAnswerHeaders(
   headers: Headers,
@@ -450,4 +452,5 @@ export function applyWorkerAnswerHeaders(
 ): void {
   applySecurityHeaders(headers, env);
   headers.set("X-Robots-Tag", "noindex, nofollow");
+  settleEdgeCaching(headers);
 }

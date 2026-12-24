@@ -16,11 +16,12 @@ import {
   readStorefrontProfile,
   resolveStoreBrandTitle,
 } from "../features/store-shell/index.js";
+import { offerSharedPage } from "../features/page-caching/index.js";
 import { catalogGuidanceCopy, isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
 import { canonicalProductPath, commercePageLinks, readProductEntries } from "../features/store-shell/product-routes.js";
 import "../features/store-shell/global.css";
 
-const { entry: page } = await getEmDashEntry("pages", "home");
+const { entry: page, error: pageError } = await getEmDashEntry("pages", "home");
 const pageData = page ? page.data as (typeof page.data & { layout?: BlockValue[] }) : undefined;
 const layout = pageData?.layout;
 const content = pageData?.content as PortableTextBlock[] | undefined;
@@ -53,6 +54,8 @@ const siteTagline = siteSettings?.tagline?.trim() || null;
 if (!composed && import.meta.env.DEV) {
   console.warn('[storefront] No published page with slug "home"; showing the default storefront. Load the neutral EmDash seed or publish a home page.');
 }
+// A copy that says the catalog is unavailable or checkout is closed must not outlast the moment it was true.
+if (!catalogUnavailable && checkoutAvailable && !pageError && !productCollection.error && !categoryEntries.error) offerSharedPage(Astro.locals);
 ---
 
 <!doctype html>
