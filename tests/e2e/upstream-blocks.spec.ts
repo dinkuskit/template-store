@@ -3,6 +3,7 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
+import { proofDatabase, proofDir } from "./helpers/store-paths";
 import { armWelcomeObserver, dismissWelcome } from "./helpers/welcome";
 
 const proofRoot = resolve("runs/upstream-blocks-20260926/browser");
@@ -391,14 +392,14 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
     expect(JSON.parse(migrationPreview).action).toBe("preview only");
     const cookies = await context.cookies(testInfo.project.use.baseURL as string);
     const cookieHeader = cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
-    const snapshotRoot = resolve(".artifacts/e2e/migration-snapshots", `${testInfo.project.name}-${process.pid}-${Date.now()}`);
+    const snapshotRoot = resolve(proofDir, "migration-snapshots", `${testInfo.project.name}-${process.pid}-${Date.now()}`);
     const backupPath = resolve(snapshotRoot, "pre-apply.db");
     const refusalPath = resolve(snapshotRoot, "existing-snapshot.db");
     const migrationBaseUrl = new URL(testInfo.project.use.baseURL as string);
     migrationBaseUrl.hostname = "127.0.0.1";
     const migrationArgs = [resolve("scripts/migrate-home-layout.mjs"), "--apply", `--base-url=${migrationBaseUrl.href}`];
     await mkdir(snapshotRoot, { recursive: true });
-    await copyFile(resolve(".artifacts/e2e/content.db"), refusalPath);
+    await copyFile(resolve(proofDatabase), refusalPath);
     expect(() => execFileSync(
       process.execPath,
       migrationArgs,
@@ -408,7 +409,7 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
           ...process.env,
           DINKUS_EMDASH_SESSION_COOKIE: cookieHeader,
           DINKUS_EMDASH_MIGRATION_CONFIRM: `apply:${item.id}`,
-          DINKUS_EMDASH_DB_PATH: resolve(".artifacts/e2e/content.db"),
+          DINKUS_EMDASH_DB_PATH: resolve(proofDatabase),
           DINKUS_EMDASH_BACKUP_PATH: refusalPath,
         },
       },
@@ -417,7 +418,7 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
       ...process.env,
       DINKUS_EMDASH_SESSION_COOKIE: cookieHeader,
       DINKUS_EMDASH_MIGRATION_CONFIRM: `apply:${item.id}`,
-      DINKUS_EMDASH_DB_PATH: resolve(".artifacts/e2e/content.db"),
+      DINKUS_EMDASH_DB_PATH: resolve(proofDatabase),
       DINKUS_EMDASH_BACKUP_PATH: backupPath,
     };
     const migrationApplied = execFileSync(process.execPath, migrationArgs, { encoding: "utf8", env: migrationEnv });

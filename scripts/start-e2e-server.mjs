@@ -20,6 +20,9 @@ const profile = process.env.DINKUS_STOREFRONT_PROFILE ?? "proof";
 const options = validateOfflineE2EOptions({
   root,
   profile,
+  relativeDir: profile === "shipping"
+    ? process.env.DINKUS_SHIPPING_E2E_ARTIFACT_DIR
+    : process.env.DINKUS_E2E_ARTIFACT_DIR,
   port: profile === "shipping"
     ? (process.env.DINKUS_SHIPPING_E2E_PORT ?? process.env.DINKUS_E2E_PORT ?? "4638")
     : (process.env.DINKUS_E2E_PORT ?? "4637"),

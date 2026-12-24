@@ -5,10 +5,10 @@ MODE="${1:-quick}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-if [[ "$MODE" != "quick" && "$MODE" != "full" && "$MODE" != "checks" && "$MODE" != "browser" ]]; then
-  echo "usage: bin/verify-web [quick|full|checks|browser]" >&2
-  exit 2
-fi
+case "$MODE" in
+  quick|checks|runtime|browser|full) ;;
+  *) echo "usage: bin/verify-web [quick|checks|runtime|browser|full]" >&2; exit 2 ;;
+esac
 
 # VERIFY_E2E_PROJECTS (comma-separated Playwright project names) narrows the
 # browser tests; unset runs every project. VERIFY_E2E_SHARD (a number) runs
@@ -32,38 +32,67 @@ fi
 # (scripts/lib/store-env.mjs).
 for name in DINKUS_STOREFRONT_PROFILE EMDASH_SITE_URL DINKUS_EMAIL_FROM; do export "$name=${!name:-}"; done
 
-# The playground's released plugins, for the checks' own tests. The store's plugins are npm packages, already
-# installed, so the browser tests need none of this.
-if [[ "$MODE" != "browser" ]]; then
+track_child() {
+  child_pid=$1
+  trap 'kill -TERM "$child_pid" 2>/dev/null || true; wait "$child_pid" 2>/dev/null || true' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
+wait_for_child() {
+  local status=0
+  wait "$child_pid" || status=$?
+  trap - INT TERM EXIT
+  return "$status"
+}
+
+run_browser() {
+  if [[ -n "${VERIFY_E2E_SHARD:-}" || "${VERIFY_E2E_LANES:-1}" == 1 ]]; then
+    pnpm exec playwright test ${PLAYWRIGHT_PROJECT_ARGS[@]+"${PLAYWRIGHT_PROJECT_ARGS[@]}"}
+    return
+  fi
+  if [[ "$VERIFY_E2E_LANES" != 2 ]]; then
+    echo "VERIFY_E2E_LANES must be 1 or 2" >&2
+    exit 2
+  fi
+
+  # Forward signals sent to this shell even when it is waiting on the coordinator.
+  node scripts/e2e-lanes.mjs ${PLAYWRIGHT_PROJECT_ARGS[@]+"${PLAYWRIGHT_PROJECT_ARGS[@]}"} &
+  track_child "$!"
+  wait_for_child
+}
+
+# The store tests import the playground's pinned Commerce source. The runtime
+# tests provision their own fixtures, and the browser uses dev servers.
+if [[ "$MODE" == quick || "$MODE" == checks || "$MODE" == full ]]; then
   pnpm prepare:sources
+  # Type checking can overlap the two suites. Keep the suites sequential so
+  # their worker pools don't compete for the same cores.
+  pnpm exec astro check &
+  track_child "$!"
+  node --test tests/workflows/*.test.mjs
+  pnpm exec vitest run --project store --project host-unit
+  wait_for_child
+  node scripts/check-features.mjs
+  node scripts/check-worktree-text.mjs
+  node scripts/verify-media-mapping.mjs
+  git diff --check
 fi
-if [[ "$MODE" != "quick" ]]; then
-  # The proof store also runs the pinned DinkusKit Reviews, for the product page's stars and reviews.
+
+if [[ "$MODE" == runtime || "$MODE" == full ]]; then
+  pnpm exec vitest run --project runtime
+fi
+
+if [[ "$MODE" == browser || "$MODE" == full || "$MODE" == checks ]]; then
   node scripts/prepare-paired-reviews.mjs
 fi
 
-# browser runs only the build and the browser tests; checks runs everything
-# else. CI runs the browser shards beside one checks job, so together they run
-# all of full.
-if [[ "$MODE" == "browser" ]]; then
+if [[ "$MODE" == browser ]]; then
+  run_browser
+elif [[ "$MODE" == full || "$MODE" == checks ]]; then
   pnpm exec astro build
-  pnpm exec playwright test ${PLAYWRIGHT_PROJECT_ARGS[@]+"${PLAYWRIGHT_PROJECT_ARGS[@]}"}
-  echo "verify-web: ${MODE} passed"
-  exit 0
-fi
-
-pnpm exec astro check
-pnpm exec vitest run
-node --test tests/workflows/*.test.mjs
-node scripts/check-features.mjs
-node scripts/check-worktree-text.mjs
-node scripts/verify-media-mapping.mjs
-git diff --check
-
-if [[ "$MODE" == "full" || "$MODE" == "checks" ]]; then
-  pnpm exec astro build
-  if [[ "$MODE" == "full" ]]; then
-    pnpm exec playwright test ${PLAYWRIGHT_PROJECT_ARGS[@]+"${PLAYWRIGHT_PROJECT_ARGS[@]}"}
+  if [[ "$MODE" == full ]]; then
+    run_browser
   fi
   export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost,::1"
   export no_proxy="${no_proxy:+$no_proxy,}127.0.0.1,localhost,::1"
@@ -77,7 +106,7 @@ if [[ "$MODE" == "full" || "$MODE" == "checks" ]]; then
     wait "$VERIFY_SITE_PID" 2>/dev/null || true
   }
   trap cleanup_verify_site EXIT
-  for attempt in {1..60}; do
+  for _ in {1..60}; do
     if curl --silent --fail --max-time 15 "http://127.0.0.1:${VERIFY_SITE_PORT}/" >/dev/null; then
       break
     fi

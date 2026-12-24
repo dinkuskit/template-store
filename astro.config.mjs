@@ -42,6 +42,8 @@ const artifactSlotMatch = databaseUrl.match(
 const viteCacheDir = artifactSlotMatch
   ? `.artifacts/${artifactSlotMatch[1]}/vite-cache`
   : "node_modules/.vite";
+// The Node adapter stores sessions in Astro's cache, independently of Vite.
+const laneSlot = artifactSlotMatch?.[1]?.match(/^(?:e2e(?:-shipping)?|built-unknown-fallback)-lane-[12]$/u)?.[0];
 
 const siteUrl = process.env.EMDASH_SITE_URL?.trim() || undefined;
 // A Cloudflare store sends from its own address through Cloudflare (store-email-sender-20261122); EmDash picks it on
@@ -121,6 +123,7 @@ const storeHealthRoute = {
 };
 
 export default defineConfig({
+  ...(laneSlot ? { cacheDir: `.artifacts/${laneSlot}/astro-cache` } : {}),
   output: "server",
   trailingSlash: "never",
   adapter: isCloudflare

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 
+import { proofDatabase as DATABASE } from "./store-paths";
 import { REVIEWS_REGISTRY_RUNTIME_ID, resolvePairedReviewsDir } from "../../../scripts/lib/paired-reviews.mjs";
 
 // The installed DinkusKit Reviews: the pinned build the proof store mounts under its Registry id
@@ -9,7 +10,6 @@ import { REVIEWS_REGISTRY_RUNTIME_ID, resolvePairedReviewsDir } from "../../../s
 // shape its request run keeps once the email went out, then use the store's pages; the pages ask the real
 // plugin routes.
 export const REVIEWS_ID: string = REVIEWS_REGISTRY_RUNTIME_ID;
-const DATABASE = ".artifacts/e2e/content.db";
 const DAY = 86_400_000;
 const sql = (value: string) => `'${value.replaceAll("'", "''")}'`;
 const sqlite = (statement: string) => execFileSync("sqlite3", ["-json", DATABASE, statement], { encoding: "utf8" });

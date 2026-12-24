@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { browserLanes } from "../../scripts/e2e-lanes.mjs";
+import { buildOfflineE2EEnvironment, disposableDirectory } from "../../scripts/lib/offline-e2e-environment.mjs";
 import {
   DEFAULT_SPEC_DURATION,
   SHARDS,
@@ -45,6 +47,46 @@ test("LPT shard plan is non-empty, co-locates shipping specs, drops retired spec
     plan.shards.map((b) => b.specs),
     reversed.shards.map((b) => b.specs),
   );
+});
+
+test("two local lanes cover every spec once with separate servers, stores and cleanup paths", () => {
+  const specs = discoverSpecs();
+  const plan = planShards(specs, { shards: 2 });
+  assert.ok(plan.maxToMeanRatio <= 1.15);
+  const lanes = browserLanes();
+  assert.equal(lanes.length, 2);
+  const ports = new Set();
+  const paths = new Set();
+  const selected = [];
+  const reserve = (set, value) => {
+    assert.ok(value && !set.has(value), `missing or reused lane resource: ${value}`);
+    set.add(value);
+  };
+  for (const [index, { args, env }] of lanes.entries()) {
+    const filters = getShardFilters(plan, index + 1);
+    assert.deepEqual(args, [`--output=test-results/playwright-lane-${index + 1}`, ...filters]);
+    reserve(paths, args[0]);
+    selected.push(...specs.filter((spec) => filters.some((pattern) => new RegExp(pattern, "u").test(`tests/e2e/${spec}.spec.ts`))));
+    for (const key of ["DINKUS_E2E_PORT", "DINKUS_SHIPPING_E2E_PORT", "DINKUS_BUILT_FALLBACK_PREP_PORT", "DINKUS_BUILT_FALLBACK_PORT"]) {
+      reserve(ports, env[key]);
+    }
+    reserve(paths, disposableDirectory(".artifacts/built-unknown-fallback", env.DINKUS_BUILT_FALLBACK_DIR));
+    for (const [profile, prefix] of [["proof", "DINKUS_E2E"], ["shipping", "DINKUS_SHIPPING_E2E"]]) {
+      const relativeDir = env[`${prefix}_ARTIFACT_DIR`];
+      reserve(paths, relativeDir);
+      const child = buildOfflineE2EEnvironment({}, {
+        root: process.cwd(), profile, port: env[`${prefix}_PORT`], relativeDir,
+      }, () => "/commerce", () => null);
+      assert.equal(child.DINKUS_TEMPLATE_DB_URL, `file:./${relativeDir}/content.db`);
+      assert.equal(child.DINKUS_TEMPLATE_UPLOADS_DIR, `./${relativeDir}/uploads`);
+    }
+  }
+  assert.deepEqual(selected.sort(), [...specs].sort());
+  assert.equal(lanes.filter(({ args }) => planE2EServers(args).shipping).length, 1);
+  assert.equal(browserLanes(["--project=shipping-chromium-desktop"]).length, 1);
+  for (const path of ["", ".artifacts", ".artifacts/e2e-shipping", ".artifacts/e2e-lane-1/..", "/tmp"]) {
+    assert.throws(() => disposableDirectory(".artifacts/e2e", path), /Invalid disposable directory/u);
+  }
 });
 
 test("--check fails loudly on an unknown/unweighted spec on disk or a deleted spec in the manifest", () => {
