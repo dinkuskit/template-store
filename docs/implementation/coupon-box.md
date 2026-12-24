@@ -12,7 +12,7 @@ The discount box sits in the checkout page's order summary. It takes codes only 
 
 Pay goes ahead only when Coupons answered every code, every code applies, and the answer for Commerce came with them; anything less keeps checkout waiting. If the catalog or a product page can't be read, the codes aren't checked at all and the box says "Discount codes can't be checked right now".
 
-If Pay stops before Coupons is asked (a contact field is refused, or checkout is closed), the codes are kept and what they take off is drawn again, holding nothing. If Coupons does not answer, each kept code is listed as "not checked yet" with its own Remove button, so the shopper can check out without it.
+If Pay stops before Coupons is asked (the cart changed since the page was drawn, a contact field is refused, or checkout is closed), the codes are kept and what they take off is drawn again, holding nothing. If Coupons does not answer, each kept code is listed as "not checked yet" with its own Remove button, so the shopper can check out without it.
 
 No script is needed. Applied codes ride along as hidden `coupon` fields, at most 6, each at most 64 characters, with repeats dropped whatever their case.
 
@@ -31,6 +31,17 @@ Only a cart key that Commerce has just accepted names a cart to Coupons. A refus
 Coupons counts a use when the store's courier brings Commerce's `order.paid` news, about once a minute. The courier asks for Commerce as `dinkus-commerce`, and finds it under its Registry id through EmDash's `registry_slug`, so the store pins `@dinkuskit/courier` at a commit with that lookup (dinkuskit/courier#4).
 
 The store refuses Coupons' answer unless it comes `from: "dinkus-coupons"`, names every line in the order sent with the price and quantity sent, and every amount is whole cents. A refused or missing answer shows "Discount codes can't be checked right now" and keeps checkout waiting.
+
+## When a hold goes back
+
+A hold is for a payment. The store gives it back as soon as it learns that none can come of it:
+
+- **Checkout never started.** Commerce refused it (it doesn't ship to that country, or the cart changed), or the store can't take payments now.
+- **Checkout ended unpaid.** Payments is certain that no payment page was made, or the page ran out. The store learns this on Pay, on the return page, on Continue to payment, or when the shopper changes the cart.
+
+Coupons' release takes only the cart, so the store asks Commerce for that cart right before it. The hold stays when a payment is open in another tab, when nobody can say yet what became of one, and when the order is paid, because Coupons has still to count the use. A payment that comes in late still makes its order with the discount.
+
+Two things are left to the hour. When nobody comes back, the one-minute timer frees the cart in Commerce, but neither plugin tells it which cart to release in Coupons. And a second Pay for the same cart, in the moment between its own hold and Commerce's lock, can lose that hold to the first one's release.
 
 ## A line's categories
 

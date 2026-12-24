@@ -195,7 +195,7 @@ export function readCouponForm(form: FormData): Readonly<{ codes: string[]; appl
   return { codes, applying: form.get("intent") === "apply" || removed.length > 0, draft: removed ? typed.slice(0, COUPON_CODE_MAX) : "" };
 }
 
-/** Gives a cart's held uses back when checkout starts with no code; holds lapse on their own after an hour. */
+/** Gives a cart's held uses back: checkout starts with no code, or ended with nothing to pay. Holds lapse on their own after an hour. */
 export async function releaseCoupons(origin: string, cart: string): Promise<void> {
   await withStoreRuntime(async (runtime) => {
     const id = await couponsPluginId(runtime);

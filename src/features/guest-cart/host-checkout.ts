@@ -13,6 +13,8 @@ import {
   checkoutRequest,
   isPlayground,
   readCartKey,
+  releaseUnpaidCoupons,
+  settleCart,
   startPlaygroundCheckout,
   startRefusal,
   writeCartCookies,
@@ -70,11 +72,14 @@ const saysNobodyPays = (locals: App.Locals) => isDemoStoreNoticeEnabled(readStor
 
 /** Opens the payment page, or finds the one already open. */
 async function open(ctx: ServerCartContext, input: Pick<StartCheckoutInput, "cartKey" | "checkout">): Promise<StartCheckoutResult> {
-  return storeHost.startCheckout({
+  const started = await storeHost.startCheckout({
     ...input,
     ...PAGES,
     ...(saysNobodyPays(ctx.locals) ? { requiredMode: "test" as const } : {}),
   });
+  // No page was opened. `pending` is not one of these: nobody knows yet, so its discount uses stay held.
+  if (started.status === "refused" || started.status === "closed" || started.status === "ended") await releaseUnpaidCoupons(ctx, input.cartKey);
+  return started;
 }
 
 /**
@@ -82,19 +87,23 @@ async function open(ctx: ServerCartContext, input: Pick<StartCheckoutInput, "car
  * a notice came, is never sent to pay again.
  */
 async function resume(ctx: ServerCartContext, cartKey: string): Promise<StartCheckoutResult> {
-  const settled = await storeHost.settleCheckout({ cartKey });
+  const settled = await settleCart(ctx, cartKey);
   return settled.status === "unpaid" ? open(ctx, { cartKey }) : settled;
 }
 
-/** Starts checkout from the saved cart with the shopper's contact. */
+/**
+ * Starts checkout from the saved cart with the shopper's contact. `reviewToken` names the cart they were shown, and
+ * Commerce locks only that one (template-store#287).
+ */
 export async function startServerCheckout(
   ctx: ServerCartContext,
   contact: GuestCheckoutContact,
+  reviewToken: string,
   news = false,
   addons: readonly (AddonAnswer | TaxAnswer)[] = [],
 ): Promise<CheckoutStep> {
   if (isPlayground(ctx.locals)) {
-    const started = await startPlaygroundCheckout(ctx, contact, news, addons);
+    const started = await startPlaygroundCheckout(ctx, contact, news, addons, reviewToken);
     if (!started.ok) return { ok: false, error: started.error };
     if (started.checkout.state === "paid") return go(PAGES.successUrl);
     const payment = openPaymentUrl(started);
@@ -102,7 +111,7 @@ export async function startServerCheckout(
   }
   const cartKey = readCartKey(ctx.cookies);
   if (!cartKey) return stop("NO_CART");
-  return nextStep(await open(ctx, { cartKey, checkout: checkoutRequest(contact, news, addons) }));
+  return nextStep(await open(ctx, { cartKey, checkout: checkoutRequest(contact, news, addons, reviewToken) }));
 }
 
 /** Goes on with the checkout already under way: to its payment page, or to what became of it. Nothing new is bought. */
@@ -118,7 +127,7 @@ export async function continueServerCheckout(ctx: ServerCartContext): Promise<Ch
 export async function leaveReplacedCart(ctx: ServerCartContext, cart: unknown): Promise<void> {
   const cartKey = readCartKey(ctx.cookies);
   if (!cartKey || cartKeyId(cartKey) !== cart) return;
-  const settled = await storeHost.settleCheckout({ cartKey });
+  const settled = await settleCart(ctx, cartKey);
   if (settled.status !== "pending" || !LEFT_BEHIND.has(settled.code)) return;
   ctx.cookies.delete(CART_COOKIE, { path: "/" });
   writeCartCookies(ctx, null, 0);

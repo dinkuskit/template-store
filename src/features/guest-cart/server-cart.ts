@@ -1,3 +1,4 @@
+import type { SettleCheckoutResult } from "@dinkuskit/host";
 import type { AstroCookies } from "astro";
 
 import {
@@ -12,7 +13,7 @@ import {
   type GuestCheckoutProjection,
 } from "./checkout-protocol.js";
 import { canDispatchInstalledGuestCheckout, readInstalledCheckoutReadiness } from "./checkout-admission.js";
-import { withStoreRuntime, type AddonAnswer } from "../coupons/index.js";
+import { releaseCoupons, withStoreRuntime, type AddonAnswer } from "../coupons/index.js";
 import { storeHost } from "../store-host/index.js";
 import type { TaxAnswer } from "../tax/index.js";
 import { GUEST_CART_MAX_LINES, GUEST_CART_MAX_QUANTITY } from "./intent.js";
@@ -56,7 +57,7 @@ export type ServerCart = Readonly<{
 }>;
 export type ServerCartError = Readonly<{ code: string; message: string }>;
 export type ServerCartResult =
-  | Readonly<{ ok: true; cart: ServerCart; checkout: GuestCheckoutProjection }>
+  | Readonly<{ ok: true; cart: ServerCart; checkout: GuestCheckoutProjection; reviewToken?: string }>
   | Readonly<{ ok: false; error: ServerCartError; cart?: ServerCart; checkout?: GuestCheckoutProjection }>;
 
 /** A line a shopper or agent asks for: a Commerce item, or a product with its option labels. */
@@ -81,6 +82,7 @@ export const CART_ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
   PRODUCT_UNAVAILABLE: "That item is sold out or no longer for sale.",
   CHECKOUT_FROZEN: "Your cart is held while a payment is open. Finish paying, or wait for the payment to expire.",
   CONTENTION: "Your cart changed in another tab. Check it and try again.",
+  REVIEWED_CART_MISMATCH: "Your cart or a price changed since you opened this page. Check your items and total, then continue.",
   INVALID_CART: "That cart change could not be made.",
   INVALID_INPUT: "That cart change could not be made.",
   CART_FULL: `A cart holds up to ${GUEST_CART_MAX_LINES} items and ${GUEST_CART_MAX_QUANTITY} of each.`,
@@ -182,7 +184,7 @@ function unwrap(body: unknown): unknown {
 }
 
 type CommerceAnswer =
-  | Readonly<{ ok: true; capability?: string; contactRequirements?: GuestCheckoutContactRequirements; cart: ServerCart | null; checkout: GuestCheckoutProjection }>
+  | Readonly<{ ok: true; capability?: string; contactRequirements?: GuestCheckoutContactRequirements; reviewToken?: string; cart: ServerCart | null; checkout: GuestCheckoutProjection }>
   | Readonly<{ ok: false; code: string; message?: string; playgroundBindingDenied?: true }>;
 
 /** One in-process call to a Commerce guest route; the answer is size-bounded and validated like the old relay. */
@@ -311,6 +313,7 @@ async function callCommerce(
       ok: true,
       ...(parsed.capability ? { capability: parsed.capability.capability } : {}),
       ...(parsed.contactRequirements ? { contactRequirements: parsed.contactRequirements } : {}),
+      ...(parsed.reviewToken ? { reviewToken: parsed.reviewToken } : {}),
       cart,
       checkout: parsed.checkout,
     };
@@ -356,7 +359,28 @@ export async function readServerCart(ctx: ServerCartContext): Promise<ServerCart
   }
   const cart = answer.cart ?? emptyCart();
   syncCount(ctx, cart.itemCount);
-  return { ok: true, cart, checkout: answer.checkout };
+  return { ok: true, cart, checkout: answer.checkout, ...(answer.reviewToken ? { reviewToken: answer.reviewToken } : {}) };
+}
+
+/**
+ * Gives back the discount uses a cart holds once no payment can come of them (template-store#282): its checkout was
+ * refused before anything was locked, or ended unpaid. Coupons knows a hold only by its cart, so Commerce is asked here,
+ * at the last moment, whether the cart is free. A checkout another tab has started, one nobody can speak for yet and a
+ * paid order, whose use Coupons has still to count, all keep theirs.
+ */
+export async function releaseUnpaidCoupons(ctx: ServerCartContext, cartKey: string): Promise<void> {
+  const cart = cartKeyId(cartKey);
+  const now = await callCommerce(ctx, "cart", {}, cartKey);
+  if (cart && now.ok && (now.checkout.attemptId === null || now.checkout.state === "released-retry")) {
+    await releaseCoupons(trustedStoreOrigin(ctx), cart);
+  }
+}
+
+/** Asks what became of the cart's checkout. One that is over gives back the discount uses it held. */
+export async function settleCart(ctx: ServerCartContext, cartKey: string): Promise<SettleCheckoutResult> {
+  const settled = await storeHost.settleCheckout({ cartKey });
+  if (settled.status === "ended") await releaseUnpaidCoupons(ctx, cartKey);
+  return settled;
 }
 
 /** Keep the readable count right after a change made elsewhere (another tab, an agent, an expired cart). */
@@ -586,7 +610,7 @@ export async function changeServerCart(
     // Held by a checkout that may be over by now: its payment page can run out or be paid without Commerce having heard.
     let refusal = answer.ok ? null : answer.code;
     if (refusal === "CHECKOUT_FROZEN" && tries === 0 && !isPlayground(ctx.locals)) {
-      const { status } = await storeHost.settleCheckout({ cartKey: key });
+      const { status } = await settleCart(ctx, key);
       if (status === "ended" || status === "paid") {
         if (options.version === undefined) continue;
         // An agent quoted the held cart's version, and settling moved it on: it reads the cart again first.
@@ -661,9 +685,10 @@ export function setServerCartQuantity(ctx: ServerCartContext, catalogItemId: str
 }
 
 /** What Commerce's start and its add-ons door take besides the cart. */
-export function checkoutRequest(contact: GuestCheckoutContact, news: boolean, addons: readonly (AddonAnswer | TaxAnswer)[]) {
+export function checkoutRequest(contact: GuestCheckoutContact, news: boolean, addons: readonly (AddonAnswer | TaxAnswer)[], reviewToken?: string) {
   // news: the shopper ticked "Email me with news and offers" (commerce-abandoned-cart-email-20261122).
-  return { contact, ...(news ? { news: true } : {}), ...(addons.length ? { addons } : {}) };
+  // reviewToken: the cart the shopper was shown, the only one Commerce then locks. An empty one is sent, and refused.
+  return { contact, ...(news ? { news: true } : {}), ...(addons.length ? { addons } : {}), ...(reviewToken === undefined ? {} : { reviewToken }) };
 }
 
 /** A refusal to start checkout, in words for the shopper. */
@@ -683,6 +708,7 @@ export async function startPlaygroundCheckout(
   contact: GuestCheckoutContact,
   news = false,
   addons: readonly (AddonAnswer | TaxAnswer)[] = [],
+  reviewToken?: string,
 ): Promise<ServerCartResult> {
   const key = readCartKey(ctx.cookies);
   if (!key) return failure("NO_CART");
@@ -693,7 +719,7 @@ export async function startPlaygroundCheckout(
   }
   // With a coupon's or Tax's answer, checkout starts through Commerce's add-ons door, which checks every line's price
   // again, and that a tax answer priced the order's own address.
-  const answer = await callCommerce(ctx, addons.length ? "addons" : "start", checkoutRequest(contact, news, addons), key);
+  const answer = await callCommerce(ctx, addons.length ? "addons" : "start", checkoutRequest(contact, news, addons, reviewToken), key);
   if (!answer.ok) {
     const latest = await readServerCart(ctx);
     const extra = latest.ok ? { cart: latest.cart, checkout: latest.checkout } : {};

@@ -139,6 +139,11 @@ async function page(path, cookie) {
   trace.push(entry);
   return entry;
 }
+/** What the checkout page's form says of the cart it shows, which checkout starts from (template-store#287). */
+async function shown(cookie) {
+  const response = await fetch(`${base}/checkout`, { headers: { cookie, "cf-connecting-ip": "203.0.113.7" } });
+  return { reviewToken: (await response.text()).match(/name="reviewToken" value="([^"]+)"/)?.[1] ?? "" };
+}
 async function cartAdmission(cookie) {
   const response = await fetch(`${base}/cart`, { headers: { cookie, "cf-connecting-ip": "203.0.113.7" } });
   const html = await response.text();
@@ -200,7 +205,7 @@ const storefrontAttempts = {
       headers: { origin: FOREIGN, "sec-fetch-site": "cross-site", "content-type": "application/json", accept: "application/json", cookie, "cf-connecting-ip": "203.0.113.7" } });
     return { status: response.status, location: null, paymentsCalls: calls.length - callsBefore };
   })(),
-  foreignCheckout: await form("/checkout", cookie, { email: "proof@example.test", ...{ "delivery[name]": "X", "delivery[line1]": "1 Way",
+  foreignCheckout: await form("/checkout", cookie, { email: "proof@example.test", ...await shown(cookie), ...{ "delivery[name]": "X", "delivery[line1]": "1 Way",
     "delivery[city]": "Town", "delivery[region]": "NC", "delivery[postalCode]": "27601", "delivery[country]": "US", billingSame: "on" } }, FOREIGN),
   forgedCookieChange: await form("/cart/change", forgedCookie, { id: catalogItemId, quantity: "0" }),
   forgedCookieCheckout: await form("/checkout", forgedCookie, { email: "proof@example.test", "delivery[name]": "X", "delivery[line1]": "1 Way",
@@ -250,7 +255,7 @@ const sizePicker = {
 const delivery = { "delivery[name]": "Proof Visitor", "delivery[line1]": "1 Test Way", "delivery[city]": "Testville",
   "delivery[region]": "NC", "delivery[postalCode]": "27601", "delivery[country]": "US", billingSame: "on" };
 // A missing email is redrawn beside its field, tied to it for screen readers and focused, before any Payments call.
-const noEmail = await form("/checkout", cookie, { email: "", ...delivery });
+const noEmail = await form("/checkout", cookie, { email: "", ...delivery, ...await shown(cookie) });
 const fieldCorrection = {
   status: noEmail.status,
   paymentsCalls: noEmail.paymentsCalls,
@@ -258,7 +263,7 @@ const fieldCorrection = {
   autofocus: /<input[^>]*id="guest-cart-email"[^>]*autofocus/u.test(noEmail.html),
   errorBeside: /id="guest-cart-email-error"[^>]*role="alert"/u.test(noEmail.html),
 };
-const started = await form("/checkout", cookie, { email: PROOF_EMAIL, ...delivery });
+const started = await form("/checkout", cookie, { email: PROOF_EMAIL, ...delivery, ...await shown(cookie) });
 if (started.status !== 303 || !started.location?.startsWith("https://checkout.stripe.com/")) {
   throw new Error(`the checkout form did not open Stripe: ${started.status} ${started.location} ${started.html.match(/role="alert">([^<]+)/)?.[1] ?? ""}\n${server.output.join("").slice(-3000)}`);
 }

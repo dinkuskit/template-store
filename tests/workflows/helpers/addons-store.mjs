@@ -84,9 +84,11 @@ const { withEmDashRuntime } = await import("emdash/middleware");
 const { createSandboxRunner } = await import("@emdash-cms/sandbox-workerd/sandbox");
 const { saveMerchantStoreSettings } = await import("@dinkuskit/commerce");
 const { COMMERCE_REGISTRY_RUNTIME_ID: COMMERCE } = await import("../../../src/features/guest-cart/checkout-protocol.ts");
-const { addToServerCart, CART_COOKIE, readServerCart } = await import("../../../src/features/guest-cart/server-cart.ts");
+const { addToServerCart, CART_COOKIE, readServerCart, setServerCartQuantity } = await import("../../../src/features/guest-cart/server-cart.ts");
 const { startServerCheckout } = await import("../../../src/features/guest-cart/host-checkout.ts");
 const { loadServerCartPage } = await import("../../../src/features/guest-cart/server-view.ts");
+const { loadCheckoutReturn } = await import("../../../src/features/guest-cart/server-return.ts");
+const { reconcilePayments } = await import("../../../packages/host/src/reconcile.ts");
 const { checkCoupons, couponBoxOn } = await import("../../../src/features/coupons/checkout.ts");
 const { COUPONS_RUNTIME_ID: COUPONS, COUPONS_SLUG, releaseCoupons } = await import("../../../src/features/coupons/index.ts");
 const { checkTax, TAX_RUNTIME_ID: TAX, TAX_SLUG } = await import("../../../src/features/tax/index.ts");
@@ -98,9 +100,12 @@ export const ORIGIN = "https://store.example.test";
 const EMAIL = "ana@example.test";
 const ADDRESS = { name: "Ana Buyer", line1: "1 Public Square", city: "Albany", region: "NY", postalCode: "12207", country: "US" };
 const CONTACT = { email: EMAIL, delivery: ADDRESS, billing: ADDRESS };
-/** Tax's rate for the address, in millionths (7.25%), and a 10% code. */
+/** The store ships to the US alone. */
+export const ABROAD = { ...CONTACT, delivery: { ...ADDRESS, city: "Ottawa", region: "ON", postalCode: "K1A 0B1", country: "CA" } };
+/** Tax's rate for the address, in millionths (7.25%), a 10% code, and one that takes 10% off a single order. */
 const RATE = "72500";
 export const CODE = "SAVE10";
+export const ONE_USE = "LASTONE";
 
 const post = (name) => ({ name, public: false, methods: ["POST"] });
 const TAX_CODE = `export default { routes: { "checkout/answer": { handler: async ({ input }, ctx) => {
@@ -111,8 +116,13 @@ const TAX_CODE = `export default { routes: { "checkout/answer": { handler: async
 } } } };`;
 const COUPONS_CODE = `export default { routes: {
   "checkout/answer": { handler: async ({ input }, ctx) => {
-    const off = (line) => String(Number(line.price) * line.quantity / 10), ref = "h_" + crypto.randomUUID().replaceAll("-", "");
-    if (input.hold) await ctx.storage.holds.put(ref, { cart: input.cart, ref, until: new Date(Date.now() + 3600000).toISOString() });
+    const off = (line) => String(Number(line.price) * line.quantity / 10), { items } = await ctx.storage.holds.query({});
+    const taken = (code) => code === "${ONE_USE}" && items.some(({ data }) => data.codes.includes(code) && data.cart !== input.cart);
+    if (input.codes.some(taken)) return { codes: input.codes.map((code) => ({ code, ok: false, reason: "used_up", message: "This code has been used up." })), answer: null };
+    // The same codes again keep the cart's hold.
+    const mine = items.find(({ data }) => data.cart === input.cart && String(data.codes) === String(input.codes));
+    const ref = mine?.id ?? "h_" + crypto.randomUUID().replaceAll("-", "");
+    if (input.hold && !mine) await ctx.storage.holds.put(ref, { cart: input.cart, codes: input.codes, ref, until: new Date(Date.now() + 3600000).toISOString() });
     return { codes: input.codes.map((code) => ({ code, ok: true, off: String(input.lines.reduce((sum, line) => sum + Number(off(line)), 0)), freeShipping: false })),
       answer: { from: "dinkus-coupons", ...(input.hold ? { ref } : {}), codes: input.codes, lines: input.lines.map((line) => ({ item: line.item, price: line.price, qty: line.quantity, off: off(line) })) } };
   } },
@@ -251,12 +261,17 @@ export async function openStore({ mounts = [], installs = [] }) {
     const settings = createSettingsAccess(new OptionsRepository(db), COMMERCE, commercePlugin.settingsSchema);
     await settings.set("shippingRate", { configurationId: "flat", revision: 1, mode: "flat", name: "Shipping", amount: { currency: "USD", minor: "500" } });
     await inStore((live) => callCommerceRoute(live, PAYMENTS, ORIGIN, "admin", { type: "form_submit", page: "/status", action_id: "save_stripe_key", values: { stripeKey: TEST_KEY } }));
+    /** The payments' share of the store's one-minute timer. The first one binds the account, and Commerce prices shipping from then on. */
+    const minute = () => inStore((live) => reconcilePayments(live));
+    await minute();
 
-    // The owner's own set-up in the real plugins: 7.25% typed for New York, and 10% off with SAVE10.
+    // The owner's own set-up in the real plugins: 7.25% typed for New York, and 10% off with either code.
     if (taxDir) await createSettingsAccess(new OptionsRepository(db), TAX).set("states", { NY: { official: false, rate: RATE, shipping: false } });
     if (couponsDir) {
-      const saved = await inStore((live) => callCommerceRoute(live, COUPONS, ORIGIN, "tools/save", { code: CODE, discount: "percent", percent: "10" }));
-      assert.equal(saved.saved, true, JSON.stringify(saved));
+      for (const terms of [{ code: CODE }, { code: ONE_USE, limit: "1" }]) {
+        const saved = await inStore((live) => callCommerceRoute(live, COUPONS, ORIGIN, "tools/save", { discount: "percent", percent: "10", ...terms }));
+        assert.equal(saved.saved, true, JSON.stringify(saved));
+      }
     }
     ran.length = 0;
 
@@ -283,13 +298,15 @@ export async function openStore({ mounts = [], installs = [] }) {
       }
       return ctx;
     };
-    /** What src/pages/checkout/index.astro does with Pay, in its order. */
-    const pay = async (ctx, codes = [CODE]) => {
-      const page = await loadServerCartPage(ctx, true);
-      const tax = await checkTax(ctx, page, CONTACT);
+    /** The cart as the checkout page shows it. */
+    const look = (ctx) => loadServerCartPage(ctx, true);
+    /** What src/pages/checkout/index.astro does with Pay, in its order. `reviewToken`: the cart the form was drawn from, when that was an earlier one. */
+    const pay = async (ctx, codes = [CODE], { contact = CONTACT, reviewToken } = {}) => {
+      const page = await look(ctx);
+      const tax = await checkTax(ctx, page, contact);
       const coupons = tax.kind === "unavailable" ? null : await checkCoupons(ctx, page, codes, EMAIL, true);
       const started = tax.kind === "unavailable" || !coupons.ok ? null
-        : await startServerCheckout(ctx, CONTACT, false, [...(coupons.answer ? [coupons.answer] : []), ...(tax.kind === "answer" ? [tax.answer] : [])]);
+        : await startServerCheckout(ctx, contact, reviewToken ?? page.reviewToken ?? "", false, [...(coupons.answer ? [coupons.answer] : []), ...(tax.kind === "answer" ? [tax.answer] : [])]);
       const read = started?.ok ? await readServerCart(ctx) : null;
       return { page, tax, coupons, started, pricing: read?.checkout.pricing };
     };
@@ -299,10 +316,14 @@ export async function openStore({ mounts = [], installs = [] }) {
       .where("plugin_id", "in", [TAX, COUPONS]).orderBy("plugin_id").orderBy("collection").orderBy("id").execute()).map((row) => JSON.stringify(row));
 
     return {
-      runtime, charged, visitor, shopper, pay, addonRan, addonRows, close,
+      runtime, charged, stripe, visitor, shopper, look, pay, minute, addonRan, addonRows, close,
+      /** The page a shopper comes back to, which asks what became of the payment. */
+      comeBack: (ctx) => loadCheckoutReturn({ ...ctx, url: new URL("/checkout/success", ORIGIN) }),
+      setQuantity: (ctx, name, quantity) => setServerCartQuantity(ctx, items[name], quantity),
+      orders: async () => (await collection(COMMERCE, "orders").query({ limit: 100 })).items.map(({ data }) => data.paidOrder),
       couponBoxOn: async () => (await couponBoxOn(false)).on,
       /** Checks codes for the visitor's cart as Pay does, holding a use; with no codes, it gives back what the cart held. */
-      holdCodes: async (ctx, codes) => checkCoupons(ctx, await loadServerCartPage(ctx, true), codes, EMAIL, true),
+      holdCodes: async (ctx, codes) => checkCoupons(ctx, await look(ctx), codes, EMAIL, true),
       release: (ctx) => releaseCoupons(ORIGIN, ctx.cookies.get(CART_COOKIE).value.split(".")[0]),
       holds: () => collection(COUPONS, "holds").count(),
       forget: () => { ran.length = 0; charged.length = 0; },
