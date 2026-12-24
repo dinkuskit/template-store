@@ -129,17 +129,40 @@ describe("product sitemap follows storefront visibility (template-store#312)", (
     expect(await none.text()).toBe(indexXml(["categories"]));
   });
 
-  it("lists no merchant product while Commerce can't be read, and stays a valid sitemap", async () => {
+  it("answers 503 with Cache-Control: no-store when product visibility can't be read, and 200 empty only when Commerce has 0 visible products", async () => {
     cms.products = [{ slug: "tent", status: "published" }];
     for (const response of [
       await filterPublicSitemapResponse(xmlResponse(childXml(["/products/tent"])), context("/sitemap-products.xml", outage)),
+      await filterPublicSitemapResponse(xmlResponse(childXml(["/products/tent"])), context("/sitemap-products.xml", null)),
+      await filterPublicSitemapResponse(xmlResponse(indexXml(["products", "categories"])), context("/sitemap.xml", outage)),
       await filterPublicSitemapResponse(xmlResponse(childXml(["/products/tent"])), context("/sitemap-products.xml"),
         async () => { throw new Error("database is busy"); }),
     ]) {
-      expect(response.status).toBe(200);
-      expect(await response.text()).toBe(childXml([]));
+      expect(response.status).toBe(503);
       expect(response.headers.get("cache-control")).toBe("no-store");
+      const body = await response.text();
+      expect(body).not.toContain("/products/tent");
+      expect(body).not.toContain("<urlset");
+      expect(body).not.toContain("<sitemapindex");
     }
+
+    const emptyProducts = await filterPublicSitemapResponse(
+      xmlResponse(childXml(["/products/tent"])), context("/sitemap-products.xml", commerce([])));
+    expect(emptyProducts.status).toBe(200);
+    expect(await emptyProducts.text()).toBe(childXml([]));
+    expect(emptyProducts.headers.get("cache-control")).toBe("no-store");
+
+    const emptyIndex = await filterPublicSitemapResponse(
+      xmlResponse(indexXml(["products", "categories"])), context("/sitemap.xml", commerce([])));
+    expect(emptyIndex.status).toBe(200);
+    expect(await emptyIndex.text()).toBe(indexXml(["categories"]));
+    expect(emptyIndex.headers.get("cache-control")).toBe("no-store");
+
+    const categoriesOnlyIndex = await filterPublicSitemapResponse(
+      xmlResponse(indexXml(["categories"])), context("/sitemap.xml", outage));
+    expect(categoriesOnlyIndex.status).toBe(200);
+    expect(await categoriesOnlyIndex.text()).toBe(indexXml(["categories"]));
+    expect(categoriesOnlyIndex.headers.get("cache-control")).toBe("no-store");
   });
 
   it("is never cached and sends no stale length", async () => {
@@ -175,17 +198,30 @@ describe("the store's middleware filters EmDash's sitemap", () => {
       vi.stubEnv("DINKUS_HOSTING_PROFILE", hosting);
       vi.stubEnv("DINKUS_PROOF_MODE", "0");
       cms.products = [{ slug: "tent", status: "published" }, { slug: "gone", status: "published" }];
-      const ask = async (path: string, xml: string, runtime: unknown) => {
+      const askRaw = async (path: string, xml: string, runtime: unknown) => {
         const request = new Request(SHOP + path);
-        const response = await onRequest({
+        return (await onRequest({
           request, url: new URL(request.url), locals: { emdash: runtime }, cookies: { get: () => undefined },
-        } as unknown as APIContext, async () => xmlResponse(xml));
-        return listed(await (response as Response).text());
+        } as unknown as APIContext, async () => xmlResponse(xml))) as Response;
+      };
+      const ask = async (path: string, xml: string, runtime: unknown) => {
+        const response = await askRaw(path, xml, runtime);
+        expect(response.status, path).toBe(200);
+        return listed(await response.text());
       };
       const products = childXml(["/products/tent", "/products/gone"]);
       expect(await ask("/sitemap-products.xml", products, commerce([{ slug: "tent" }]))).toEqual(["/products/tent"]);
+      expect(await ask("/sitemap-products.xml", products, commerce([]))).toEqual([]);
       expect(await ask("/sitemap-categories.xml", childXml(["/categories/tents"]), commerce([]))).toEqual(["/categories/tents"]);
       expect(await ask("/sitemap.xml", indexXml(["products", "categories"]), commerce([]))).toEqual(["/sitemap-categories.xml"]);
+      for (const [path, xml] of [
+        ["/sitemap-products.xml", products],
+        ["/sitemap.xml", indexXml(["products", "categories"])],
+      ] as const) {
+        const failed = await askRaw(path, xml, outage);
+        expect(failed.status, path).toBe(503);
+        expect(failed.headers.get("cache-control"), path).toBe("no-store");
+      }
     });
   }
 });

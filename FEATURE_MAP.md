@@ -73,7 +73,7 @@ each product the storefront doesn't show, by the same rule as public search
 (`src/features/store-shell/sitemap-visibility.ts`,
 `tests/unit/sitemap-visibility.test.ts`,
 `tests/e2e/sitemap-visibility.spec.ts`). It only takes entries out, so an owner's
-**No index** choice stays, and its answer is never cached.
+**No index** choice stays, and its answer is never cached. When visibility cannot be read (backend or Commerce outage), product sitemaps and sitemap indexes referencing them answer `503 Service Unavailable` with `Cache-Control: no-store`; `200` empty is returned only when Commerce succeeds with 0 visible products.
 
 Category pages honor the CMS's ordered **Products in this category** references,
 read through the SDK's published/edit-preview reference query and all of its

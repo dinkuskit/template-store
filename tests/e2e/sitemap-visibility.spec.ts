@@ -9,10 +9,12 @@ const headers = { "X-EmDash-Request": "1" };
 async function listedPaths(guest: APIRequestContext, sitemap: string): Promise<string[]> {
   const response = await guest.get(sitemap);
   expect(response.ok(), sitemap).toBe(true);
+  expect(response.headers()["cache-control"], sitemap).toBe("no-store");
   return [...(await response.text()).matchAll(/<loc>([^<]+)<\/loc>/gu)].map(([, loc]) => new URL(loc!).pathname);
 }
 
 test("the built-in sitemap lists a product only while the shop shows it", async ({ request, baseURL, playwright }, info) => {
+  test.skip(info.project.name.startsWith("shipping-"), "Requires mounted Commerce plugin.");
   const signedIn = await request.get("/_emdash/api/auth/dev-bypass?redirect=/");
   expect(signedIn.ok()).toBe(true);
   const guest = await playwright.request.newContext({ baseURL });
@@ -71,5 +73,31 @@ test("the built-in sitemap lists a product only while the shop shows it", async 
   } finally {
     await guest.dispose();
     for (const pageId of pages) await request.delete(`/_emdash/api/content/products/${pageId}`, { headers });
+  }
+});
+
+test("answers 503 with Cache-Control: no-store on product sitemaps when Commerce cannot be read", async ({ request, baseURL, playwright }, info) => {
+  test.skip(!info.project.name.startsWith("shipping-"), "Shipping e2e server mounts no Commerce plugin (outage path).");
+  const signedIn = await request.get("/_emdash/api/auth/dev-bypass?redirect=/");
+  expect(signedIn.ok()).toBe(true);
+  const guest = await playwright.request.newContext({ baseURL });
+  const slug = `sitemap-outage-${info.project.name}`;
+  const created = await request.post("/_emdash/api/content/products", {
+    headers, data: { slug, data: { title: "Sitemap outage product" } },
+  });
+  expect(created.ok(), await created.text()).toBe(true);
+  const pageId: string = (await created.json()).data.item.id;
+  try {
+    const published = await request.post(`/_emdash/api/content/products/${pageId}/publish`, { headers });
+    expect(published.ok(), await published.text()).toBe(true);
+    for (const path of ["/sitemap-products.xml", "/sitemap.xml"]) {
+      const response = await guest.get(path);
+      expect(response.status(), path).toBe(503);
+      expect(response.headers()["cache-control"], path).toBe("no-store");
+      expect(await response.text(), path).not.toContain(slug);
+    }
+  } finally {
+    await guest.dispose();
+    await request.delete(`/_emdash/api/content/products/${pageId}`, { headers });
   }
 });

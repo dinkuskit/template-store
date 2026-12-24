@@ -40,22 +40,53 @@ function locationPath(block: string): string | null {
  * so it is taken out here, by the same rule as public search.
  *
  * It only ever takes entries out, so a page EmDash left out (unpublished, or the
- * owner's own No index choice) stays out. When what is visible can't be read, no
- * product is listed. The answer is never cached: EmDash allows an hour, which
- * would keep a hidden product listed, or an outage's empty list in place.
+ * owner's own No index choice) stays out. When what is visible can't be read
+ * (backend/Commerce outage), it answers 503 Service Unavailable with
+ * Cache-Control: no-store so crawlers do not treat an outage as a genuinely
+ * empty catalog. It returns 200 with an empty product list only when Commerce
+ * answers and genuinely has 0 visible products. The answer is never cached:
+ * EmDash allows an hour, which would keep a hidden product listed.
  */
+const loadSitemapVisibleProductSlugs = (
+  context: InstalledCatalogContext,
+): Promise<ReadonlySet<string>> =>
+  loadVisibleStorefrontProductSlugs(context, process.env, { strict: true });
+
+function hasListedProductSitemap(xml: string): boolean {
+  const blocks = xml.matchAll(/<sitemap>[\s\S]*?<\/sitemap>/gu);
+  for (const [block] of blocks) {
+    if (PRODUCT_SITEMAP_PATH.test(locationPath(block) ?? "")) return true;
+  }
+  return false;
+}
+
 export async function filterPublicSitemapResponse(
   response: Response,
   context: InstalledCatalogContext,
-  resolveVisibleSlugs: (context: InstalledCatalogContext) => Promise<ReadonlySet<string>> = loadVisibleStorefrontProductSlugs,
+  resolveVisibleSlugs: (context: InstalledCatalogContext) => Promise<ReadonlySet<string>> = loadSitemapVisibleProductSlugs,
 ): Promise<Response> {
   const { pathname } = new URL(context.request.url);
   if (!isProductSitemapPath(pathname) || !response.ok) return response;
   if (!(response.headers.get("content-type") ?? "").includes("xml")) return response;
 
   let xml = await response.text();
-  if (xml.includes("<loc>")) {
-    const visible = await resolveVisibleSlugs(context).catch(() => new Set<string>());
+  const hasProductEntries = pathname === SITEMAP_INDEX_PATH
+    ? hasListedProductSitemap(xml)
+    : xml.includes("<loc>");
+  if (hasProductEntries) {
+    let visible: ReadonlySet<string>;
+    try {
+      visible = await resolveVisibleSlugs(context);
+    } catch {
+      return new Response("Service Unavailable", {
+        status: 503,
+        statusText: "Service Unavailable",
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "no-store",
+        },
+      });
+    }
     xml = pathname === SITEMAP_INDEX_PATH
       ? xml.replace(/[ \t]*<sitemap>[\s\S]*?<\/sitemap>\n?/gu, (block) =>
           visible.size === 0 && PRODUCT_SITEMAP_PATH.test(locationPath(block) ?? "") ? "" : block)
