@@ -3,12 +3,9 @@ export const PLAYGROUND_COOKIE_NAME = "emdash_playground";
 export const HOST_PLAYGROUND_COOKIE = `__Host-${PLAYGROUND_COOKIE_NAME}`;
 const sessionNames = [HOST_PLAYGROUND_COOKIE, PLAYGROUND_COOKIE_NAME];
 
-/** EmDash 1.8 prefers the host-only session on HTTPS, retaining a legacy fallback. */
-export function playgroundSession({ cookies, url }: {
-  cookies: { get(name: string): { value: string } | undefined }; url: URL;
-}) {
-  return (url.protocol === "https:" ? cookies.get(HOST_PLAYGROUND_COOKIE)?.value : undefined)
-    ?? cookies.get(PLAYGROUND_COOKIE_NAME)?.value;
+/** The session EmDash opens: the host-only cookie first, on plain http too, then the older one. An empty one is none. */
+export function playgroundSession({ cookies }: { cookies: { get(name: string): { value: string } | undefined } }) {
+  return cookies.get(HOST_PLAYGROUND_COOKIE)?.value || cookies.get(PLAYGROUND_COOKIE_NAME)?.value || undefined;
 }
 /** Matches PLAYGROUND_STORE_META in src/features/guest-cart/storage.ts. */
 export const PLAYGROUND_STORE_META = "dinkus-playground-store";
@@ -150,7 +147,6 @@ export function readPlaygroundSession(request: Request): string | undefined {
   if (!header) return undefined;
   const parts = header.split(";").map((part) => part.trim());
   return playgroundSession({
-    url: new URL(request.url),
     cookies: {
       get(name) {
         const part = parts.find((value) => value.startsWith(`${name}=`));
