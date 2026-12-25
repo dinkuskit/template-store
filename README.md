@@ -322,14 +322,10 @@ version of Node.
 `pnpm starter:export --check` packs it twice and compares.
 
 `pnpm scaffold:proof` unpacks that archive outside this repository, where no GitHub token and no `git` works, and does
-what a merchant does: install, check, build, test, open the shop, a product and the cart, and try a deploy without one.
-It fails when the archive holds something that isn't the merchant's or outgrows its budget
-(`scripts/lib/starter-budget.mjs`). CI requires it. Two modes:
-
-- As it is, for pull requests: `@dinkuskit/host` is not on npm yet, so this commit's own build of it is packed and
-  installed for the test. Nothing else is changed.
-- `pnpm scaffold:proof --release-gate`: the archive exactly as it is, `pnpm install --frozen-lockfile`, npm only. It
-  can't pass until `@dinkuskit/host` is published and `pnpm starter:lock` has put it in `starter/pnpm-lock.yaml`.
+what a merchant does: install from npm (`pnpm install --frozen-lockfile`), check, build, test, open the shop, a product
+and the cart, and try a deploy without one. It fails when the archive holds something that isn't the merchant's, is
+missing a lockfile entry, or outgrows its budget (`scripts/lib/starter-budget.mjs`). CI requires it (`--release-gate`
+runs the same npm-only frozen-lockfile proof).
 
 EmDash distributes templates as Astro projects. The released starter command
 will name an actual approved immutable TemplateStore artifact and its exact
