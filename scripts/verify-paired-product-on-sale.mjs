@@ -15,12 +15,12 @@ import { pairedCommerceRuntimeId, resolvePairedCommerceDir } from "../starter/sc
 // Commerce (#272), which also tells the cart's holder the order status (#278). The pin itself lives in
 // package.json; this records the exact bytes it must hold.
 const COMMERCE = Object.freeze({
-  version: "0.10.0-beta.2",
+  version: "0.10.0",
   // Whether this Commerce saves the page title sent as `name` (dinkuskit/commerce#188); 0.6.0 ignores it.
   names: true,
   files: {
-    "dist/sandbox/plugin.mjs": "008aa89d97e219404d311496a96c8b2f7f8ff71ce644004d49bef98954a05c11",
-    "dist/sandbox/index.mjs": "14ca81ce8023c919cef945c44cdda42a5782f59f67158e1d459cf0b7a75f9b44",
+    "dist/sandbox/plugin.mjs": "7413ab8f2ed70322225e471fb3ee89c20fc08062ec6f778dadd070b330a098f6",
+    "dist/sandbox/index.mjs": "d8034e62e3dba24b6b9ad6067f857862d16216be59e0637787031b90a6c74ca3",
   },
 });
 

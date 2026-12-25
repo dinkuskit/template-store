@@ -15,17 +15,18 @@
     "sourcePins": {
       "commerce": {
         "repository": "https://github.com/dinkuskit/commerce.git",
-        "tag": "v0.10.0-beta.2",
-        "commit": "1931550d668d7ee5a2822bdea075ec6f311e89fb"
+        "tag": "v0.10.0",
+        "commit": "2a5f39e61afb630245836fc9dcc45da8ed7b9136"
       },
       "payments": {
         "repository": "https://github.com/dinkuskit/payments.git",
-        "tag": "v0.7.0-beta.2",
-        "commit": "2a7c246a27508a984b49286b3165efa5599b6083"
+        "tag": "v0.7.0",
+        "commit": "2e42990169832bd5311029a70574b79463833a79"
       },
       "ship": {
         "repository": "https://github.com/dinkuskit/ship.git",
-        "commit": "86f2497fd74fbe049f02ef6d5a51d4f692784db9"
+        "tag": "v0.5.0",
+        "commit": "232bbcdfda659abaf1f46d5b66308d68c6d07085"
       },
       "reviews": {
         "repository": "https://github.com/dinkuskit/reviews.git",
@@ -85,12 +86,12 @@
     "@astrojs/cloudflare": "14.1.7",
     "@astrojs/node": "11.0.2",
     "@astrojs/react": "6.0.1",
-    "@dinkuskit/commerce": "0.10.0-beta.2",
-    "@dinkuskit/courier": "0.2.2",
-    "@dinkuskit/email": "0.2.2",
+    "@dinkuskit/commerce": "0.10.0",
+    "@dinkuskit/courier": "0.2.3",
+    "@dinkuskit/email": "0.2.3",
     "@dinkuskit/host": "workspace:*",
     "@dinkuskit/inventory": "github:dinkuskit/inventory#11c317bfd348e91d68cde932c0ab695df838d65c",
-    "@dinkuskit/payments": "0.7.0-beta.2",
+    "@dinkuskit/payments": "0.7.0",
     "@emdash-cms/cloudflare": "1.8.0",
     "astro": "7.1.3",
     "emdash": "1.8.0",
