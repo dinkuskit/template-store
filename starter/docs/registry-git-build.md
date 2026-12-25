@@ -201,4 +201,4 @@ query, or browser-storage selector and no cross-profile fallback.
 `beta` means `dinkus-commerce-beta` (`r_fjzjvld3ssb4j63o`), `dinkus-payments-beta`
 (`r_sffx6l4z6mpqliki`) and `dinkus-ship-beta` (`r_nhb4yqdnowdmkxyu`), so a `beta`
 store installs those three listings; Email, Tax and Coupons keep their one id.
-Checkout stays closed while one of them is missing.
+Checkout stays closed while Commerce or Payments is missing; Ship is optional for opening checkout.
