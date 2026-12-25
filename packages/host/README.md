@@ -16,8 +16,8 @@ workerd. Stripe, Authorize.net and hosted Ship are stand-ins. Not run on a deplo
 | [EmDash](https://www.npmjs.com/package/emdash) | `>=1.7.1 <2` | 1.8.0 |
 | Astro | `>=7.0.0 <8` | 7.1.3 |
 | Node | `>=24.15.0 <25` | 24.22.0 |
-| `@dinkuskit/commerce` | Host contract 1, with every route in `src/contract.ts` | 0.10.0-beta.2 |
-| `@dinkuskit/payments` | Every route in `src/contract.ts` | 0.7.0-beta.2 |
+| `@dinkuskit/commerce` | Host contract 1, with every route in `src/contract.ts` | 0.10.0 |
+| `@dinkuskit/payments` | Every route in `src/contract.ts` | 0.7.0 |
 
 EmDash and Astro are peer dependencies: the store brings both. When either plugin lacks a route, or Commerce speaks
 another version of the contract, new checkouts close and `host.health()` says why. What changed is in
