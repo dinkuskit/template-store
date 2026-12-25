@@ -197,5 +197,8 @@ Keep the selected package installed in the same site's original namespace; a
 missing or mismatched installation fails closed. There is no runtime-ID, URL,
 query, or browser-storage selector and no cross-profile fallback.
 
-`@dinkuskit/host` knows the stable package only, so a `beta` store can't take
-payments: its checkout stays closed.
+`@dinkuskit/host` calls Commerce, Payments and Ship under the same profile's ids:
+`beta` means `dinkus-commerce-beta` (`r_fjzjvld3ssb4j63o`), `dinkus-payments-beta`
+(`r_sffx6l4z6mpqliki`) and `dinkus-ship-beta` (`r_nhb4yqdnowdmkxyu`), so a `beta`
+store installs those three listings; Email, Tax and Coupons keep their one id.
+Checkout stays closed while one of them is missing.

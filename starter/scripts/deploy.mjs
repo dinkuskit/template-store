@@ -45,6 +45,8 @@ const PLUGINS = {
   r_7cua2iofljiwi4na: "DinkusKit Coupons",
   r_t7rmn7qidmbmuyge: "DinkusKit Reviews",
   r_fjzjvld3ssb4j63o: "DinkusKit Commerce (beta)",
+  r_sffx6l4z6mpqliki: "DinkusKit Payments (beta)",
+  r_nhb4yqdnowdmkxyu: "DinkusKit Ship (beta)",
 };
 /** What a store keeps on Cloudflare: where wrangler.jsonc records it, and the name a new one gets. */
 const RESOURCES = [

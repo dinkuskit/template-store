@@ -13,7 +13,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export const ORIGIN = "https://shop.example";
-const IDS = { commerce: "r_gshdrqaldna3r7sn", payments: "r_3brsc2on3bu673rn", ship: "r_ehdlg5cxkb3ffqvr" };
+/**
+ * The ids a Registry store gives each plugin under each build profile, written out apart from the host's own list so a
+ * wrong one there fails here. Read when used: a test file picks its profile with `vi.stubEnv` before it opens a store.
+ */
+const PROFILE_IDS = {
+  stable: { commerce: "r_gshdrqaldna3r7sn", payments: "r_3brsc2on3bu673rn", ship: "r_ehdlg5cxkb3ffqvr" },
+  beta: { commerce: "r_fjzjvld3ssb4j63o", payments: "r_sffx6l4z6mpqliki", ship: "r_nhb4yqdnowdmkxyu" },
+};
+const profileIds = () => PROFILE_IDS[process.env.DINKUS_COMMERCE_PROFILE ?? "stable"];
+export const IDS = Object.freeze({
+  get commerce() { return profileIds().commerce; },
+  get payments() { return profileIds().payments; },
+  get ship() { return profileIds().ship; },
+});
 /** The company's own domain, spelled apart so that a search of this package for it finds nothing. */
 export const HOME = ["dinkuskit", "com"].join(".");
 
