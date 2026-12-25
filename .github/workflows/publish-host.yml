@@ -1,0 +1,464 @@
+name: Publish @dinkuskit/host
+
+# Publishes packages/host (@dinkuskit/host) to npm via OIDC Trusted Publishing
+# (zero static NPM_TOKEN secret). Mirrors dinkuskit/.github's 2-job hardened
+# architecture while using pnpm pack so publishConfig.exports rewrites ./src/*.ts
+# to ./dist/*.js before the tarball is sealed and hashed.
+#
+# Triggers:
+# - Push of tag `host-vX.Y.Z` (stable -> --tag latest) or `host-vX.Y.Z-beta.N` (beta -> --tag beta)
+# - workflow_dispatch:
+#     - action=dry-run: packs and verifies the tarball without starting the OIDC publish job
+#     - action=retry-publish (on a host-v*.*.* tag ref): idempotently retries npm OIDC publish
+
+on:
+  push:
+    tags:
+      - "host-v*.*.*"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "dry-run packs and verifies without publishing; retry-publish (on a host-v*.*.* tag) retries OIDC publish"
+        required: true
+        default: dry-run
+        type: choice
+        options:
+          - dry-run
+          - retry-publish
+
+permissions: {}
+
+# Serialize per repository so concurrent host tags cannot race to move shared
+# dist-tags (`latest` / `beta`) backwards.
+concurrency:
+  group: publish-host-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    name: Build, pack, and verify @dinkuskit/host tarball
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      package_name: ${{ steps.pack.outputs.package_name }}
+      version: ${{ steps.pack.outputs.version }}
+      release_mode: ${{ steps.gate.outputs.release_mode }}
+      planned_dist_tag: ${{ steps.gate.outputs.planned_dist_tag }}
+      dry_run: ${{ steps.gate.outputs.dry_run }}
+      tarball_name: ${{ steps.pack.outputs.tarball_name }}
+      tarball_sri: ${{ steps.pack.outputs.tarball_sri }}
+      node_version: ${{ steps.toolchain.outputs.node_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Fail-closed release gate (event, visibility, tag, strict SemVer)
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_ACTION: ${{ inputs.action || '' }}
+          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
+          GITHUB_REF_VAL: ${{ github.ref }}
+          GITHUB_SHA_VAL: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          node --input-type=module - <<'NODE'
+          import { execFileSync } from "node:child_process";
+          import fs from "node:fs";
+
+          const eventName = process.env.EVENT_NAME || "";
+          const action = process.env.DISPATCH_ACTION || "";
+          const visibility = process.env.REPO_VISIBILITY || "";
+          const ref = process.env.GITHUB_REF_VAL || "";
+          const sha = process.env.GITHUB_SHA_VAL || "";
+
+          if (eventName !== "push" && eventName !== "workflow_dispatch") {
+            throw new Error(`Unsupported trigger event "${eventName}"; expected push or workflow_dispatch.`);
+          }
+          const isDryRun = eventName === "workflow_dispatch" && action === "dry-run";
+          if (!isDryRun && visibility !== "public") {
+            throw new Error(`Repository visibility is "${visibility}"; npm OIDC Trusted Publishing requires a public repository.`);
+          }
+
+          const hostPkg = JSON.parse(fs.readFileSync("packages/host/package.json", "utf8"));
+          let version = "";
+          if (ref.startsWith("refs/tags/host-v")) {
+            version = ref.slice("refs/tags/host-v".length);
+            const tagCommit = execFileSync("git", ["rev-parse", "--verify", `${ref}^{commit}`], { encoding: "utf8" }).trim();
+            const headCommit = execFileSync("git", ["rev-parse", "--verify", "HEAD"], { encoding: "utf8" }).trim();
+            if (tagCommit !== sha || headCommit !== sha) {
+              throw new Error(`Tag commit mismatch: tag=${tagCommit}, head=${headCommit}, github.sha=${sha}`);
+            }
+          } else if (isDryRun) {
+            version = String(hostPkg.version || "");
+          } else {
+            throw new Error(`Publish requires a host-v*.*.* tag ref; got "${ref}".`);
+          }
+
+          const isCanonicalStable = /^\d+\.\d+\.\d+$/.test(version);
+          const isCanonicalBeta = /^\d+\.\d+\.\d+-beta\.\d+$/.test(version);
+          if (!isCanonicalStable && !isCanonicalBeta) {
+            throw new Error(`Expected canonical X.Y.Z or X.Y.Z-beta.N SemVer; got "${version}".`);
+          }
+          if (hostPkg.version !== version) {
+            throw new Error(`packages/host/package.json version (${hostPkg.version}) != target version (${version}).`);
+          }
+
+          const releaseMode = isCanonicalBeta ? "beta" : "stable";
+          const plannedTag = releaseMode === "beta" ? "beta" : "latest";
+          fs.appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            [
+              `target_version=${version}`,
+              `release_mode=${releaseMode}`,
+              `planned_dist_tag=${plannedTag}`,
+              `dry_run=${isDryRun ? "true" : "false"}`,
+            ].join("\n") + "\n",
+          );
+          console.log(`Gate passed: ref=${ref} version=${version} mode=${releaseMode} dry_run=${isDryRun}`);
+          NODE
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+
+      - name: Setup Node.js from .nvmrc
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Record exact Node version and verify npm >= 11.5.1
+        id: toolchain
+        run: |
+          set -euo pipefail
+          NODE_VER="$(node -p 'process.version.slice(1)')"
+          NPM_VER="$(npm --version)"
+          node --input-type=module -e '
+            const v = process.argv[1];
+            const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v);
+            if (!m) throw new Error(`Unable to parse npm version "${v}"`);
+            const [maj, min, pat] = m.slice(1).map(Number);
+            if (!(maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1))))) {
+              throw new Error(`npm ${v} < 11.5.1 required for OIDC Trusted Publishing.`);
+            }
+          ' "$NPM_VER"
+          echo "node_version=${NODE_VER}" >> "$GITHUB_OUTPUT"
+          echo "Toolchain verified: node=${NODE_VER}, npm=${NPM_VER}, pnpm=$(pnpm --version)"
+
+      - name: Install workspace dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck and unit-test @dinkuskit/host
+        run: |
+          pnpm --filter @dinkuskit/host run typecheck
+          pnpm --filter @dinkuskit/host run test
+
+      - name: Pack once with pnpm and verify tarball manifest, dist exports, and SHA-512 SRI
+        id: pack
+        env:
+          TARGET_VERSION: ${{ steps.gate.outputs.target_version }}
+          PACK_DIR: ${{ runner.temp }}/host-pack
+        run: |
+          set -euo pipefail
+          rm -rf "$PACK_DIR"
+          mkdir -p "$PACK_DIR"
+          pnpm --filter @dinkuskit/host pack --pack-destination "$PACK_DIR"
+
+          node --input-type=module - <<'NODE'
+          import { execFileSync } from "node:child_process";
+          import crypto from "node:crypto";
+          import fs from "node:fs";
+          import path from "node:path";
+
+          const packDir = process.env.PACK_DIR;
+          const targetVersion = process.env.TARGET_VERSION;
+          const tgzFiles = fs.readdirSync(packDir).filter((f) => f.endsWith(".tgz"));
+          if (tgzFiles.length !== 1) {
+            throw new Error(`Expected exactly 1 packed tarball in ${packDir}, got ${JSON.stringify(tgzFiles)}`);
+          }
+          const filename = tgzFiles[0];
+          const tarballPath = path.join(packDir, filename);
+          const bytes = fs.readFileSync(tarballPath);
+          const sri = `sha512-${crypto.createHash("sha512").update(bytes).digest("base64")}`;
+
+          const entries = new Set(
+            execFileSync("tar", ["-tzf", tarballPath], { encoding: "utf8" })
+              .split("\n")
+              .map((s) => s.trim().replace(/^\.\//, ""))
+              .filter(Boolean),
+          );
+          if (!entries.has("package/package.json")) {
+            throw new Error("Packed tarball is missing package/package.json");
+          }
+          const pkg = JSON.parse(
+            execFileSync("tar", ["-xOzf", tarballPath, "package/package.json"], { encoding: "utf8" }),
+          );
+
+          if (pkg.name !== "@dinkuskit/host") {
+            throw new Error(`Expected @dinkuskit/host in packed tarball, got "${String(pkg.name)}"`);
+          }
+          if (pkg.private === true) {
+            throw new Error("Refusing to publish private package");
+          }
+          if (pkg.version !== targetVersion) {
+            throw new Error(`Packed package.json version (${pkg.version}) != target version (${targetVersion})`);
+          }
+
+          // Verify all dependencies are real npm ranges/versions (no workspace:/file:/github: leaks).
+          for (const [dep, spec] of Object.entries(pkg.dependencies ?? {})) {
+            if (/^(?:workspace:|file:|link:|github:|git\+)/u.test(String(spec))) {
+              throw new Error(`Packed dependency ${dep} has non-registry specifier "${spec}"`);
+            }
+          }
+
+          // Verify publishConfig swapped every entrypoint to ./dist/* and every target exists in the .tgz.
+          const declaredTargets = [];
+          const addTarget = (val) => {
+            if (typeof val !== "string" || val.includes("*")) return;
+            if (!val.startsWith("./dist/")) {
+              throw new Error(`Packed entrypoint must point into ./dist/, got "${val}"`);
+            }
+            declaredTargets.push(val.slice(2));
+          };
+          const walkExports = (node) => {
+            if (typeof node === "string") addTarget(node);
+            else if (Array.isArray(node)) node.forEach(walkExports);
+            else if (node && typeof node === "object") Object.values(node).forEach(walkExports);
+          };
+          addTarget(pkg.main);
+          addTarget(pkg.types);
+          walkExports(pkg.exports);
+          if (declaredTargets.length === 0) {
+            throw new Error("Packed @dinkuskit/host declares no entrypoints");
+          }
+          const missing = declaredTargets.filter((rel) => !entries.has(`package/${rel}`));
+          if (missing.length > 0) {
+            throw new Error(`Packed tarball is missing declared entrypoints: ${missing.join(", ")}`);
+          }
+
+          fs.appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            [
+              `package_name=${pkg.name}`,
+              `version=${pkg.version}`,
+              `tarball_name=${filename}`,
+              `tarball_sri=${sri}`,
+            ].join("\n") + "\n",
+          );
+          console.log(`Verified tarball ${filename} (${bytes.length} B, ${entries.size} files) SRI=${sri}`);
+          NODE
+
+      - name: Upload verified tarball artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v7.0.0
+        with:
+          name: host-tarball-${{ steps.pack.outputs.version }}
+          path: ${{ runner.temp }}/host-pack/${{ steps.pack.outputs.tarball_name }}
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Summarize dry-run verification
+        if: steps.gate.outputs.dry_run == 'true'
+        env:
+          PKG_NAME: ${{ steps.pack.outputs.package_name }}
+          PKG_VERSION: ${{ steps.pack.outputs.version }}
+          PLANNED_TAG: ${{ steps.gate.outputs.planned_dist_tag }}
+          TARBALL_SRI: ${{ steps.pack.outputs.tarball_sri }}
+        run: |
+          {
+            echo "## npm dry-run verified \`${PKG_NAME}@${PKG_VERSION}\` (planned tag \`${PLANNED_TAG}\`)"
+            echo "- Verified tarball SRI: \`${TARBALL_SRI}\`"
+            echo "- OIDC publish job skipped (\`action=dry-run\`)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish verified @dinkuskit/host tarball to npm (OIDC)
+    needs: pack
+    if: needs.pack.outputs.dry_run == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      dist_tag: ${{ steps.publish.outputs.dist_tag }}
+      status: ${{ steps.publish.outputs.status }}
+    steps:
+      - name: Download verified tarball artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: host-tarball-${{ needs.pack.outputs.version }}
+          path: ${{ runner.temp }}/host-publish
+
+      - name: Setup Node.js (exact version from pack job)
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ needs.pack.outputs.node_version }}
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Verify tarball SRI, probe registry (4-state fail-closed), and publish via OIDC
+        id: publish
+        env:
+          TARBALL_DIR: ${{ runner.temp }}/host-publish
+          TARBALL_NAME: ${{ needs.pack.outputs.tarball_name }}
+          EXPECTED_SRI: ${{ needs.pack.outputs.tarball_sri }}
+          PKG_NAME: ${{ needs.pack.outputs.package_name }}
+          PKG_VERSION: ${{ needs.pack.outputs.version }}
+          RELEASE_MODE: ${{ needs.pack.outputs.release_mode }}
+        run: |
+          set -euo pipefail
+          node --input-type=module - <<'NODE'
+          import { execFileSync } from "node:child_process";
+          import crypto from "node:crypto";
+          import fs from "node:fs";
+          import path from "node:path";
+
+          const tarballPath = path.join(process.env.TARBALL_DIR, process.env.TARBALL_NAME);
+          const expectedSri = process.env.EXPECTED_SRI;
+          const pkgName = process.env.PKG_NAME;
+          const pkgVersion = process.env.PKG_VERSION;
+          const releaseMode = process.env.RELEASE_MODE;
+          const commitSha = process.env.GITHUB_SHA || "";
+
+          // 1. Re-verify npm >= 11.5.1 in the OIDC publish job.
+          const npmVer = execFileSync("npm", ["--version"], { encoding: "utf8" }).trim();
+          const vm = /^(\d+)\.(\d+)\.(\d+)/.exec(npmVer);
+          if (!vm) throw new Error(`Unable to parse npm version "${npmVer}"`);
+          const [nmaj, nmin, npat] = vm.slice(1).map(Number);
+          if (!(nmaj > 11 || (nmaj === 11 && (nmin > 5 || (nmin === 5 && npat >= 1))))) {
+            throw new Error(`npm ${npmVer} < 11.5.1 required for OIDC Trusted Publishing.`);
+          }
+
+          // 2. Re-verify downloaded tarball SHA-512 SRI and embedded manifest.
+          const bytes = fs.readFileSync(tarballPath);
+          const actualSri = `sha512-${crypto.createHash("sha512").update(bytes).digest("base64")}`;
+          if (actualSri !== expectedSri) {
+            throw new Error(`Tarball SRI mismatch: expected ${expectedSri}, got ${actualSri}`);
+          }
+          const packedPkg = JSON.parse(
+            execFileSync("tar", ["-xOzf", tarballPath, "package/package.json"], { encoding: "utf8" }),
+          );
+          if (packedPkg.name !== pkgName || packedPkg.version !== pkgVersion || packedPkg.private === true) {
+            throw new Error(`Tarball manifest mismatch: ${packedPkg.name}@${packedPkg.version}`);
+          }
+          if (!String(packedPkg.main || "").startsWith("./dist/")) {
+            throw new Error(`Tarball main entrypoint is not rewritten to ./dist/: ${String(packedPkg.main)}`);
+          }
+
+          // 3. Fail-closed 4-state registry probe with 3 backoff retries.
+          const encodedName = encodeURIComponent(pkgName);
+          const url = `https://registry.npmjs.org/${encodedName}`;
+          let resp;
+          let lastErr;
+          for (let attempt = 1; attempt <= 3; attempt++) {
+            try {
+              resp = await fetch(url, {
+                headers: { Accept: "application/json" },
+                signal: AbortSignal.timeout(15000),
+              });
+              if (resp.status === 200 || resp.status === 404) break;
+              if (resp.status === 429 || resp.status >= 500) {
+                lastErr = new Error(`npm registry HTTP ${resp.status} (attempt ${attempt}/3)`);
+                if (attempt < 3) await new Promise((r) => setTimeout(r, 1500 * attempt));
+                continue;
+              }
+              throw new Error(`npm registry returned non-retryable HTTP ${resp.status} for ${pkgName}`);
+            } catch (err) {
+              lastErr = err;
+              if (attempt < 3) await new Promise((r) => setTimeout(r, 1500 * attempt));
+            }
+          }
+          if (!resp) {
+            throw new Error(`INDETERMINATE registry state for ${pkgName}: ${String(lastErr)}`);
+          }
+          if (resp.status === 404) {
+            throw new Error(
+              `PACKAGE_ABSENT: ${pkgName} does not exist on npmjs.com yet. ` +
+              `OIDC Trusted Publishing requires the package to exist first: run the 1-time bootstrap ` +
+              `(publish a 0.0.0 placeholder with --access public, attach Trusted Publisher for ` +
+              `dinkuskit/template-store workflow publish-host.yml, require 2FA & disallow tokens), ` +
+              `then re-run with action=retry-publish on tag host-v${pkgVersion}.`,
+            );
+          }
+          if (resp.status !== 200) {
+            throw new Error(`INDETERMINATE registry HTTP ${resp.status} for ${pkgName} after retries.`);
+          }
+
+          const doc = await resp.json();
+          if (!doc || doc.name !== pkgName || typeof doc.versions !== "object") {
+            throw new Error(`INDETERMINATE malformed registry document for ${pkgName}.`);
+          }
+
+          const existing = doc.versions[pkgVersion];
+          if (existing) {
+            if (existing.version !== pkgVersion) {
+              throw new Error(`Registry metadata mismatch for ${pkgName}@${pkgVersion}`);
+            }
+            if (existing.gitHead && commitSha && existing.gitHead !== commitSha) {
+              throw new Error(
+                `Refusing idempotent skip: ${pkgName}@${pkgVersion} on npm has gitHead=${existing.gitHead}, ` +
+                `expected ${commitSha}.`,
+              );
+            }
+            const hasProvenance = Boolean(existing.dist?.attestations?.url);
+            if (!hasProvenance) {
+              throw new Error(
+                `Refusing idempotent skip: ${pkgName}@${pkgVersion} exists on npm without provenance attestations.`,
+              );
+            }
+            const tagUsed = releaseMode === "beta" ? "beta" : "latest";
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `status=already-published\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `dist_tag=${tagUsed}\n`);
+            fs.appendFileSync(
+              process.env.GITHUB_STEP_SUMMARY,
+              `## npm: \`${pkgName}@${pkgVersion}\` already published (provenance verified)\n`,
+            );
+            console.log(`PUBLISHED (verified provenance): ${pkgName}@${pkgVersion}; skipping.`);
+            process.exit(0);
+          }
+
+          // VERSION_ABSENT: choose monotonic dist-tag so hotfixes never move `latest` backwards.
+          const parseStable = (v) => {
+            const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(v || "");
+            return m ? m.slice(1).map(Number) : null;
+          };
+          const semverGt = (a, b) => {
+            for (let i = 0; i < 3; i++) {
+              if (a[i] !== b[i]) return a[i] > b[i];
+            }
+            return false;
+          };
+
+          let effectiveTag = "beta";
+          if (releaseMode === "stable") {
+            const incoming = parseStable(pkgVersion);
+            const currentLatest = parseStable(doc["dist-tags"]?.latest);
+            if (currentLatest && incoming && semverGt(currentLatest, incoming)) {
+              effectiveTag = `release-${incoming[0]}.${incoming[1]}`;
+              console.log(
+                `Preserving higher dist-tag latest=${doc["dist-tags"].latest}; publishing ${pkgVersion} to --tag ${effectiveTag}`,
+              );
+            } else {
+              effectiveTag = "latest";
+            }
+          }
+
+          // 4. Publish the exact verified tarball with lifecycle scripts disabled.
+          console.log(`Publishing ${tarballPath} (${actualSri}) to --tag ${effectiveTag} with npm ${npmVer}...`);
+          execFileSync(
+            "npm",
+            ["publish", tarballPath, "--ignore-scripts", "--provenance", "--access", "public", "--tag", effectiveTag],
+            { stdio: "inherit" },
+          );
+
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `status=published\n`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `dist_tag=${effectiveTag}\n`);
+          fs.appendFileSync(
+            process.env.GITHUB_STEP_SUMMARY,
+            `## Published \`${pkgName}@${pkgVersion}\` to npm (\`--tag ${effectiveTag}\`)\n- Verified tarball SRI: \`${actualSri}\`\n`,
+          );
+          NODE
