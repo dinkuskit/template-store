@@ -122,8 +122,7 @@ and current available quantity. The browser suite drives the proof-only
 adjustment endpoint, reloads the real page after each mutation, and retains
 initial, changed, and restored screenshots.
 
-The neutral scaffold is not a selected visual direction. `design.md` records
-only confirmed functional and accessibility constraints.
+The storefront visual system and accessibility constraints are recorded in `.stitch/DESIGN.md`.
 
 The Astro live-content registration is owned by `starter/src/live.config.ts`. Browser
 startup reaches EmDash's development setup endpoint before the first storefront

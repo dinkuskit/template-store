@@ -1,8 +1,7 @@
 # DinkusKit Store Starter — Stitch Design System & Upstream EmDash Architecture
 
-Updated: 2026-10-21
+Updated: 2026-12-24
 Stitch Project ID: `projects/986073655661399908`
-Canonical visual contract: `design.md`
 
 ---
 
