@@ -7,19 +7,16 @@ import test from "node:test";
 
 import config from "../../vitest.config.ts";
 
-test("every store and host test belongs to exactly its intended Vitest project", () => {
+test("every store test belongs to exactly its intended Vitest project", () => {
   const projects = config.test.projects.map(({ test }) => test);
-  assert.deepEqual(projects.map(({ name }) => name).sort(), ["host-unit", "runtime", "store"]);
+  assert.deepEqual(projects.map(({ name }) => name).sort(), ["runtime", "store"]);
   const deploy = ["deploy-build", "deploy-first-admin", "deploy-wrangler"].map((name) => `tests/unit/${name}.test.ts`);
-  const files = globSync(["tests/unit/**/*.test.ts", "packages/host/tests/**/*.test.ts"]);
-  const integration = files.filter((file) => file.startsWith("packages/host/tests/integration/"));
-  assert.ok(integration.length >= 6);
+  const files = globSync(["tests/unit/**/*.test.ts"]);
   for (const file of [...deploy, "tests/unit/deploy-key.test.ts"]) assert.ok(files.includes(file), file);
   for (const file of files) {
     const matches = (pattern) => matchesGlob(file, pattern);
     const owners = projects.filter(({ include, exclude }) => include.some(matches) && !exclude?.some(matches));
-    const expected = deploy.includes(file) || integration.includes(file) ? "runtime"
-      : file.startsWith("packages/host/tests/unit/") ? "host-unit" : "store";
+    const expected = deploy.includes(file) ? "runtime" : "store";
     assert.deepEqual(owners.map(({ name }) => name), [expected], file);
   }
 });
@@ -49,7 +46,7 @@ if [ "$*" = "$FAIL_AT" ]; then exit 9; fi
   const quick = [
     "pnpm prepare:sources", "pnpm exec astro sync --root starter",
     `node --test ${globSync("tests/workflows/*.test.mjs").sort().join(" ")}`,
-    "pnpm exec vitest run --project store --project host-unit",
+    "pnpm exec vitest run --project store",
     "node scripts/check-features.mjs", "node scripts/check-import-boundaries.mjs", "node scripts/check-worktree-text.mjs",
     "node scripts/verify-media-mapping.mjs",
     "git diff --check",

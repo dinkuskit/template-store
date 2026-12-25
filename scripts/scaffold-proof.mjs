@@ -7,13 +7,12 @@
  * only logs and fails, and pnpm starts with an empty store.
  *
  * Usage: node scripts/scaffold-proof.mjs [--release-gate] [--keep]
- *   (neither)       Candidate mode, for pull requests. npm has no @dinkuskit/host yet, so this commit's packages/host is
- *                   packed and the unpacked copy gets one override that installs it. The archive itself isn't changed.
+ *   (neither)       Candidate mode, for pull requests: installs directly from npm with `--frozen-lockfile`.
  *   --release-gate  The archive as it is: no override, `pnpm install --frozen-lockfile`, npm only.
  *   --keep          Leaves the folder it worked in, and says where.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -191,14 +190,6 @@ function unpack(files, store) {
   }
 }
 
-/** Packs this commit's host the way it will be published. */
-function packHost(folder) {
-  const { status, stdout, stderr } = spawnSync("pnpm", ["pack", "--pack-destination", folder], { cwd: join(root, "packages/host"), encoding: "utf8" });
-  const name = readdirSync(folder).find((file) => file.endsWith(".tgz"));
-  if (status !== 0 || !name) throw new Error(`packing ${HOST} failed:\n${stdout}${stderr}`);
-  return join(folder, name);
-}
-
 function report(manifest, files, budget) {
   const signed = (value) => `${value > 0 ? "+" : ""}${value}`;
   return [
@@ -229,35 +220,27 @@ async function main() {
   if (over.length > 0) throw new Error(over.join("\n"));
   const read = (path) => String(files.find((file) => file.path === path).data);
   const pkg = JSON.parse(read("package.json"));
-  const { gaps, awaitsHost } = lockfileGaps(pkg, read("pnpm-lock.yaml"));
-  if (gaps.length > 0 && (release || !awaitsHost)) {
+  const { gaps } = lockfileGaps(pkg, read("pnpm-lock.yaml"));
+  if (gaps.length > 0) {
     throw new Error([
       ...gaps.map(({ name, why }) => `pnpm-lock.yaml: ${name} is ${why}`),
-      awaitsHost ? `Publish ${HOST}, then run \`pnpm starter:lock\` and commit starter/pnpm-lock.yaml.` : "Run `pnpm starter:lock` and commit starter/pnpm-lock.yaml.",
+      "Run `pnpm starter:lock` and commit starter/pnpm-lock.yaml.",
     ].join("\n"));
   }
-  console.log(`ok   archive, manifest, budget and lockfile${awaitsHost ? ` (${HOST} is not on npm yet, so not locked)` : ""}`);
+  console.log("ok   archive, manifest, budget and lockfile");
 
   // 2. A merchant's computer.
   const folder = outsideFolder();
   const store = join(folder, "store");
   try {
-    const hostArchive = release ? null : packHost(folder);
     const { env, gitLog } = merchantsShell(folder);
     const proof = new Proof({ env, store });
 
     const scaffolded = performance.now();
     unpack(files, store);
-    if (hostArchive) appendFileSync(join(store, "pnpm-workspace.yaml"), `overrides:\n  '${HOST}': ${JSON.stringify(`file:${hostArchive}`)}\n`);
     const version = spawnSync("pnpm", ["--version"], { cwd: store, env, encoding: "utf8" }).stdout?.trim();
     if (version !== manifest.expectedPnpm) throw new Error(`the store runs pnpm ${version}, not ${manifest.expectedPnpm}`);
-    proof.run("install", ["install", release ? "--frozen-lockfile" : "--no-frozen-lockfile"]);
-    if (hostArchive) {
-      const before = readLockfile(read("pnpm-lock.yaml")).packages;
-      const after = readLockfile(readFileSync(join(store, "pnpm-lock.yaml"), "utf8")).packages;
-      const changed = [...before.symmetricDifference(after)].filter((name) => !name.startsWith(`${HOST}@`));
-      if (changed.length > 0) throw new Error(`the override changed more than ${HOST}, so this isn't what the lockfile gives a merchant: ${changed.join(", ")}`);
-    }
+    proof.run("install", ["install", "--frozen-lockfile"]);
     const installed = JSON.parse(readFileSync(join(store, "node_modules", HOST, "package.json"), "utf8"));
     if (`^${installed.version}` !== pkg.dependencies[HOST] && installed.version !== pkg.dependencies[HOST]) throw new Error(`${HOST} ${installed.version} is installed; package.json asks for ${pkg.dependencies[HOST]}`);
     await proof.shop(scaffolded);

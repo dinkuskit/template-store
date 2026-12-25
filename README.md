@@ -5,7 +5,6 @@
 | [`starter/`](starter/README.md) | The merchant's store: a whole Astro project of its own, with its own `package.json` and lockfile, that installs without this repository. Only this folder reaches a merchant |
 | `apps/playground/` | The public demo, laid over `starter/` when it is built |
 | `apps/proof/` | Development demonstrations with Inventory, laid over `starter/` the same way |
-| `packages/host/` | [`@dinkuskit/host`](packages/host/README.md), which the store installs by name |
 | `scripts/`, `tests/`, `bin/` | This repository's own tools and checks |
 
 The neutral EmDash storefront starter paired with DinkusKit Commerce. Shipping
@@ -26,7 +25,7 @@ link that makes the first admin account. See [deployment](starter/docs/DEPLOY.md
 Shoppers pay with your own Stripe or Authorize.net account: paste its keys on
 **Store > Payment settings**. Checkout, payments and refunds never go through a
 `dinkuskit.com` address. The store's own code carries the messages between
-Commerce, Payments and Ship ([`packages/host`](packages/host/README.md),
+Commerce, Payments and Ship ([`@dinkuskit/host`](https://github.com/dinkuskit/host),
 [how checkout works](docs/implementation/host-checkout.md)). Commerce, Payments
 and Email come with the store, as the exact npm releases `starter/package.json` pins.
 Checkout stays closed until your keys are saved; `/_emdash/api/dinkus/health`

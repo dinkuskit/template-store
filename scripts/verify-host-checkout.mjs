@@ -9,7 +9,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { pinnedPlugin } from "../packages/host/tests/integration/plugins.mjs";
+import { pinnedPlugin } from "./lib/pinned-plugin.mjs";
 import { registryBuildEnv, registryConfig } from "../starter/scripts/build-registry.mjs";
 import { registryConfigPath } from "../starter/scripts/registry-access.mjs";
 

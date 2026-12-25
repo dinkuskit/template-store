@@ -65,17 +65,17 @@ test("the lockfile has to lock what package.json asks for", () => {
   assert.equal(lockfileGaps(PACKAGE, "lockfileVersion: '9.0'\n").awaitsHost, false);
 });
 
-test("the store's lockfile lacks nothing but a host npm doesn't have yet, and locks the versions tested here", () => {
-  const { gaps, awaitsHost } = lockfileGaps(JSON.parse(read("starter/package.json")), read("starter/pnpm-lock.yaml"));
-  assert.ok(gaps.length === 0 || awaitsHost, JSON.stringify(gaps));
+test("the store's lockfile locks every dependency including @dinkuskit/host, and locks the versions tested here", () => {
+  const { gaps } = lockfileGaps(JSON.parse(read("starter/package.json")), read("starter/pnpm-lock.yaml"));
+  assert.deepEqual(gaps, []);
   const tested = readLockfile(read("pnpm-lock.yaml")).packages;
-  assert.deepEqual([...readLockfile(read("starter/pnpm-lock.yaml")).packages].filter((name) => !tested.has(name) && !name.startsWith("@dinkuskit/host@")), []);
+  assert.deepEqual([...readLockfile(read("starter/pnpm-lock.yaml")).packages].filter((name) => !tested.has(name)), []);
 });
 
 test("starter/ is no part of this repository's workspace", () => {
   const workspace = read("pnpm-workspace.yaml");
-  assert.deepEqual(/^packages:\n((?: {2}- .*\n)+)/mu.exec(workspace)?.[1].trim().split(/\n\s*/u), ["- packages/*"]);
-  assert.equal(readLockfile(read("pnpm-lock.yaml")).direct["@dinkuskit/host"], "workspace:*");
+  assert.doesNotMatch(workspace, /^packages:/mu);
+  assert.doesNotMatch(readLockfile(read("pnpm-lock.yaml")).direct["@dinkuskit/host"] ?? "", /^workspace:/u);
   assert.doesNotMatch(read("pnpm-lock.yaml"), /^ {2}starter:$/mu);
   assert.ok(existsSync(resolve(repository, "starter/pnpm-lock.yaml")));
 });

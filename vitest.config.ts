@@ -37,21 +37,16 @@ export default defineConfig({
       },
       {
         extends: true,
-        test: { name: "host-unit", include: ["packages/host/tests/unit/**/*.test.ts"] },
-      },
-      {
-        extends: true,
         test: {
           name: "runtime",
-          include: [...deployProofs, "packages/host/tests/integration/**/*.test.ts"],
-          // A cold plugin build can push the fast tests past their time limits in an unfiltered run.
+          include: [...deployProofs],
           sequence: { groupOrder: 1 },
         },
       },
     ],
     server: {
       deps: {
-        inline: ["@astrojs/cloudflare", "@emdash-cms/cloudflare", "@dinkuskit/courier"],
+        inline: ["@astrojs/cloudflare", "@emdash-cms/cloudflare", "@dinkuskit/courier", "@dinkuskit/host"],
       },
     },
   },
