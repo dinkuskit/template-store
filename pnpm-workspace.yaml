@@ -20,6 +20,6 @@ minimumReleaseAgeExclude:
   - '@dinkuskit/commerce@0.10.0'
   - '@dinkuskit/courier@0.2.3'
   - '@dinkuskit/email@0.2.3'
-  - '@dinkuskit/host@0.1.0-beta.0'
+  - '@dinkuskit/host@0.1.0'
   - '@dinkuskit/payments@0.7.0'
 engineStrict: true
