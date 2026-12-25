@@ -8,15 +8,15 @@ step of checkout, settlement or the agents' tools calls a `dinkuskit.com` addres
 
 | Where | What it does |
 | --- | --- |
-| `src/worker.ts` | Answers payment notices, and runs the one-minute timer: EmDash's own work beside, then late payments, Ship and the courier |
-| `src/features/store-host/index.ts` | The host as pages use it, and whether checkout is open (looked up at most once a minute per server) |
-| `src/features/store-host/services.ts` | Whose store each request is: this one, with its own checkout and settings. Only the playground's middleware makes a request a demo's instead |
-| `src/features/guest-cart/host-checkout.ts` | Turns each answer of the host into the shopper's next page |
-| `src/pages/checkout/index.astro` | Starts checkout from the form. `Continue to payment` goes on with the one under way |
-| `src/pages/checkout/pay.astro` | Authorize.net only: posts the form token from a full page |
-| `src/pages/checkout/success.astro` | Asks what happened before it shows anything |
-| `src/pages/webhooks/payments/[provider].ts` | The same notices on a Node server and in `astro dev` |
-| `src/features/store-host/health.ts` | Whether checkout is open and what to fix |
+| `starter/src/worker.ts` | Answers payment notices, and runs the one-minute timer: EmDash's own work beside, then late payments, Ship and the courier |
+| `starter/src/features/store-host/index.ts` | The host as pages use it, and whether checkout is open (looked up at most once a minute per server) |
+| `starter/src/features/store-host/services.ts` | Whose store each request is: this one, with its own checkout and settings. Only the playground's middleware makes a request a demo's instead |
+| `starter/src/features/guest-cart/host-checkout.ts` | Turns each answer of the host into the shopper's next page |
+| `starter/src/pages/checkout/index.astro` | Starts checkout from the form. `Continue to payment` goes on with the one under way |
+| `starter/src/pages/checkout/pay.astro` | Authorize.net only: posts the form token from a full page |
+| `starter/src/pages/checkout/success.astro` | Asks what happened before it shows anything |
+| `starter/src/pages/webhooks/payments/[provider].ts` | The same notices on a Node server and in `astro dev` |
+| `starter/src/features/store-host/health.ts` | Whether checkout is open and what to fix |
 
 ## What the shopper sees
 

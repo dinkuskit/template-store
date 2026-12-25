@@ -2,13 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { APIContext, MiddlewareHandler } from "astro";
 
 vi.mock("astro:middleware", () => ({ defineMiddleware: (handler: MiddlewareHandler) => handler }));
-vi.mock("../../src/features/playground/demo-products.js", () => ({ isDemoCatalogProfile: () => false }));
-vi.mock("../../src/features/playground/demo-commerce-seed.js", () => ({
+vi.mock("../../starter/src/features/demo-catalog/demo-products.js", () => ({ isDemoCatalogProfile: () => false }));
+vi.mock("../../apps/playground/src/features/playground/demo-commerce-seed.js", () => ({
   ensurePlaygroundDemoCatalog: () => { throw new Error("Unexpected catalog seed"); },
 }));
 
-import { onRequest } from "../../src/middleware.js";
-import { CHECKOUT_READINESS_SCHEMA, canDispatchInstalledGuestCheckout } from "../../src/features/guest-cart/checkout-admission.js";
+import { onRequest } from "../../starter/src/middleware.js";
+import { CHECKOUT_READINESS_SCHEMA, canDispatchInstalledGuestCheckout } from "../../starter/src/features/guest-cart/checkout-admission.js";
 
 const endpoint = "https://store.example.test/_emdash/api/plugins/r_gshdrqaldna3r7sn/checkout/guest/start";
 afterEach(() => vi.unstubAllEnvs());

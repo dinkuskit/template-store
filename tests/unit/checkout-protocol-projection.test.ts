@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   GUEST_CHECKOUT_PROJECTION_SCHEMA,
   parseGuestCheckoutWireResult,
-} from "../../src/features/guest-cart/checkout-protocol.js";
+} from "../../starter/src/features/guest-cart/checkout-protocol.js";
 
 const checkout = (extra: Record<string, unknown>) => ({
   schema: GUEST_CHECKOUT_PROJECTION_SCHEMA,

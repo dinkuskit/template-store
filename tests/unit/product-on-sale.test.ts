@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { productName, productPageChange, withProductOnSale } from "../../src/features/product-on-sale/index.js";
+import { productName, productPageChange, withProductOnSale } from "../../starter/src/features/product-on-sale/index.js";
 
 const user = { id: "u1", email: "owner@example.test", name: null, role: 50, createdAt: "2026-10-23T00:00:00.000Z" };
 

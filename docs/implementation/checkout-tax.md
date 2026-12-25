@@ -22,7 +22,7 @@ neither does any order when the Tax plugin is not installed.
 
 EmDash plugins cannot call each other, so the store's own server code does the
 asking. It calls a private route with nobody signed in, the same way it asks
-Coupons (`src/features/tax/index.ts`).
+Coupons (`starter/src/features/tax/index.ts`).
 
 1. Pay first calls `POST checkout/answer` on Tax (`dinkus-tax`), before any
    coupon holds a use, so a checkout Tax stops ties up no coupon. (Pay asks
@@ -92,7 +92,7 @@ without the tax the order may owe.
 ## Running it locally
 
 ```sh
-DINKUS_PAIRED_COMMERCE_DIR=../commerce DINKUS_PAIRED_TAX_DIR=../tax bash scripts/dev-fresh.sh
+DINKUS_PAIRED_COMMERCE_DIR=../../commerce DINKUS_PAIRED_TAX_DIR=../../tax pnpm dev:fresh
 ```
 
 `DINKUS_PAIRED_TAX_DIR` mounts the Tax build from a local checkout as a

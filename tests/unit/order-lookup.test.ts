@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { lookUpOrder, orderLookupView, ORDER_LOOKUP_TEXT } from "../../src/features/order-lookup/index.js";
-import { COMMERCE_REGISTRY_RUNTIME_ID } from "../../src/features/guest-cart/checkout-protocol.js";
-import { confirmedOrderView } from "../../src/features/guest-cart/order-view.js";
+import { lookUpOrder, orderLookupView, ORDER_LOOKUP_TEXT } from "../../starter/src/features/order-lookup/index.js";
+import { COMMERCE_REGISTRY_RUNTIME_ID } from "../../starter/src/features/guest-cart/checkout-protocol.js";
+import { confirmedOrderView } from "../../starter/src/features/guest-cart/order-view.js";
 
 const STORE = "https://store.example.test";
 

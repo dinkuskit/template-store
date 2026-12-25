@@ -1,0 +1,84 @@
+---
+import StoreFooter from "../../../../starter/src/features/store-shell/StoreFooter.astro";
+import StoreHeader from "../../../../starter/src/features/store-shell/StoreHeader.astro";
+import { getEmDashCollection } from "emdash";
+
+import { acquireCheckoutAdmission } from "../../../../starter/src/features/guest-cart/host-checkout.js";
+import MerchCatalog from "../../../../starter/src/features/store-shell/MerchCatalog.astro";
+import ManagedProductAvailability from "../features/managed-product-availability/ManagedProductAvailability.astro";
+import UnmanagedProductSellability from "../features/unmanaged-product-sellability/UnmanagedProductSellability.astro";
+import {
+  STORE_TITLE,
+  isProofStorefrontProfile,
+  loadStorefrontRouteContext,
+} from "../../../../starter/src/features/store-shell/index.js";
+import { readProofDemonstrations } from "../demonstrations.js";
+import { PROOF_STORE_DESCRIPTION } from "../mode.js";
+import { isDemoStoreNoticeEnabled, storeBannerText } from "../../../../starter/src/features/store-shell/checkout-copy.js";
+import { readCommerceCatalog } from "../../../../starter/src/features/commerce-catalog/index.js";
+import { commercePageLinks, hydrateProductCollectionMembership, readProductEntries } from "../../../../starter/src/features/store-shell/product-routes.js";
+import "../../../../starter/src/features/store-shell/global.css";
+
+if (!isProofStorefrontProfile()) {
+  return new Response("Not found", {
+    status: 404,
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+  });
+}
+
+const productCollection = await getEmDashCollection<"products", Record<string, unknown>>("products", { status: "published" });
+const categoryEntries = await getEmDashCollection<"categories", Record<string, unknown>>("categories", { status: "published" });
+const products = {
+  ...productCollection,
+  entries: await hydrateProductCollectionMembership(productCollection.entries, { categories: categoryEntries.entries }),
+};
+const commerceProducts = await readCommerceCatalog({ runtime: Astro.locals.emdash, request: Astro.request }).catch(() => []);
+const productLinks = readProductEntries(products.entries, categoryEntries.entries, commercePageLinks(commerceProducts));
+if (productLinks.errors.length > 0) {
+  console.error(`[product-url] excluded published product entries: ${productLinks.errors.join("; ")}`);
+}
+const { profile, collections } = await loadStorefrontRouteContext(
+  products.entries.filter((entry) => productLinks.products.some((product) => product.id === entry.id)),
+  categoryEntries.entries,
+);
+if (profile !== "proof") {
+  return new Response("Not found", {
+    status: 404,
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+  });
+}
+const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
+const checkoutAvailable = Boolean(await acquireCheckoutAdmission(Astro).catch(() => null));
+const { managed: availability, unmanaged } = await readProofDemonstrations();
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width" />
+    <meta name="description" content={PROOF_STORE_DESCRIPTION} />
+    <title>{STORE_TITLE}</title>
+  </head>
+  <body data-storefront-profile={profile}>
+    {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>}
+    <StoreHeader profile={profile} />
+    <main id="main-content" tabindex="-1">
+      <section class="store-default-home" data-proof-intro>
+        <h1>Integration demonstrations</h1>
+        <p>Seeded proof examples for Commerce and Inventory. The merchant catalog lives on the <a href="/">store home page</a>.</p>
+      </section>
+      <section aria-label="Separate integration demonstrations" data-integration-demos>
+        <h2 class="demo-heading">Seeded examples</h2>
+        <p class="demo-heading">These seeded examples are separate from the merchant catalog.</p>
+        <MerchCatalog collections={collections} managed={availability} unmanaged={unmanaged} />
+        {availability.price.listable && <ManagedProductAvailability availability={availability} />}
+        {unmanaged.price.listable && <UnmanagedProductSellability availability={unmanaged} />}
+      </section>
+      {productLinks.errors.length > 0 && (
+        <aside data-product-url-errors hidden>{productLinks.errors.join(" | ")}</aside>
+      )}
+    </main>
+    <StoreFooter profile={profile} />
+  </body>
+</html>

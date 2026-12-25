@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 import { expect, test } from "@playwright/test";
 
-import { collectionPath } from "../../src/features/store-shell/index.js";
+import { collectionPath } from "../../starter/src/features/store-shell/index.js";
 import { COMMERCE_ID } from "./helpers/product-page";
 
 function inventoryishUrl(url: string): boolean {

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { chromium, expect, test, type Browser } from "@playwright/test";
 
-import { GUEST_CART_MAX_LINES } from "../../src/features/guest-cart/intent.js";
+import { GUEST_CART_MAX_LINES } from "../../starter/src/features/guest-cart/intent.js";
 import { COMMERCE, CONTACT, EMAIL, fillCheckout, fillContact, openStore, PAYMENTS, shown, SITE, type Store } from "./store.js";
 
 // Checkout with the owner's own Stripe key, on the built store (scripts/verify-host-checkout.mjs). The tests share one

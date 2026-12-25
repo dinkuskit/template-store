@@ -3,10 +3,11 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 
 import { proofDatabase as DATABASE } from "./store-paths";
-import { REVIEWS_REGISTRY_RUNTIME_ID, resolvePairedReviewsDir } from "../../../scripts/lib/paired-reviews.mjs";
+import { resolvePairedReviewsDir } from "../../../scripts/lib/paired-reviews.mjs";
+import { REVIEWS_REGISTRY_RUNTIME_ID } from "../../../starter/scripts/lib/paired-reviews.mjs";
 
 // The installed DinkusKit Reviews: the pinned build the proof store mounts under its Registry id
-// (scripts/lib/paired-reviews.mjs). The tests write shipped orders into that plugin's own storage, in the
+// (starter/scripts/lib/paired-reviews.mjs). The tests write shipped orders into that plugin's own storage, in the
 // shape its request run keeps once the email went out, then use the store's pages; the pages ask the real
 // plugin routes.
 export const REVIEWS_ID: string = REVIEWS_REGISTRY_RUNTIME_ID;

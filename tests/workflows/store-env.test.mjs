@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { loadStoreEnv, STORE_ENV_NAMES } from "../../scripts/lib/store-env.mjs";
+import { loadStoreEnv, STORE_ENV_NAMES } from "../../starter/scripts/lib/store-env.mjs";
 
 test("a store's .env fills in only its named settings, and never over one that is already set", () => {
   const root = mkdtempSync(join(tmpdir(), "store-env-"));

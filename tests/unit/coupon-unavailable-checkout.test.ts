@@ -3,15 +3,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 let askResult: unknown = null;
 const askCalls: string[] = [];
-vi.mock("../../src/features/coupons/index.js", async (original) => ({
-  ...(await original<typeof import("../../src/features/coupons/index.js")>()),
+vi.mock("../../starter/src/features/coupons/index.js", async (original) => ({
+  ...(await original<typeof import("../../starter/src/features/coupons/index.js")>()),
   askCoupons: vi.fn(async () => { askCalls.push("ask"); return askResult; }),
   releaseCoupons: vi.fn(async () => {}),
 }));
-vi.mock("../../src/features/coupons/lines.js", () => ({ couponLines: vi.fn(async () => [{ item: "mug", product: "mug", price: "1800", quantity: 1, sale: false, categories: [] }]) }));
+vi.mock("../../starter/src/features/coupons/lines.js", () => ({ couponLines: vi.fn(async () => [{ item: "mug", product: "mug", price: "1800", quantity: 1, sale: false, categories: [] }]) }));
 
-const { blockCouponPay, checkCoupons } = await import("../../src/features/coupons/checkout.js");
-const { readCouponForm } = await import("../../src/features/coupons/index.js");
+const { blockCouponPay, checkCoupons } = await import("../../starter/src/features/coupons/checkout.js");
+const { readCouponForm } = await import("../../starter/src/features/coupons/index.js");
 
 const form = (entries: [string, string][]) => {
   const data = new FormData();
@@ -27,7 +27,7 @@ const field25 = { code: "FIELD25", ok: true, off: "500", freeShipping: false };
 const priced = { from: "dinkus-coupons", ref: "h_1.c_2", codes: ["FIELD25"], lines: [{ item: "mug", price: "1800", qty: 1, off: "500" }] };
 
 /**
- * The checkout page's Pay sequence, as src/pages/checkout/index.astro runs it: parse the posted coupon
+ * The checkout page's Pay sequence, as starter/src/pages/checkout/index.astro runs it: parse the posted coupon
  * fields, ask for the box that stops Pay when codes were submitted while Coupons is unavailable, skip the
  * coupon recheck entirely when resuming an already-open payment, and only start checkout when nothing
  * blocks it. The starts list stands in for startServerCheckout and counts attempts.
@@ -63,7 +63,7 @@ describe("Pay with discount codes while Coupons is unavailable (#286)", () => {
     expect(outcome.blocked?.message).toMatch(/can't be checked right now/);
     expect(outcome.blocked?.message).toMatch(/remove the code to check out without it/);
     // The unchecked codes still get a Remove control in the checkout template.
-    const checkoutAstro = readFileSync("src/features/guest-cart/GuestCheckout.astro", "utf8");
+    const checkoutAstro = readFileSync("starter/src/features/guest-cart/GuestCheckout.astro", "utf8");
     expect(checkoutAstro).toContain("data-guest-cart-coupon-unchecked");
     expect(checkoutAstro).toContain("couponRemove");
   });
@@ -138,7 +138,7 @@ describe("Pay with discount codes while Coupons is unavailable (#286)", () => {
   });
 
   it("the checkout page always parses coupon fields and blocks before it starts payment", () => {
-    const pageAstro = readFileSync("src/pages/checkout/index.astro", "utf8");
+    const pageAstro = readFileSync("starter/src/pages/checkout/index.astro", "utf8");
     expect(pageAstro).toContain("const typed = form ? readCouponForm(form) : null;");
     expect(pageAstro.indexOf("blockCouponPay(")).toBeGreaterThan(-1);
     expect(pageAstro.indexOf("startServerCheckout(")).toBeGreaterThan(pageAstro.indexOf("blockCouponPay("));
@@ -146,7 +146,7 @@ describe("Pay with discount codes while Coupons is unavailable (#286)", () => {
   });
 
   it("the checkout page redirects directly to page.openPayment before starting a new checkout and never calls startServerCheckout on resume", () => {
-    const pageAstro = readFileSync("src/pages/checkout/index.astro", "utf8");
+    const pageAstro = readFileSync("starter/src/pages/checkout/index.astro", "utf8");
     const openRedirectIdx = pageAstro.indexOf("else if (page.openPayment)");
     const blockIdx = pageAstro.indexOf("blockCouponPay(");
     const checkIdx = pageAstro.indexOf("await checkCoupons(cartContext, page, typed.codes, read.contact.email, true)");

@@ -8,8 +8,8 @@ import {
   readInstalledCheckoutReadiness,
   resolveGuestCheckoutAdmission,
   type InstalledCheckoutRuntime,
-} from "../../src/features/guest-cart/checkout-admission.js";
-import { COMMERCE_REGISTRY_RUNTIME_ID } from "../../src/features/guest-cart/checkout-protocol.js";
+} from "../../starter/src/features/guest-cart/checkout-admission.js";
+import { COMMERCE_REGISTRY_RUNTIME_ID } from "../../starter/src/features/guest-cart/checkout-protocol.js";
 
 const SITE = "https://store.example.test";
 afterEach(() => vi.unstubAllEnvs());

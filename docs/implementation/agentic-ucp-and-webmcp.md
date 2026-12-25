@@ -8,7 +8,7 @@ Modern agentic storefronts separate **headless server-to-server shopping** from 
    - Governed by GrillTrack `ucp-timing-20261031`, `ucp-home-template-store-20261031`, `ucp-payment-handoff-20261031`, and `ucp-first-tools-20261031` (parked until after the first real v1 order ships).
    - Serves discovery manifests and JSON-RPC 2.0 MCP tools from the storefront Worker over Commerce's existing public catalog, policy, and guest checkout routes without adding bytes to `@dinkuskit/commerce`'s 128 KiB Registry bundle.
 2. **Plane 2 — Progressive In-Browser Co-Browsing (`window.Dinkus.actions` + `document.modelContext` / `navigator.modelContext` WebMCP)**:
-   - Implemented in `src/features/guest-cart/webmcp.ts` and installed by the cart page script (`src/features/guest-cart/cart-script.ts`).
+   - Implemented in `starter/src/features/guest-cart/webmcp.ts` and installed by the cart page script (`starter/src/features/guest-cart/cart-script.ts`).
    - Works on the same server cart the shopper's pages use: Commerce keeps the cart, the browser holds only its key in the HttpOnly `dk_cart` cookie (GrillTrack `template-cart-real-form-20261113`), and the tools call the store's Shopify-style `/cart.js` and `/cart/update.js`.
    - Registers progressively on `(document.modelContext || navigator.modelContext)?.registerTool` when a WebMCP-capable browser agent is present.
 

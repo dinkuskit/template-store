@@ -10,13 +10,14 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pinnedPlugin } from "../packages/host/tests/integration/plugins.mjs";
-import { registryBuildEnv, registryConfig } from "./build-registry.mjs";
-import { registryConfigPath } from "./registry-access.mjs";
+import { registryBuildEnv, registryConfig } from "../starter/scripts/build-registry.mjs";
+import { registryConfigPath } from "../starter/scripts/registry-access.mjs";
 
 const root = resolve(import.meta.dirname, "..");
+const store = resolve(root, "starter");
 const args = process.argv.slice(2).filter((arg) => arg !== "--no-build");
-const run = (command, argv, env) => {
-  const { status, signal } = spawnSync(command, argv, { cwd: root, stdio: "inherit", env });
+const run = (command, argv, env, cwd = root) => {
+  const { status, signal } = spawnSync(command, argv, { cwd, stdio: "inherit", env });
   if (status !== 0) throw new Error(`${command} ${argv.join(" ")} failed (${signal ?? status})`);
 };
 // Payments for its provider stand-ins; the store itself runs the npm package.
@@ -29,11 +30,11 @@ if (args.length === process.argv.length - 2) {
     DINKUS_SESSION_KV_ID: "b".repeat(32), DINKUS_RATE_LIMIT_NAMESPACE_ID: "12345", EMDASH_SITE_URL: "https://shop.example",
     DINKUS_EMDASH_ADMIN_ENABLED: "1",
   });
-  mkdirSync(dirname(resolve(root, registryConfigPath)), { recursive: true });
-  writeFileSync(resolve(root, registryConfigPath), `${JSON.stringify(config, null, 2)}\n`);
-  run("pnpm", ["exec", "astro", "build"], {
+  mkdirSync(dirname(resolve(store, registryConfigPath)), { recursive: true });
+  writeFileSync(resolve(store, registryConfigPath), `${JSON.stringify(config, null, 2)}\n`);
+  run(process.execPath, [resolve(root, "node_modules/astro/bin/astro.mjs"), "build"], {
     ...registryBuildEnv(process.env, config, { starter: true }), DINKUS_PAIRED_SHIP_DIR: join(ship.dir, ".host-build"),
-  });
+  }, store);
 }
 mkdirSync(resolve(root, ".artifacts"), { recursive: true });
 const state = mkdtempSync(resolve(root, ".artifacts/host-checkout-"));

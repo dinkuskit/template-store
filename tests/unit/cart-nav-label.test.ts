@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cartNavLabel, readCartCount } from "../../src/features/guest-cart/cart-script.js";
+import { cartNavLabel, readCartCount } from "../../starter/src/features/guest-cart/cart-script.js";
 
 // The header's cart link carries aria-label, which a screen reader reads instead of the badge,
 // so the label has to carry the count the badge shows.

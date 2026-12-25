@@ -17,10 +17,10 @@ import {
   ensureStorefrontPageAddresses,
   ensureStorefrontProductFields,
   removeStorefrontCommerceBox,
-} from "../../src/features/store-shell/product-schema-upgrade.js";
+} from "../../starter/src/features/store-shell/product-schema-upgrade.js";
 
 const options = { includeContent: true, onConflict: "skip", skipMediaDownload: true } as const;
-const seedNow = () => JSON.parse(readFileSync("seed/seed.json", "utf8"));
+const seedNow = () => JSON.parse(readFileSync("starter/seed/seed.json", "utf8"));
 
 describe("storefront product schema upgrade (template-sells-anything-20261027)", () => {
   let db: Kysely<never>;

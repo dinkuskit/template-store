@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { confirmedOrderView } from "../../src/features/guest-cart/order-view.js";
+import { confirmedOrderView } from "../../starter/src/features/guest-cart/order-view.js";
 
 const usd = (minor: string) => ({ currency: "USD", minor });
 const paid = (couponDiscount: string, total: string) => ({

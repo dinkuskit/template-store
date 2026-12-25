@@ -61,11 +61,11 @@ Google Stitch design cycle (`projects/986073655661399908`; see `.stitch/DESIGN.m
   commerce surfaces use a Warm Minimalist Editorial + Tactile Industrial
   Blueprint system with `1.5px` crisp structural borders, `10px` radius, and
   offset stamp shadows over a 12-column `70rem` container.
-- **Upstream EmDash Theming (`src/styles/tokens.css` + `src/styles/theme.css`)**:
-  All design tokens live inside `@layer base` in `src/styles/tokens.css` using
-  CSS `light-dark(<light>, <dark>)`. `src/styles/theme.css` ships as a blank
+- **Upstream EmDash Theming (`starter/src/styles/tokens.css` + `starter/src/styles/theme.css`)**:
+  All design tokens live inside `@layer base` in `starter/src/styles/tokens.css` using
+  CSS `light-dark(<light>, <dark>)`. `starter/src/styles/theme.css` ships as a blank
   unlayered `:root {}` stylesheet where template adopters place brand overrides.
-  `src/styles/tokens.css` ships 3 curated Stitch presets inside `@layer base`:
+  `starter/src/styles/tokens.css` ships 3 curated Stitch presets inside `@layer base`:
   `aizome` (default Japanese Indigo `#101827`, Warm Washi `#F4F1EA`, Crisp Chalk
   `#FCFBF8`, Hanko Vermilion `#D1492F`), `forest` (Alpine Forest `#0F1F18` &
   Terracotta Clay `#C85A32`), and `cobalt` (Carbon Graphite `#111318` & Bauhaus
@@ -73,7 +73,7 @@ Google Stitch design cycle (`projects/986073655661399908`; see `.stitch/DESIGN.m
   proof-mode preset (`dinkus_preset`) switchers restore inline before first
   paint.
 - **Shared `StoreFooter.astro` & `<WidgetArea name="footer" />`**: Every public
-  route mounts `src/features/store-shell/StoreFooter.astro`, combining
+  route mounts `starter/src/features/store-shell/StoreFooter.astro`, combining
   `getSiteSettingsWithCacheHint()` brand identity, the Commerce/Inventory
   authority statement, the `footer_shop` menu, `<WidgetArea name="footer" />`
   exercising all 3 EmDash widget types (`content` Portable Text note, `menu`
@@ -81,7 +81,7 @@ Google Stitch design cycle (`projects/986073655661399908`; see `.stitch/DESIGN.m
   switcher dock.
 - **Full-Text Search (`/search`) & All 3 EmDash Composition Primitives**:
   `products`, `categories`, and `pages` enable `"search"` support in
-  `seed/seed.json` and power `/search` (`src/pages/search.astro`) via
+  `starter/seed/seed.json` and power `/search` (`starter/src/pages/search.astro`) via
   `<LiveSearch>` from `"emdash/ui/search"` and SSR `search()`. Together with
   `pages.layout` (`blocks`), `<WidgetArea name="footer" />` (`widgetAreas`), and
   the seeded `policy-support-note` Portable Text section rendered via
@@ -190,9 +190,9 @@ published categories it shows.
 
 ## Stitch tactile stamp system & upstream EmDash theming (2026-10-21)
 
-- **Upstream EmDash Tokens (`src/styles/tokens.css` + `src/styles/theme.css`)**:
-  All design tokens live inside `@layer base` in `src/styles/tokens.css` using CSS
-  `light-dark(<light>, <dark>)`, paired with an unlayered `src/styles/theme.css`
+- **Upstream EmDash Tokens (`starter/src/styles/tokens.css` + `starter/src/styles/theme.css`)**:
+  All design tokens live inside `@layer base` in `starter/src/styles/tokens.css` using CSS
+  `light-dark(<light>, <dark>)`, paired with an unlayered `starter/src/styles/theme.css`
   (`:root {}`) imported after `tokens.css` for brand overrides. Three curated
   Stitch presets ship in `@layer base`: `aizome` (default: Japanese Indigo
   `#101827`, Warm Washi `#F4F1EA`, Crisp Chalk `#FCFBF8`, Hanko Vermilion
@@ -210,7 +210,7 @@ published categories it shows.
   `Aizome` / `Forest` / `Cobalt` preset pills with dual-tone palette swatches.
 - **Header Search Pill & `/search` (`Search 3 + 2 Hybrid`)**:
   `StoreHeader.astro` includes the rounded `[ Search products... (GO) ]` search
-  pill (`[data-store-search-nav]`), and `src/pages/search.astro` uses a 5/7
+  pill (`[data-store-search-nav]`), and `starter/src/pages/search.astro` uses a 5/7
   Inverted Split with the left Dark Aizome Search Command Vault (`<LiveSearch>`
   from `"emdash/ui/search"`, pill search bar, and collection scopes) and right
   Crisp Chalk FTS5 results card.

@@ -46,9 +46,9 @@ registerHooks({
 });
 
 const { AstroCookies } = await import(new URL("../../node_modules/astro/dist/core/cookies/index.js", import.meta.url).href);
-const { onRequest } = await import("../../src/playground-middleware.ts");
-const { default: worker } = await import("../../src/playground-worker.ts");
-const { SHARED_CHECKOUT_DO_NAME } = await import("../../src/features/playground-checkout/binding-store.ts");
+const { onRequest } = await import("../../apps/playground/src/playground-middleware.ts");
+const { default: worker } = await import("../../apps/playground/src/playground-worker.ts");
+const { SHARED_CHECKOUT_DO_NAME } = await import("../../apps/playground/src/features/playground-checkout/binding-store.ts");
 
 /** A session as EmDash mints it: a ULID made at `ms`. */
 function sessionAt(ms) {

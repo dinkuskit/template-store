@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { linkedProductJsonLd } from "../../src/features/store-shell/linked-product-jsonld.js";
-import { readInstalledCommerceCatalog, readInstalledCommerceProduct } from "../../src/features/commerce-catalog/installed.js";
-import type { PublicCommerceProduct, PublicCommerceVariant } from "../../src/features/commerce-catalog/types.js";
+import { linkedProductJsonLd } from "../../starter/src/features/store-shell/linked-product-jsonld.js";
+import { readInstalledCommerceCatalog, readInstalledCommerceProduct } from "../../starter/src/features/commerce-catalog/installed.js";
+import type { PublicCommerceProduct, PublicCommerceVariant } from "../../starter/src/features/commerce-catalog/types.js";
 
 const page = { url: "https://shop.example.test/products/tee", name: "Tee", description: "Published description" };
 const product: PublicCommerceProduct = {

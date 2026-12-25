@@ -17,16 +17,16 @@ vi.mock("@dinkuskit/host", async (original) => ({
 }));
 vi.mock("@astrojs/cloudflare/entrypoints/server", () => ({ default: { fetch: vi.fn() } }));
 vi.mock("@emdash-cms/cloudflare/worker", () => ({ createScheduledHandler: () => () => undefined, PluginBridge: class PluginBridge {} }));
-vi.mock("../../src/features/site-visibility/index.js", async (original) => ({
-  ...await original<typeof import("../../src/features/site-visibility/index.js")>(), siteIsStaging: staging,
+vi.mock("../../starter/src/features/site-visibility/index.js", async (original) => ({
+  ...await original<typeof import("../../starter/src/features/site-visibility/index.js")>(), siteIsStaging: staging,
 }));
 
 import astroEntry from "@astrojs/cloudflare/entrypoints/server";
-import { CATALOG_SHOWN_OPTION, clearPagesWhenCatalogChanged, offerSharedPage } from "../../src/features/page-caching/index.js";
-import { PRIVATE_PAGE, SHARED_BROWSER_PAGE, SHARED_EDGE_PAGE, isPrivateLabel, settleEdgeCaching } from "../../src/features/page-caching/labels.js";
-import { providePlaygroundStore } from "../../src/features/playground/store-services.js";
-import { onRequest } from "../../src/middleware.js";
-import worker from "../../src/worker.js";
+import { CATALOG_SHOWN_OPTION, clearPagesWhenCatalogChanged, offerSharedPage } from "../../starter/src/features/page-caching/index.js";
+import { PRIVATE_PAGE, SHARED_BROWSER_PAGE, SHARED_EDGE_PAGE, isPrivateLabel, settleEdgeCaching } from "../../starter/src/features/page-caching/labels.js";
+import { providePlaygroundStore } from "../../apps/playground/src/features/playground/store-services.js";
+import { onRequest } from "../../starter/src/middleware.js";
+import worker from "../../starter/src/worker.js";
 
 const SHOP = "https://shop.example";
 const astro = astroEntry.fetch as unknown as ReturnType<typeof vi.fn>;
@@ -138,10 +138,10 @@ describe("which storefront pages are shared", () => {
 });
 
 it("lets only these pages offer themselves, so a new page stays private until someone decides", () => {
-  const offering = globSync("src/pages/**/*.{astro,ts}").filter((file) => /offerSharedPage\(/u.test(readFileSync(file, "utf8"))).sort();
+  const offering = globSync("starter/src/pages/**/*.{astro,ts}").filter((file) => /offerSharedPage\(/u.test(readFileSync(file, "utf8"))).sort();
   expect(offering).toEqual([
-    "src/pages/[slug].astro", "src/pages/categories/[slug].astro", "src/pages/index.astro",
-    "src/pages/products/[id].astro", "src/pages/returns.astro", "src/pages/shipping.astro",
+    "starter/src/pages/[slug].astro", "starter/src/pages/categories/[slug].astro", "starter/src/pages/index.astro",
+    "starter/src/pages/products/[id].astro", "starter/src/pages/returns.astro", "starter/src/pages/shipping.astro",
   ]);
   // Each on a condition: a page that could not read its catalog or content must not be the one everybody gets.
   for (const file of offering) expect(readFileSync(file, "utf8"), file).toMatch(/^if \(.+\) offerSharedPage\(Astro\.locals\);$/mu);

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   presentGuestCheckoutManifest,
   type GuestCartCatalogSnapshot,
-} from "../../src/features/guest-cart/index.js";
+} from "../../starter/src/features/guest-cart/index.js";
 
 function itemSnapshot(
   id: string,
@@ -213,7 +213,7 @@ describe("digital checkout shipping manifest", () => {
   });
 
   it("wires GuestCheckout.astro to the derived manifest breakdown and shipping attributes", () => {
-    const checkout = readFileSync("src/features/guest-cart/GuestCheckout.astro", "utf8");
+    const checkout = readFileSync("starter/src/features/guest-cart/GuestCheckout.astro", "utf8");
     expect(checkout).toContain("presentGuestCheckoutManifest({");
     expect(checkout).toContain("data-checkout-shipping-mode={manifest.shippingMode ?? undefined}");
     expect(checkout).toContain("data-checkout-shipping-minor={breakdown.shippingMinor ?? undefined}");

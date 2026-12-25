@@ -2,14 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: Array<[call: "ask" | "hold" | "release", cart: string]> = [];
 let answer: unknown = null;
-vi.mock("../../src/features/coupons/index.js", async (original) => ({
-  ...(await original<typeof import("../../src/features/coupons/index.js")>()),
+vi.mock("../../starter/src/features/coupons/index.js", async (original) => ({
+  ...(await original<typeof import("../../starter/src/features/coupons/index.js")>()),
   askCoupons: vi.fn(async (_origin: string, { cart, hold }: { cart: string; hold: boolean }) => { calls.push([hold ? "hold" : "ask", cart]); return answer; }),
   releaseCoupons: vi.fn(async (_origin: string, cart: string) => { calls.push(["release", cart]); }),
 }));
-vi.mock("../../src/features/coupons/lines.js", () => ({ couponLines: vi.fn(async () => [{ item: "mug", product: "mug", price: "1800", quantity: 1, sale: false, categories: [] }]) }));
+vi.mock("../../starter/src/features/coupons/lines.js", () => ({ couponLines: vi.fn(async () => [{ item: "mug", product: "mug", price: "1800", quantity: 1, sale: false, categories: [] }]) }));
 
-const { checkCoupons } = await import("../../src/features/coupons/checkout.js");
+const { checkCoupons } = await import("../../starter/src/features/coupons/checkout.js");
 
 const ctx = (key: string) => ({
   locals: {}, request: new Request("https://store.example/checkout", { method: "POST" }), url: new URL("https://store.example/checkout"),

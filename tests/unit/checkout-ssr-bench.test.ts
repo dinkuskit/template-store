@@ -2,15 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   GUEST_CHECKOUT_CAPABILITY_HEADER,
   GUEST_CHECKOUT_PROJECTION_SCHEMA,
-} from "../../src/features/guest-cart/index.js";
+} from "../../starter/src/features/guest-cart/index.js";
 import {
   CART_COOKIE,
   CART_COUNT_COOKIE,
   resetContactRequirementsCacheForTest,
-  startPlaygroundCheckout,
+  startDemoCheckout,
   type ServerCartContext,
-} from "../../src/features/guest-cart/server-cart.js";
-import { loadGuestCheckoutSsrData } from "../../src/features/guest-cart/server-view.js";
+} from "../../starter/src/features/guest-cart/server-cart.js";
+import { loadGuestCheckoutSsrData } from "../../starter/src/features/guest-cart/server-view.js";
 
 const SUBREQUEST_MS = 15;
 
@@ -268,7 +268,7 @@ describe("Checkout SSR & Start virtual-clock benchmark and equivalence", () => {
 
     const startStartMs = h.clock.now;
     const startStartReqs = h.clock.subrequests;
-    const started = await startPlaygroundCheckout(h.cartContext, VALID_CONTACT);
+    const started = await startDemoCheckout(h.cartContext, VALID_CONTACT);
     const startMs = h.clock.now - startStartMs;
     const startSubrequests = h.clock.subrequests - startStartReqs;
 
@@ -280,7 +280,7 @@ describe("Checkout SSR & Start virtual-clock benchmark and equivalence", () => {
 
     // 2. Zero-dollar paid checkout must clear cart count cookie to "0"
     const hz = createHarness({ lineCount: 2, paidZeroDollar: true });
-    const paid = await startPlaygroundCheckout(hz.cartContext, VALID_CONTACT);
+    const paid = await startDemoCheckout(hz.cartContext, VALID_CONTACT);
     expect(paid.ok).toBe(true);
     expect(paid.checkout?.state).toBe("paid");
     expect(hz.cookies.jar.get(CART_COUNT_COOKIE)).toBe("0");

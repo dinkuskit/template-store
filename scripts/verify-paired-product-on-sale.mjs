@@ -1,4 +1,4 @@
-// Proves the store's publish check (src/features/product-on-sale) against a real Commerce Registry build:
+// Proves the store's publish check (starter/src/features/product-on-sale) against a real Commerce Registry build:
 // the @dinkuskit/commerce npm release every store this template makes runs, checked here against the recorded
 // digests, then this store started on a fresh database with that bundle mounted under Commerce's Registry
 // runtime id, running tests/paired. DINKUS_PAIRED_COMMERCE_DIR uses an already-built Commerce checkout, which
@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { pairedCommerceRuntimeId, resolvePairedCommerceDir } from "./lib/paired-commerce.mjs";
+import { pairedCommerceRuntimeId, resolvePairedCommerceDir } from "../starter/scripts/lib/paired-commerce.mjs";
 
 // The Commerce that holds each page's product (dinkuskit/commerce#208, template-no-commerce-box-20261029):
 // the first beta carrying it, 0.7.0-beta.3, here the release the store pins, run on EmDash 1.8.0, where every product is made

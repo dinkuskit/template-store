@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   evaluatePublicBoundary,
   slashlessRedirectPath,
-} from "../../src/features/security/public-boundary.js";
+} from "../../starter/src/features/security/public-boundary.js";
 import {
   FOOTER_POLICIES_MENU_NAME,
   FOOTER_SHOP_MENU_NAME,
@@ -25,25 +25,25 @@ import {
   isStorePresetName,
   isStoreThemeMode,
   renderHighlightedSnippetParts,
-} from "../../src/features/store-shell/index.js";
+} from "../../starter/src/features/store-shell/index.js";
 
 const PUBLIC_STOREFRONT_PAGES = [
-  "src/pages/index.astro",
-  "src/pages/categories/[slug].astro",
-  "src/pages/products/[id].astro",
-  "src/pages/cart.astro",
-  "src/pages/checkout/index.astro",
-  "src/pages/track-order.astro",
-  "src/pages/review.astro",
-  "src/pages/checkout/success.astro",
-  "src/pages/shipping.astro",
-  "src/pages/returns.astro",
-  "src/pages/search.astro",
+  "starter/src/pages/index.astro",
+  "starter/src/pages/categories/[slug].astro",
+  "starter/src/pages/products/[id].astro",
+  "starter/src/pages/cart.astro",
+  "starter/src/pages/checkout/index.astro",
+  "starter/src/pages/track-order.astro",
+  "starter/src/pages/review.astro",
+  "starter/src/pages/checkout/success.astro",
+  "starter/src/pages/shipping.astro",
+  "starter/src/pages/returns.astro",
+  "starter/src/pages/search.astro",
 ] as const;
 
 describe("Upstream EmDash theming (tokens.css + theme.css) & multi-preset support", () => {
-  it("defines @layer base tokens with light-dark() and 3 curated Stitch presets in src/styles/tokens.css", () => {
-    const tokensCss = readFileSync(resolve("src/styles/tokens.css"), "utf8");
+  it("defines @layer base tokens with light-dark() and 3 curated Stitch presets in starter/src/styles/tokens.css", () => {
+    const tokensCss = readFileSync(resolve("starter/src/styles/tokens.css"), "utf8");
     expect(tokensCss).toMatch(/^@layer base\s*\{/mu);
     expect(tokensCss).toContain("light-dark(");
     expect(tokensCss).toContain(':root[data-preset="aizome"]');
@@ -54,13 +54,13 @@ describe("Upstream EmDash theming (tokens.css + theme.css) & multi-preset suppor
     expect(tokensCss).toContain(':root[data-theme="system"]');
   });
 
-  it("ships an unlayered adopter override sheet in src/styles/theme.css imported after tokens.css", () => {
-    const themeCss = readFileSync(resolve("src/styles/theme.css"), "utf8");
+  it("ships an unlayered adopter override sheet in starter/src/styles/theme.css imported after tokens.css", () => {
+    const themeCss = readFileSync(resolve("starter/src/styles/theme.css"), "utf8");
     const uncommented = themeCss.replace(/\/\*[\s\S]*?\*\//gu, "");
     expect(uncommented).not.toContain("@layer");
     expect(uncommented).toMatch(/:root\s*\{\s*\}/mu);
 
-    const globalCss = readFileSync(resolve("src/features/store-shell/global.css"), "utf8");
+    const globalCss = readFileSync(resolve("starter/src/features/store-shell/global.css"), "utf8");
     const tokensImportIndex = globalCss.indexOf('@import "../../styles/tokens.css";');
     const themeImportIndex = globalCss.indexOf('@import "../../styles/theme.css";');
     expect(tokensImportIndex).toBeGreaterThanOrEqual(0);
@@ -90,7 +90,7 @@ describe("Shared StoreFooter.astro & public route mounting", () => {
   });
 
   it("wires getSiteSettingsWithCacheHint, footer menus, WidgetArea, and theme/preset switchers in StoreFooter.astro", () => {
-    const footer = readFileSync(resolve("src/features/store-shell/StoreFooter.astro"), "utf8");
+    const footer = readFileSync(resolve("starter/src/features/store-shell/StoreFooter.astro"), "utf8");
     expect(footer).toContain("getSiteSettingsWithCacheHint");
     expect(footer).toContain("Astro.cache.set(footerAreaResult.cacheHint)");
     expect(footer).toContain('<WidgetArea name="footer" />');
@@ -109,14 +109,14 @@ describe("Shared StoreFooter.astro & public route mounting", () => {
     expect(footer).not.toContain("policiesMenuResult?.data?.items?.length");
 
     // Never hide merchant-configured footer menu widgets via CSS:
-    const globalCss = readFileSync(resolve("src/features/store-shell/global.css"), "utf8");
+    const globalCss = readFileSync(resolve("starter/src/features/store-shell/global.css"), "utf8");
     expect(globalCss).not.toMatch(/data-widget-type=["']menu["']\)\s*\{\s*display:\s*none/u);
   });
 });
 
 describe("EmDash composition primitives & seed contract", () => {
   it("passes validateSeed() with zero errors and zero warnings", () => {
-    const seed = JSON.parse(readFileSync(resolve("seed/seed.json"), "utf8"));
+    const seed = JSON.parse(readFileSync(resolve("starter/seed/seed.json"), "utf8"));
     const validation = validateSeed(seed);
     expect(validation).toEqual({ valid: true, errors: [], warnings: [] });
   });
@@ -125,7 +125,7 @@ describe("EmDash composition primitives & seed contract", () => {
     const db = new Kysely<never>({ dialect: createDialect({ url: ":memory:" }) });
     try {
       await runMigrations(db as never);
-      const seed = JSON.parse(readFileSync(resolve("seed/seed.json"), "utf8"));
+      const seed = JSON.parse(readFileSync(resolve("starter/seed/seed.json"), "utf8"));
       await applySeed(db as never, seed, {
         includeContent: true,
         onConflict: "skip",
@@ -241,7 +241,7 @@ describe("EmDash composition primitives & seed contract", () => {
       });
       await sql`update ec_categories set title = 'Caps & Hats' where slug = 'hats'`.execute(db);
 
-      const currentSeed = JSON.parse(readFileSync(resolve("seed/seed.json"), "utf8"));
+      const currentSeed = JSON.parse(readFileSync(resolve("starter/seed/seed.json"), "utf8"));
       await applySeed(db as never, currentSeed, {
         includeContent: true,
         onConflict: "skip",
@@ -292,7 +292,7 @@ describe("EmDash composition primitives & seed contract", () => {
     }
   });
 
-  it("upgrades an on-disk non-demo SQLite store through scripts/upgrade-storefront-search.ts and preserves merchant field exclusions across repeated runs", async () => {
+  it("upgrades an on-disk non-demo SQLite store through starter/scripts/upgrade-storefront-search.ts and preserves merchant field exclusions across repeated runs", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "dinkus-search-upgrade-"));
     const dbPath = join(tempDir, "content.db");
     const setupDb = new Kysely<never>({ dialect: createDialect({ url: dbPath }) });
@@ -309,7 +309,7 @@ describe("EmDash composition primitives & seed contract", () => {
       await sql`update ec_categories set title = 'Caps & Hats' where slug = 'hats'`.execute(
         setupDb,
       );
-      const currentSeed = JSON.parse(readFileSync(resolve("seed/seed.json"), "utf8"));
+      const currentSeed = JSON.parse(readFileSync(resolve("starter/seed/seed.json"), "utf8"));
       await applySeed(setupDb as never, currentSeed, {
         includeContent: true,
         onConflict: "skip",
@@ -322,7 +322,7 @@ describe("EmDash composition primitives & seed contract", () => {
     try {
       const firstRunOutput = execFileSync(
         process.execPath,
-        [resolve("scripts/upgrade-storefront-search.ts"), `--database=${dbPath}`],
+        [resolve("starter/scripts/upgrade-storefront-search.ts"), `--database=${dbPath}`],
         { encoding: "utf8" },
       ).trim();
       const firstReceipt = JSON.parse(firstRunOutput) as {
@@ -359,7 +359,7 @@ describe("EmDash composition primitives & seed contract", () => {
       // Re-run the non-demo CLI entrypoint; merchant `searchable = 0` exclusion must survive.
       const secondRunOutput = execFileSync(
         process.execPath,
-        [resolve("scripts/upgrade-storefront-search.ts"), `--database=${dbPath}`],
+        [resolve("starter/scripts/upgrade-storefront-search.ts"), `--database=${dbPath}`],
         { encoding: "utf8" },
       ).trim();
       expect(JSON.parse(secondRunOutput).action).toBe("search-upgrade");
@@ -386,7 +386,7 @@ describe("EmDash composition primitives & seed contract", () => {
   });
 
   // template-sells-anything-20261027: the advertised command alone, with no re-seed.
-  it("upgrades an older store's product schema through scripts/upgrade-storefront-search.ts with no re-seed", async () => {
+  it("upgrades an older store's product schema through starter/scripts/upgrade-storefront-search.ts with no re-seed", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "dinkus-schema-upgrade-"));
     const dbPath = join(tempDir, "content.db");
     const open = () => new Kysely<never>({ dialect: createDialect({ url: dbPath }) });
@@ -418,7 +418,7 @@ describe("EmDash composition primitives & seed contract", () => {
     }
 
     try {
-      execFileSync(process.execPath, [resolve("scripts/upgrade-storefront-search.ts"), `--database=${dbPath}`], {
+      execFileSync(process.execPath, [resolve("starter/scripts/upgrade-storefront-search.ts"), `--database=${dbPath}`], {
         encoding: "utf8",
       });
       const verifyDb = open();
@@ -448,7 +448,7 @@ describe("EmDash composition primitives & seed contract", () => {
   });
 
   it("escapes FTS5 snippet HTML and strips untrusted tags instead of using set:html on /search", () => {
-    const searchPage = readFileSync(resolve("src/pages/search.astro"), "utf8");
+    const searchPage = readFileSync(resolve("starter/src/pages/search.astro"), "utf8");
     expect(searchPage).not.toContain("set:html");
 
     const parts = renderHighlightedSnippetParts(
@@ -607,7 +607,7 @@ describe("EmDash composition primitives & seed contract", () => {
   });
 
   it("allows /search and EmDash public search API endpoints through the public boundary while rejecting non-storefront collections or draft status", () => {
-    const middlewareSource = readFileSync(resolve("src/middleware.ts"), "utf8");
+    const middlewareSource = readFileSync(resolve("starter/src/middleware.ts"), "utf8");
     expect(middlewareSource).not.toContain("ensureStorefrontSearchSupport");
 
     expect(evaluatePublicBoundary("GET", "/search", "?q=tee")).toEqual({

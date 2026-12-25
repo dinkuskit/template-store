@@ -42,7 +42,7 @@ vi.mock("emdash/middleware", () => ({
   },
 }));
 
-const { checkTax, findTax, parseTaxAnswer, taxLines, TAX_RUNTIME_ID } = await import("../../src/features/tax/index.js");
+const { checkTax, findTax, parseTaxAnswer, taxLines, TAX_RUNTIME_ID } = await import("../../starter/src/features/tax/index.js");
 
 const snapshot = (id: string, unitMinor: string) => ({ id, found: true, price: { unitMinor } });
 // A cart in the order the shopper added it; Commerce names its lines sorted by catalog item id.

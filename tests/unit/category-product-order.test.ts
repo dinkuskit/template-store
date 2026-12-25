@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { orderCategoryProducts } from "../../src/features/store-shell/category-product-order.js";
-import { buildMerchCollections, type MerchCollection } from "../../src/features/store-shell/merch-catalog.js";
+import { orderCategoryProducts } from "../../starter/src/features/store-shell/category-product-order.js";
+import { buildMerchCollections, type MerchCollection } from "../../starter/src/features/store-shell/merch-catalog.js";
 
 const { readReferences } = vi.hoisted(() => ({ readReferences: vi.fn() }));
 vi.mock("emdash", () => ({ getEmDashReferences: readReferences }));

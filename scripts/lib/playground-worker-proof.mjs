@@ -5,7 +5,7 @@
  * keeps them.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { createWriteStream, readFileSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 
@@ -20,7 +20,9 @@ export const PLAYGROUND_PROOF_SITE = "https://playground.dinkuskit.com";
 /** Builds the playground Worker (in `cwd`, this checkout by default) unless the caller asks to reuse the build. */
 export function buildPlaygroundWorker({ skip = process.argv.includes("--no-build"), cwd = root } = {}) {
   if (skip) return;
-  const built = spawnSync(process.execPath, [join(cwd, "node_modules/astro/bin/astro.mjs"), "build", "--config", "astro.playground.config.mjs"], {
+  // An earlier commit has its config at the root.
+  const config = ["apps/playground/astro.playground.config.mjs", "astro.playground.config.mjs"].find((path) => existsSync(join(cwd, path)));
+  const built = spawnSync(process.execPath, [join(cwd, "node_modules/astro/bin/astro.mjs"), "build", "--config", config], {
     cwd, stdio: ["ignore", "inherit", "inherit"], env: process.env,
   });
   if (built.status !== 0) throw new Error(`playground build failed (${built.status})`);

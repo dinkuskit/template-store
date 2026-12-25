@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { presentGuestCart, type GuestCartCatalogSnapshot } from "../../src/features/guest-cart/index.js";
+import { presentGuestCart, type GuestCartCatalogSnapshot } from "../../starter/src/features/guest-cart/index.js";
 
 const intent = { version: 1 as const, lines: [
   { id: "11111111-1111-4111-8111-111111111111", quantity: 2 },

@@ -42,8 +42,8 @@ types without changing existing entries.
 using its guarded `--apply` mode.
 
 ```bash
-sqlite3 .artifacts/dev/content.db ".backup .artifacts/dev/pre-schema-original.db"
-pnpm exec emdash seed --database=.artifacts/dev/content.db --uploads-dir=.artifacts/dev/uploads --on-conflict=skip seed/seed.json
+sqlite3 starter/.artifacts/dev/content.db ".backup starter/.artifacts/dev/pre-schema-original.db"
+pnpm exec emdash seed --database=starter/.artifacts/dev/content.db --uploads-dir=starter/.artifacts/dev/uploads --on-conflict=skip starter/seed/seed.json
 ```
 
 The new schema does not copy existing `content` into `layout`. The migration
@@ -60,8 +60,8 @@ For an authenticated local dev session, use the guarded API mode only after a
 verified backup:
 
 ```bash
-DINKUS_EMDASH_DB_PATH=.artifacts/dev/content.db \
-DINKUS_EMDASH_BACKUP_PATH=.artifacts/dev/apply-snapshot-20261001-<unique>.db \
+DINKUS_EMDASH_DB_PATH=starter/.artifacts/dev/content.db \
+DINKUS_EMDASH_BACKUP_PATH=starter/.artifacts/dev/apply-snapshot-20261001-<unique>.db \
 DINKUS_EMDASH_SESSION_COOKIE='<session cookie>' \
 DINKUS_EMDASH_MIGRATION_CONFIRM='apply:<home-entry-id>' \
 node scripts/migrate-home-layout.mjs --apply --base-url=http://127.0.0.1:4321

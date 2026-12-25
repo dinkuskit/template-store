@@ -34,9 +34,9 @@ import {
   buildStorefrontAgentsMd,
   buildStorefrontLlmsFullTxt,
   buildStorefrontLlmsTxt,
-} from "../../src/features/commerce-feeds/index.js";
-import { REVIEWS_REGISTRY_RUNTIME_ID } from "../../src/features/review-form/index.js";
-import { STORE_TITLE } from "../../src/features/store-shell/index.js";
+} from "../../starter/src/features/commerce-feeds/index.js";
+import { REVIEWS_REGISTRY_RUNTIME_ID } from "../../starter/src/features/review-form/index.js";
+import { STORE_TITLE } from "../../starter/src/features/store-shell/index.js";
 
 const getCollection = vi.mocked(getEmDashCollection);
 const siteSettings = vi.mocked(getSiteSettings);

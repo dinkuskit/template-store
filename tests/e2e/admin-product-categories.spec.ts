@@ -76,7 +76,7 @@ test("an older store's category editor gains its products list with the links it
   await page.screenshot({ path: resolve(root, "older-store-category-hats.png"), fullPage: true });
 
   // What an owner runs, `pnpm search:upgrade`: every storefront upgrade on this store's database, as the store runs them.
-  const upgraded = spawnSync("node", ["scripts/upgrade-storefront-search.ts", `--database=${proofDatabase}`], { encoding: "utf8" });
+  const upgraded = spawnSync("node", ["starter/scripts/upgrade-storefront-search.ts", `--database=${proofDatabase}`], { encoding: "utf8" });
   expect(upgraded.status, upgraded.stderr).toBe(0);
   expect(links()).toEqual(linked);
   // Stored the way a fresh seed stores it, so the editor and the site resolve it the same way.

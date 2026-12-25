@@ -9,7 +9,7 @@
   },
   "packageManager": "pnpm@11.9.0",
   "emdash": {
-    "seed": "seed/seed.json"
+    "seed": "starter/seed/seed.json"
   },
   "dinkuskit": {
     "sourcePins": {
@@ -53,13 +53,13 @@
   "scripts": {
     "prepare:sources": "node scripts/prepare-source-deps.mjs && node scripts/prepare-playground-plugins.mjs",
     "prepare:reviews": "node scripts/prepare-paired-reviews.mjs",
-    "dev": "astro dev",
-    "dev:fresh": "bash scripts/dev-fresh.sh",
-    "dev:reset": "rm -rf .artifacts/dev",
-    "deploy": "node scripts/deploy.mjs",
-    "build:registry": "node scripts/build-registry.mjs",
+    "dev": "cd starter && astro dev",
+    "dev:fresh": "cd starter && bash scripts/dev-fresh.sh",
+    "dev:reset": "rm -rf starter/.artifacts/dev",
+    "deploy": "node starter/scripts/deploy.mjs",
+    "build:registry": "node starter/scripts/build-registry.mjs",
     "pretypecheck": "node scripts/prepare-source-deps.mjs",
-    "typecheck": "astro check",
+    "typecheck": "astro sync --root starter && astro check",
     "pretest": "pnpm prepare:sources",
     "test": "vitest run",
     "pretest:e2e": "pnpm prepare:reviews",
@@ -69,7 +69,7 @@
     "verify:playground-config": "node scripts/verify-playground-config.mjs",
     "verify:playground-http": "pnpm prepare:sources && node scripts/verify-playground-checkout-http.mjs",
     "verify:playground-cutover": "pnpm prepare:sources && node scripts/verify-playground-store-cutover.mjs",
-    "search:upgrade": "node scripts/upgrade-storefront-search.ts",
+    "search:upgrade": "cd starter && node scripts/upgrade-storefront-search.ts",
     "verify:quick": "bin/verify-web quick",
     "verify:full": "bin/verify-web full",
     "verify": "bin/verify-web full",
@@ -77,7 +77,9 @@
     "verify:access-routes": "pnpm prepare:sources && node scripts/verify-access-routes.mjs --check",
     "access:bypasses": "pnpm prepare:sources && node scripts/verify-access-routes.mjs --format=checklist",
     "verify:host-checkout": "node scripts/verify-host-checkout.mjs",
-    "scaffold:baseline": "node scripts/scaffold-proof-baseline.mjs --report-only"
+    "starter:lock": "node scripts/update-starter-lockfile.mjs",
+    "starter:export": "node scripts/export-starter-artifact.mjs",
+    "scaffold:proof": "node scripts/scaffold-proof.mjs"
   },
   "dependencies": {
     "@astrojs/cloudflare": "14.1.7",

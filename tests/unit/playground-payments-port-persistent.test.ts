@@ -14,14 +14,14 @@ import { createDialect } from "emdash/db/sqlite";
 import { Kysely } from "kysely";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { playgroundAttemptBelongsToVisitor } from "../../src/features/playground-checkout/binding-auth.js";
+import { playgroundAttemptBelongsToVisitor } from "../../apps/playground/src/features/playground-checkout/binding-auth.js";
 import {
   PLAYGROUND_BINDINGS_COLLECTION,
   playgroundCheckoutBindingStore,
-} from "../../src/features/playground-checkout/binding-store.js";
-import type { PlaygroundCheckoutBindingStore } from "../../src/features/playground-checkout/payments-port.js";
+} from "../../apps/playground/src/features/playground-checkout/binding-store.js";
+import type { PlaygroundCheckoutBindingStore } from "../../apps/playground/src/features/playground-checkout/payments-port.js";
 
-type PaymentsPort = typeof import("../../src/features/playground-checkout/payments-port.js");
+type PaymentsPort = typeof import("../../apps/playground/src/features/playground-checkout/payments-port.js");
 
 const env = {
   DINKUS_CHECKOUT_ENABLED: "1",
@@ -36,9 +36,9 @@ let workerA: PaymentsPort;
 let workerB: PaymentsPort;
 beforeAll(async () => {
   vi.resetModules();
-  workerA = await import("../../src/features/playground-checkout/payments-port.js");
+  workerA = await import("../../apps/playground/src/features/playground-checkout/payments-port.js");
   vi.resetModules();
-  workerB = await import("../../src/features/playground-checkout/payments-port.js");
+  workerB = await import("../../apps/playground/src/features/playground-checkout/payments-port.js");
   expect(workerA.playgroundPaymentsFetch).not.toBe(workerB.playgroundPaymentsFetch);
 });
 

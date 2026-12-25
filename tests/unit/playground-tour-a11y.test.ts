@@ -6,12 +6,12 @@ import {
   tourGuideKicker,
   tourSteps,
   type TourState,
-} from "../../src/features/playground-tour/state.js";
+} from "../../apps/playground/src/features/playground-tour/state.js";
 import {
   initPlaygroundGuide,
   PLAYGROUND_GUIDE_DEFAULT_CLEARANCE,
   PLAYGROUND_GUIDE_HIDDEN_KEY,
-} from "../../src/features/playground-tour/guide-client.js";
+} from "../../apps/playground/src/features/playground-tour/guide-client.js";
 
 interface FakeRect {
   left: number;

@@ -8,7 +8,7 @@ import { Readable } from "node:stream";
 
 import { expect } from "vitest";
 
-import { runDeploy } from "../../../scripts/deploy.mjs";
+import { runDeploy } from "../../../starter/scripts/deploy.mjs";
 import { fakeWrangler } from "./fake-wrangler.mjs";
 
 /** A well-formed EmDash key made of one repeated byte: never a real one. */
@@ -120,7 +120,7 @@ export function deployStore({ parent = tmpdir() } = {}) {
     },
     /** The same deploy in its own process, for signals. */
     spawnDeploy() {
-      const program = `import { runDeploy } from ${JSON.stringify(resolve("scripts/deploy.mjs"))};
+      const program = `import { runDeploy } from ${JSON.stringify(resolve("starter/scripts/deploy.mjs"))};
         await runDeploy({ argv: ["--yes"], root: ${JSON.stringify(root)}, wrangler: [process.execPath, ${JSON.stringify(FAKE_WRANGLER)}],
           buildStep: [process.execPath, "build.mjs"],
           fetch: async (url) => String(url).endsWith("/subdomain")

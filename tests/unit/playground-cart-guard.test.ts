@@ -3,10 +3,10 @@
  * start at a time for a cart, a free order bound to whoever placed it, and nobody shown another visitor's order.
  */
 import { describe, expect, it } from "vitest";
-import { GUEST_CHECKOUT_PROJECTION_SCHEMA, type GuestCheckoutProjection } from "../../src/features/guest-cart/checkout-protocol.js";
-import type { CommerceAnswer, CommerceCall, ServerCartContext } from "../../src/features/guest-cart/server-cart.js";
-import { publishPlaygroundCheckoutBindings, type PlaygroundCheckoutBindingStore } from "../../src/features/playground-checkout/binding-auth.js";
-import { PLAYGROUND_CHECKOUT } from "../../src/features/playground-checkout/cart-guard.js";
+import { GUEST_CHECKOUT_PROJECTION_SCHEMA, type GuestCheckoutProjection } from "../../starter/src/features/guest-cart/checkout-protocol.js";
+import type { CommerceAnswer, CommerceCall, ServerCartContext } from "../../starter/src/features/guest-cart/server-cart.js";
+import { publishPlaygroundCheckoutBindings, type PlaygroundCheckoutBindingStore } from "../../apps/playground/src/features/playground-checkout/binding-auth.js";
+import { PLAYGROUND_CHECKOUT } from "../../apps/playground/src/features/playground-checkout/cart-guard.js";
 
 const SESSION = "01KD8Z0000ABCDEFGHJKMNPQRS", OTHER = "01KD8Z0000TTTTTTTTTTTTTTTT";
 const LEASE = `lease cart-start:cart1 for ${SESSION}`;

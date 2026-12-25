@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseCouponAnswer, readCouponForm, type CouponLine } from "../../src/features/coupons/index.js";
+import { parseCouponAnswer, readCouponForm, type CouponLine } from "../../starter/src/features/coupons/index.js";
 
 const form = (entries: [string, string][]) => {
   const data = new FormData();

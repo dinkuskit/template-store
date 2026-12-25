@@ -12,8 +12,8 @@ const merchEntries = [
   },
 ] as const;
 
-const managedRuntime = "../../src/features/managed-product-availability/index.js";
-const unmanagedRuntime = "../../src/features/unmanaged-product-sellability/index.js";
+const managedRuntime = "../../apps/proof/src/features/managed-product-availability/index.js";
+const unmanagedRuntime = "../../apps/proof/src/features/unmanaged-product-sellability/index.js";
 
 afterEach(() => {
   vi.doUnmock(managedRuntime);
@@ -40,15 +40,21 @@ function createDemonstrationFactories(): {
   };
 }
 
+vi.mock("astro:middleware", () => ({ defineMiddleware: (handler: unknown) => handler }));
+
+/** The store as the proof overlay runs it: its middleware module hands the store the demonstrations. */
+async function proofStore() {
+  await import("../../apps/proof/src/store-middleware.js");
+  return import("../../starter/src/features/store-shell/index.js");
+}
+
 describe("shipping loader isolation", () => {
   it("bootstraps the shipping loader without evaluating demonstration runtime modules", async () => {
     vi.resetModules();
     const { evaluations, mockManaged, mockUnmanaged } = createDemonstrationFactories();
     vi.doMock(managedRuntime, mockManaged);
     vi.doMock(unmanagedRuntime, mockUnmanaged);
-    const { loadStorefrontRouteContext } = await import(
-      "../../src/features/store-shell/storefront-route.js"
-    );
+    const { loadStorefrontRouteContext } = await proofStore();
     await expect(
       loadStorefrontRouteContext(merchEntries, {
         DINKUS_STOREFRONT_PROFILE: "shipping",
@@ -66,9 +72,7 @@ describe("shipping loader isolation", () => {
     const { evaluations, mockManaged, mockUnmanaged } = createDemonstrationFactories();
     vi.doMock(managedRuntime, mockManaged);
     vi.doMock(unmanagedRuntime, mockUnmanaged);
-    const { loadStorefrontRouteContext } = await import(
-      "../../src/features/store-shell/storefront-route.js"
-    );
+    const { loadStorefrontRouteContext } = await proofStore();
     await expect(
       loadStorefrontRouteContext(merchEntries, {
         DINKUS_STOREFRONT_PROFILE: "proof",

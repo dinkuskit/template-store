@@ -5,7 +5,7 @@ import { readFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
-import { commerceProfile, commerceProfileDefine } from "../../src/features/commerce-profile/profiles.mjs";
+import { commerceProfile, commerceProfileDefine } from "../../starter/src/features/commerce-profile/profiles.mjs";
 import { extractCommerceRoutes } from "../../scripts/access-route-extractor.mjs";
 import { assessSuppliedCommerceManifest, readInstalledCommerce } from "../../scripts/lib/access-policy.mjs";
 const tools = createRequire(createRequire(import.meta.url).resolve("wrangler/package.json"));
@@ -28,10 +28,10 @@ for (const profile of ["stable", "beta"]) {
     await mkdir("runs", { recursive: true });
     const directory = await mkdtemp(join(process.cwd(), "runs/profile-contract-"));
     try {
-      const source = `export * from './src/features/guest-cart/checkout-protocol.ts';
-        export * from './src/features/guest-cart/checkout-admission.ts';
-        export * from './src/features/commerce-catalog/installed.ts';
-        export * from './src/features/security/public-boundary.ts';
+      const source = `export * from './starter/src/features/guest-cart/checkout-protocol.ts';
+        export * from './starter/src/features/guest-cart/checkout-admission.ts';
+        export * from './starter/src/features/commerce-catalog/installed.ts';
+        export * from './starter/src/features/security/public-boundary.ts';
         export {createPublicPluginApiRouteHandler} from './node_modules/emdash/src/astro/public-plugin-api-routes.ts';`;
       for (const platform of ["node", "browser"]) {
         const outfile = join(directory, platform + ".mjs");

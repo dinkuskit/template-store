@@ -9,11 +9,11 @@ vi.mock("emdash", () => ({
     ],
   })),
 }));
-vi.mock("../../src/features/commerce-catalog/installed.js", () => ({
+vi.mock("../../starter/src/features/commerce-catalog/installed.js", () => ({
   readInstalledCommerceProduct: readProduct,
 }));
 
-const { getVariant } = await import("../../src/features/guest-cart/variant-route.js");
+const { getVariant } = await import("../../starter/src/features/guest-cart/variant-route.js");
 
 function call(id: string, accept = "text/html") {
   const url = new URL(`https://shop.test/variants/${id}`);

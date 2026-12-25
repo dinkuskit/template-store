@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { GET } from "../../src/pages/api/guest-cart/snapshot.js";
+import { GET } from "../../starter/src/pages/api/guest-cart/snapshot.js";
 
 describe("guest cart snapshot route", () => {
   it("rejects unsafe or excessive IDs without reading the catalog", async () => {

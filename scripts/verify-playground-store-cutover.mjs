@@ -16,8 +16,8 @@ import {
   startPlaygroundVisitor,
   startPlaygroundWorker,
 } from "./lib/playground-worker-proof.mjs";
-import { commerceProfile } from "../src/features/commerce-profile/profiles.mjs";
-import { pairedCommercePin, pairedCommerceProfile, playgroundCommercePin, playgroundCommerceRuntimeId } from "./lib/paired-commerce.mjs";
+import { commerceProfile } from "../starter/src/features/commerce-profile/profiles.mjs";
+import { pairedCommercePin, pairedCommerceProfile, playgroundCommercePin, playgroundCommerceRuntimeId } from "./lib/playground-commerce.mjs";
 
 // This checkout's playground installs Commerce under the pin's package (or DINKUS_COMMERCE_PROFILE); the earlier
 // build keeps its own native id below.

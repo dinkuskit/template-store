@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { acquireGuestCheckoutAdmission, CHECKOUT_READINESS_SCHEMA } from "../../src/features/guest-cart/checkout-admission.js";
+import { acquireGuestCheckoutAdmission, CHECKOUT_READINESS_SCHEMA } from "../../starter/src/features/guest-cart/checkout-admission.js";
 import {
   COMMERCE_REGISTRY_RUNTIME_ID,
   resolveGuestCheckoutAdmission,
   SUPPORTED_GUEST_CHECKOUT_ROUTES,
-} from "../../src/features/guest-cart/index.js";
+} from "../../starter/src/features/guest-cart/index.js";
 
 function runtime() {
   return {

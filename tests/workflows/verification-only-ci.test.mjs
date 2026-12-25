@@ -76,16 +76,16 @@ function jobBody(job) {
 }
 
 test("verification and build jobs remain available to labeled PRs", () => {
-  for (const job of ["workflows", "checks", "runtime", "browser", "host-checkout", "build-registry", "build-playground"]) {
+  for (const job of ["workflows", "checks", "runtime", "browser", "host-checkout", "build-registry", "scaffold-proof", "build-playground"]) {
     assert.match(jobBody(job), /^    if: github.event.action != 'closed'$/mu);
   }
   assert.match(jobBody("verify"), /^    if: \$\{\{ !cancelled\(\) && github.event.action != 'closed' \}\}$/mu);
 });
 
-test("Store verification requires the checks, runtime proofs, every browser shard, the checkout proof and the Registry build", () => {
+test("Store verification requires the checks, runtime proofs, every browser shard, the checkout proof, the Registry build and the scaffold proof", () => {
   const body = jobBody("verify");
   assert.match(body, /^    name: Store verification$/mu);
-  assert.match(body, /^    needs: \[checks, runtime, browser, host-checkout, build-registry\]$/mu);
+  assert.match(body, /^    needs: \[checks, runtime, browser, host-checkout, build-registry, scaffold-proof\]$/mu);
   assert.match(body, /CHECKS: \$\{\{ needs\.checks\.result \}\}/u);
   assert.match(body, /test "\$CHECKS" = success/u);
   assert.match(body, /RUNTIME: \$\{\{ needs\.runtime\.result \}\}/u);
@@ -98,6 +98,8 @@ test("Store verification requires the checks, runtime proofs, every browser shar
   assert.match(body, /test "\$HOST_CHECKOUT" = success/u);
   assert.match(body, /REGISTRY: \$\{\{ needs\.build-registry\.result \}\}/u);
   assert.match(body, /test "\$REGISTRY" = success/u);
+  assert.match(body, /SCAFFOLD: \$\{\{ needs\.scaffold-proof\.result \}\}/u);
+  assert.match(body, /^ +test "\$SCAFFOLD" = success$/mu);
 });
 
 test("runtime uses a successful docs-only step and guards every expensive step", () => {
@@ -123,7 +125,7 @@ test("the checks and browser cache keys track every Reviews build input", () => 
     assert.doesNotMatch(body, /\.artifacts\/paired-commerce/u);
     assert.match(body, /path: \.artifacts\/paired-reviews$/mu);
     const key = body.match(/^ +key: paired-reviews-.*$/mu)?.[0];
-    for (const file of ["package.json", "pnpm-lock.yaml", "scripts/prepare-paired-reviews.mjs", "scripts/lib/paired-reviews.mjs"]) {
+    for (const file of ["package.json", "pnpm-lock.yaml", "scripts/prepare-paired-reviews.mjs", "scripts/lib/paired-reviews.mjs", "scripts/lib/pinned-build.mjs", "starter/scripts/lib/paired-reviews.mjs"]) {
       assert.ok(key?.includes(`'${file}'`), `${job} must invalidate its cache on ${file}`);
     }
   }
@@ -155,6 +157,21 @@ test("Registry CI compiles the actual store without deployment credentials", () 
   assert.match(body, /EMDASH_SITE_URL: https:\/\/store\.example\.test/u);
   assert.doesNotMatch(body, /secrets\.|environment:|--config-only|--dry-run|wrangler (?:deploy|preview)|WORKERS_CI:/u);
   assert.doesNotMatch(body, /^    needs:/mu);
+});
+
+test("the scaffold proof runs on every change, fails closed and needs no credentials", () => {
+  const body = jobBody("scaffold-proof");
+  assert.match(body, /^    name: Scaffold proof$/mu);
+  assert.doesNotMatch(body, /secrets\.|environment:|continue-on-error|\|\| true|needs\.plan|^    needs:/mu);
+  assert.deepEqual([...body.matchAll(/^      - run: (.+)$/gmu)].map((match) => match[1]), [
+    "pnpm install --frozen-lockfile", "pnpm starter:export --check", "pnpm scaffold:proof",
+  ]);
+});
+
+test("preview cleanup finds the playground config on bases from before and after apps/playground/", () => {
+  const body = jobBody("cleanup-playground-preview");
+  assert.match(body, /config=apps\/playground\/wrangler\.playground\.jsonc\n +test -f "\$config" \|\| config=wrangler\.playground\.jsonc\n/u);
+  assert.match(body, /wrangler preview delete --config "\$config" --name "pr-\$\{PR_NUMBER\}" --skip-confirmation/u);
 });
 
 test("playground builds beside verification but previews only after it", () => {

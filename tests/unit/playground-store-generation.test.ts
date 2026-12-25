@@ -11,11 +11,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("astro:middleware", () => ({ defineMiddleware: (handler: unknown) => handler }));
 const ensurePlaygroundDemoCatalog = vi.fn(async () => ({ created: [], connected: true }));
-vi.mock("../../src/features/playground/demo-commerce-seed.js", () => ({ ensurePlaygroundDemoCatalog }));
+vi.mock("../../apps/playground/src/features/playground/demo-commerce-seed.js", () => ({ ensurePlaygroundDemoCatalog }));
 
-const { onRequest } = await import("../../src/middleware.js");
-const { madeBeforeRegistryCommerce, restartPlaygroundStore } = await import("../../src/features/playground/store-generation.js");
-const { providePlaygroundStore } = await import("../../src/features/playground/store-services.js");
+const { onRequest } = await import("./helpers/playground-middleware.js");
+const { madeBeforeRegistryCommerce, restartPlaygroundStore } = await import("../../apps/playground/src/features/playground/store-generation.js");
+const { providePlaygroundStore } = await import("../../apps/playground/src/features/playground/store-services.js");
 
 let db: Kysely<never>;
 beforeEach(async () => {

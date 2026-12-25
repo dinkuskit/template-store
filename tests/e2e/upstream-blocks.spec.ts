@@ -91,16 +91,16 @@ async function restoreAllowedTypes(request: APIRequestContext): Promise<void> {
 async function regenerateEnvTypes(request: APIRequestContext, fallback: string): Promise<void> {
   const typegen = await request.post("/_emdash/api/typegen", { headers });
   if (!typegen.ok()) {
-    await writeFile(resolve("emdash-env.d.ts"), fallback);
+    await writeFile(resolve("starter/emdash-env.d.ts"), fallback);
     return;
   }
   const body = await typegen.json() as { data?: { types?: string } };
   const types = body.data?.types;
   if (typeof types === "string" && !/block_notices_|empty_block_notices_|missing_local_renderer/u.test(types)) {
-    await writeFile(resolve("emdash-env.d.ts"), types.endsWith("\n") ? types : `${types}\n`);
+    await writeFile(resolve("starter/emdash-env.d.ts"), types.endsWith("\n") ? types : `${types}\n`);
     return;
   }
-  await writeFile(resolve("emdash-env.d.ts"), fallback);
+  await writeFile(resolve("starter/emdash-env.d.ts"), fallback);
 }
 
 function sqlite(database: string, query: string): string {
@@ -119,7 +119,7 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
   test.setTimeout(180_000);
   const evidence = resolve(proofRoot, testInfo.project.name);
   await mkdir(evidence, { recursive: true });
-  const originalEnvTypes = await readFile(resolve("emdash-env.d.ts"), "utf8");
+  const originalEnvTypes = await readFile(resolve("starter/emdash-env.d.ts"), "utf8");
   expect(originalEnvTypes).not.toMatch(/block_notices_|empty_block_notices_/u);
   expect((await request.get("/_emdash/api/setup/dev-bypass")).ok()).toBe(true);
   const context = await browser.newContext();
@@ -493,9 +493,9 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
       await new Promise((resolveWait) => setTimeout(resolveWait, 700));
       await regenerateEnvTypes(admin.request, originalEnvTypes);
       await new Promise((resolveWait) => setTimeout(resolveWait, 700));
-      const afterTypegen = await readFile(resolve("emdash-env.d.ts"), "utf8");
+      const afterTypegen = await readFile(resolve("starter/emdash-env.d.ts"), "utf8");
       if (/block_notices_|empty_block_notices_|missing_local_renderer/u.test(afterTypegen)) {
-        await writeFile(resolve("emdash-env.d.ts"), originalEnvTypes);
+        await writeFile(resolve("starter/emdash-env.d.ts"), originalEnvTypes);
       }
     } catch (cleanupError) {
       if (!rootError) throw cleanupError;

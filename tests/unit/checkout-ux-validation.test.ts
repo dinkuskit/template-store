@@ -3,13 +3,13 @@ import {
   isCouponSubmitter,
   renderBilling,
   validateCheckoutFormData,
-} from "../../src/features/guest-cart/checkout-script.js";
-import { readContactForm } from "../../src/features/guest-cart/server-cart.js";
+} from "../../starter/src/features/guest-cart/checkout-script.js";
+import { readContactForm } from "../../starter/src/features/guest-cart/server-cart.js";
 import {
   ENABLED_SHIPPING_COUNTRIES,
   resolveDeliveryCountry,
   resolvePostalInputMode,
-} from "../../src/features/guest-cart/server-view.js";
+} from "../../starter/src/features/guest-cart/server-view.js";
 
 function makeForm(entries: Record<string, string | null | undefined>): FormData {
   const form = new FormData();

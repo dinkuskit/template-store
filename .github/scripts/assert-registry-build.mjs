@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { mountedPluginIds } from "../../scripts/deploy.mjs";
+import { join, resolve } from "node:path";
+import { mountedPluginIds } from "../../starter/scripts/deploy.mjs";
 
 // Inspect the adapter's emitted artifact, not just the generator's input config.
 // This is local compilation evidence, never deployment or plugin installation.
@@ -19,13 +19,16 @@ export function assertRegistryBuild(config) {
     "Registry build must name the store's sender address");
 }
 
+/** `pnpm run build:registry` builds the merchant's store where it lives. */
+const server = resolve(import.meta.dirname, "../../starter/dist/server");
+
 if (import.meta.main) {
-  assertRegistryBuild(JSON.parse(readFileSync("dist/server/wrangler.json", "utf8")));
+  assertRegistryBuild(JSON.parse(readFileSync(join(server, "wrangler.json"), "utf8")));
   // The guarded sender is bundled into the Worker, never Cloudflare's unguarded one alone.
-  const bundled = readdirSync("dist/server", { recursive: true }).filter(file => /\.m?js$/.test(file))
-    .some(file => readFileSync(join("dist/server", file), "utf8").includes("MARKETING_BLOCKED: "));
+  const bundled = readdirSync(server, { recursive: true }).filter(file => /\.m?js$/.test(file))
+    .some(file => readFileSync(join(server, file), "utf8").includes("MARKETING_BLOCKED: "));
   assert.ok(bundled, "Registry build must bundle the store's guarded Cloudflare sender");
   // Its owner installs the plugins from the Registry; one built in as well would run twice.
-  assert.equal(mountedPluginIds("dist/server").size, 0, "Registry build must have no plugin built in");
+  assert.equal(mountedPluginIds(server).size, 0, "Registry build must have no plugin built in");
   console.log("Registry build artifact: no built-in plugins, LOADER, shipping catalog, proof mode off, EMAIL binding, sender address and guarded sender verified; no deployment performed.");
 }

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { settleCheckout } = vi.hoisted(() => ({ settleCheckout: vi.fn() }));
-vi.mock("../../src/features/store-host/index.js", () => ({ storeHost: { settleCheckout }, checkoutIsOpen: async () => true }));
+vi.mock("../../starter/src/features/store-host/index.js", () => ({ storeHost: { settleCheckout }, checkoutIsOpen: async () => true }));
 
 import {
   COMMERCE_REGISTRY_RUNTIME_ID,
@@ -11,7 +11,7 @@ import {
   GUEST_CHECKOUT_PROJECTION_SCHEMA,
   SUPPORTED_GUEST_CHECKOUT_ROUTES,
   parseGuestCheckoutWireResult,
-} from "../../src/features/guest-cart/index.js";
+} from "../../starter/src/features/guest-cart/index.js";
 import {
   CART_COOKIE,
   CART_COUNT_COOKIE,
@@ -30,20 +30,20 @@ import {
   resetContactRequirementsCacheForTest,
   sameStoreRequest,
   setServerCartQuantity,
-  startPlaygroundCheckout,
+  startDemoCheckout,
   type ServerCartContext,
-} from "../../src/features/guest-cart/server-cart.js";
-import { getPickUp, postAdd, postChange, postStop, postUpdate, postUpdateForm } from "../../src/features/guest-cart/cart-routes.js";
-import { loadCheckoutReturn } from "../../src/features/guest-cart/server-return.js";
-import { loadServerCartPage } from "../../src/features/guest-cart/server-view.js";
+} from "../../starter/src/features/guest-cart/server-cart.js";
+import { getPickUp, postAdd, postChange, postStop, postUpdate, postUpdateForm } from "../../starter/src/features/guest-cart/cart-routes.js";
+import { loadCheckoutReturn } from "../../starter/src/features/guest-cart/server-return.js";
+import { loadServerCartPage } from "../../starter/src/features/guest-cart/server-view.js";
 import {
   publishPlaygroundCheckoutBindings,
   type PlaygroundCheckoutBindingRecord,
   type PlaygroundCheckoutBindingStore,
-} from "../../src/features/playground-checkout/binding-auth.js";
-import { playgroundPaymentsFetch, withCheckoutVisitor } from "../../src/features/playground-checkout/payments-port.js";
-import { PLAYGROUND_COOKIE_NAME } from "../../src/features/playground/contract.js";
-import { providePlaygroundStore } from "../../src/features/playground/store-services.js";
+} from "../../apps/playground/src/features/playground-checkout/binding-auth.js";
+import { playgroundPaymentsFetch, withCheckoutVisitor } from "../../apps/playground/src/features/playground-checkout/payments-port.js";
+import { PLAYGROUND_COOKIE_NAME } from "../../apps/playground/src/features/playground/contract.js";
+import { providePlaygroundStore } from "../../apps/playground/src/features/playground/store-services.js";
 
 type Line = { catalogItemId: string; quantity: number };
 type Attempt = { attemptId: string; state: "pending" | "paid" | "recoverable-failure" | "released-retry"; redirectUrl: string | null; order?: Record<string, unknown> };
@@ -320,17 +320,17 @@ describe("server cart", () => {
     const commerce = fakeCommerce();
     const jar = fakeCookies();
     await addToServerCart(context(commerce, jar), { catalogItemId: "item_hat", quantity: 1 });
-    const started = await startPlaygroundCheckout(context(commerce, jar), { email: "a@example.test" });
+    const started = await startDemoCheckout(context(commerce, jar), { email: "a@example.test" });
     expect(started).toMatchObject({ ok: true, checkout: { state: "pending", attemptId: "att_cap1" } });
     expect(commerce.calls.find((call) => call.route === "start")?.body).toEqual({ contact: { email: "a@example.test" } });
-    expect(await startPlaygroundCheckout(context(commerce, fakeCookies()), { email: "a@example.test" })).toMatchObject({ ok: false, error: { code: "NO_CART" } });
+    expect(await startDemoCheckout(context(commerce, fakeCookies()), { email: "a@example.test" })).toMatchObject({ ok: false, error: { code: "NO_CART" } });
   });
 
   it("sends the news tick only when the shopper ticked it (commerce-abandoned-cart-email-20261122)", async () => {
     const commerce = fakeCommerce();
     const jar = fakeCookies();
     await addToServerCart(context(commerce, jar), { catalogItemId: "item_hat", quantity: 1 });
-    await startPlaygroundCheckout(context(commerce, jar), { email: "a@example.test" }, true);
+    await startDemoCheckout(context(commerce, jar), { email: "a@example.test" }, true);
     expect(commerce.calls.find((call) => call.route === "start")?.body).toEqual({ contact: { email: "a@example.test" }, news: true });
   });
 });
@@ -472,7 +472,7 @@ describe("phone number at checkout", () => {
     const commerce = fakeCommerce({ requirePhoneNumber: true });
     const jar = fakeCookies();
     await addToServerCart(context(commerce, jar), { catalogItemId: "item_hat", quantity: 1 });
-    const started = await startPlaygroundCheckout(context(commerce, jar), read.contact!, false, []);
+    const started = await startDemoCheckout(context(commerce, jar), read.contact!, false, []);
     expect(started).toMatchObject({ ok: true });
     expect(commerce.calls.find((call) => call.route === "start")?.body).toEqual({
       contact: { email: "a@example.test", phone: "555-0100", billing: { name: "Bill", line1: "9 Way", city: "Billtown", postalCode: "00009", country: "US" } },

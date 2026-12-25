@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { hydrateStoreMenu } from "../../src/features/store-shell/store-menu-client.js";
+import { hydrateStoreMenu } from "../../starter/src/features/store-shell/store-menu-client.js";
 
 function astroFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -111,10 +111,10 @@ class FakeElement extends FakeNode {
 }
 
 describe("storefront header accessibility contract", () => {
-  const headerSource = readFileSync(resolve("src/features/store-shell/StoreHeader.astro"), "utf8");
-  const cssSource = readFileSync(resolve("src/features/store-shell/global.css"), "utf8");
-  const searchPageSource = readFileSync(resolve("src/pages/search.astro"), "utf8");
-  const footerSource = readFileSync(resolve("src/features/store-shell/StoreFooter.astro"), "utf8");
+  const headerSource = readFileSync(resolve("starter/src/features/store-shell/StoreHeader.astro"), "utf8");
+  const cssSource = readFileSync(resolve("starter/src/features/store-shell/global.css"), "utf8");
+  const searchPageSource = readFileSync(resolve("starter/src/pages/search.astro"), "utf8");
+  const footerSource = readFileSync(resolve("starter/src/features/store-shell/StoreFooter.astro"), "utf8");
 
   it("places a skip-to-content link first in StoreHeader and #main-content on every storefront page", () => {
     const skipIndex = headerSource.indexOf('<a class="store-skip-link" href="#main-content">Skip to content</a>');
@@ -128,7 +128,7 @@ describe("storefront header accessibility contract", () => {
     expect(cssSource).toContain(".store-skip-link");
     expect(cssSource).toContain(".store-skip-link:focus");
 
-    const pagesWithHeader = astroFiles(resolve("src/pages")).filter((file) =>
+    const pagesWithHeader = ["starter/src/pages", "apps/playground/src/pages", "apps/proof/src/pages"].flatMap((folder) => astroFiles(resolve(folder))).filter((file) =>
       readFileSync(file, "utf8").includes("<StoreHeader"),
     );
     expect(pagesWithHeader.length).toBeGreaterThanOrEqual(15);

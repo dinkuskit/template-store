@@ -24,9 +24,9 @@ vi.mock("emdash/middleware", () => ({
   }),
 }));
 
-const { askCoupons, COUPONS_RUNTIME_ID, couponsInstalled, releaseCoupons } = await import("../../src/features/coupons/index.js");
-const { couponBoxOn, COUPONS_OFF } = await import("../../src/features/coupons/checkout.js");
-const { COMMERCE_REGISTRY_RUNTIME_ID } = await import("../../src/features/guest-cart/checkout-protocol.js");
+const { askCoupons, COUPONS_RUNTIME_ID, couponsInstalled, releaseCoupons } = await import("../../starter/src/features/coupons/index.js");
+const { couponBoxOn, COUPONS_OFF } = await import("../../starter/src/features/coupons/checkout.js");
+const { COMMERCE_REGISTRY_RUNTIME_ID } = await import("../../starter/src/features/guest-cart/checkout-protocol.js");
 const COMMERCE = "commerce-under-test";
 
 describe("the coupon box takes codes only when checkout can carry them", () => {

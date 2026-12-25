@@ -17,11 +17,11 @@ The `template-store` visual language blends **Warm Minimalist Editorial** with *
 
 ---
 
-## 2. Upstream EmDash Theming (`src/styles/tokens.css` + `src/styles/theme.css`)
+## 2. Upstream EmDash Theming (`starter/src/styles/tokens.css` + `starter/src/styles/theme.css`)
 
-In alignment with upstream EmDash templates (`blog`, `marketing`, `portfolio`), all design tokens live inside `@layer base` in `src/styles/tokens.css` using CSS `light-dark(<light>, <dark>)`, while `src/styles/theme.css` ships as a blank unlayered `:root {}` override sheet where template adopters place brand customizations without fighting specificity.
+In alignment with upstream EmDash templates (`blog`, `marketing`, `portfolio`), all design tokens live inside `@layer base` in `starter/src/styles/tokens.css` using CSS `light-dark(<light>, <dark>)`, while `starter/src/styles/theme.css` ships as a blank unlayered `:root {}` override sheet where template adopters place brand customizations without fighting specificity.
 
-### 2.1 Curated Stitch Presets (`@layer base` in `src/styles/tokens.css`)
+### 2.1 Curated Stitch Presets (`@layer base` in `starter/src/styles/tokens.css`)
 
 1. **`aizome` — Japanese Indigo & Hanko Vermilion (Default — `:root, :root[data-preset="aizome"]` — Stitch `Palette 2` / `12731803759120499283`)**
    - `--store-bg`: `light-dark(#f4f1ea, #0b111d)` (Warm Washi / Deep Indigo Night)

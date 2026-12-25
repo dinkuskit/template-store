@@ -22,8 +22,8 @@ vi.mock("@dinkuskit/commerce", async (importOriginal) => {
 import {
   createManagedProductAvailabilityRuntime,
   MAX_RETAINED_PROOF_ADJUSTMENTS,
-} from "../../src/features/managed-product-availability/runtime.js";
-import type { StockProofAdjustment } from "../../src/features/managed-product-availability/types.js";
+} from "../../apps/proof/src/features/managed-product-availability/runtime.js";
+import type { StockProofAdjustment } from "../../apps/proof/src/features/managed-product-availability/types.js";
 
 describe("managed product availability guards", () => {
   beforeEach(() => {

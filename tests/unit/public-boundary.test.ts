@@ -21,9 +21,9 @@ import {
   emdashAdminEnabled,
   evaluatePublicBoundary,
   slashlessRedirectPath,
-} from "../../src/features/security/public-boundary.js";
+} from "../../starter/src/features/security/public-boundary.js";
 import astroEntry from "@astrojs/cloudflare/entrypoints/server";
-import worker from "../../src/worker.js";
+import worker from "../../starter/src/worker.js";
 
 const astroFetch = astroEntry.fetch as ReturnType<typeof vi.fn>;
 
@@ -292,7 +292,7 @@ describe("public boundary access evaluation", () => {
   });
 
   it("leaves a store's search visibility to Go live and keeps the proof storefront noindex", () => {
-    // template-site-visibility-20261122: staging is the store's noindex (src/features/site-visibility).
+    // template-site-visibility-20261122: staging is the store's noindex (starter/src/features/site-visibility).
     const shipping = new Headers();
     applySecurityHeaders(shipping, { DINKUS_STOREFRONT_PROFILE: "shipping" });
     expect(shipping.get("X-Robots-Tag")).toBeNull();
@@ -576,7 +576,7 @@ describe("worker boundary handler", () => {
       expect(res.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
       expect(res.headers.get("Cache-Control")).toBe("no-store");
     };
-    // The site as the starter ships it: seed/seed.json's two WooCommerce rules, every other address a page.
+    // The site as the starter ships it: starter/seed/seed.json's two WooCommerce rules, every other address a page.
     const site = async (request: Request) => {
       const { pathname } = new URL(request.url);
       const moved = /^\/(product|product-category)\/([^/]+)$/u.exec(pathname);

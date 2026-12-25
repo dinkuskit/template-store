@@ -5,12 +5,12 @@ import {
   PLAYGROUND_INSTALLED_PLUGIN_IDS,
   playgroundRegistryPlugins,
   retargetPlaygroundPluginLinks,
-} from "../../src/features/playground-plugins/registry-plugins.mjs";
-import { playgroundDinkusKitFetch, playgroundPluginSettingsKey } from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
-import { PLAYGROUND_TOUR_PAGE_ENTRY, readTourCopy, TOUR_COPY_DEFAULTS } from "../../src/features/playground-tour/copy.js";
-import { EMPTY_TOUR_STATE, nextTourStep, tourSteps, type TourState } from "../../src/features/playground-tour/state.js";
-import { tourBlocks } from "../../src/features/playground-tour/tour-plugin.js";
-import { retargetPlaygroundDeployLink, START_REAL_STORE_URL } from "../../src/features/playground/contract.js";
+} from "../../apps/playground/src/features/playground-plugins/registry-plugins.mjs";
+import { playgroundDinkusKitFetch, playgroundPluginSettingsKey } from "../../apps/playground/src/features/playground-plugins/dinkuskit-stand-in.js";
+import { PLAYGROUND_TOUR_PAGE_ENTRY, readTourCopy, TOUR_COPY_DEFAULTS } from "../../apps/playground/src/features/playground-tour/copy.js";
+import { EMPTY_TOUR_STATE, nextTourStep, tourSteps, type TourState } from "../../apps/playground/src/features/playground-tour/state.js";
+import { tourBlocks } from "../../apps/playground/src/features/playground-tour/tour-plugin.js";
+import { retargetPlaygroundDeployLink, START_REAL_STORE_URL } from "../../apps/playground/src/features/playground/contract.js";
 
 describe("Playground Payments, Ship and tour", () => {
   it("installs the released Commerce, Payments and Ship Registry bundles under their Registry ids", () => {
@@ -30,9 +30,9 @@ describe("Playground Payments, Ship and tour", () => {
   });
 
   it("runs them inside the visitor's store, not EmDash's sandbox", () => {
-    const config = readFileSync("astro.playground.config.mjs", "utf8");
+    const config = readFileSync("apps/playground/astro.playground.config.mjs", "utf8");
     expect(config).not.toMatch(/sandboxed:|sandboxRunner:/);
-    expect(readFileSync("wrangler.playground.jsonc", "utf8")).not.toContain("worker_loaders");
+    expect(readFileSync("apps/playground/wrangler.playground.jsonc", "utf8")).not.toContain("worker_loaders");
   });
 
   describe("pretend DinkusKit.com", () => {

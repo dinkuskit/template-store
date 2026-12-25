@@ -28,7 +28,7 @@ registerHooks({
 });
 const { EmDashRuntime } = await import("emdash/internal/plugin-test-runtime");
 const { createDialect } = await import("emdash/db/sqlite");
-const { createPlugin } = await import("../../src/features/store-email/cloudflare-email.ts");
+const { createPlugin } = await import("../../starter/src/features/store-email/cloudflare-email.ts");
 
 test("EmDash picks the store's Cloudflare sender, sends order email through it and refuses the cart email", async () => {
   const dir = mkdtempSync(join(tmpdir(), "store-email-"));

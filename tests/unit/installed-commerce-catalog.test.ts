@@ -4,9 +4,9 @@ import {
   readInstalledCommerceCatalog,
   readInstalledCommerceProduct,
   readInstalledCommerceProducts,
-} from "../../src/features/commerce-catalog/installed.js";
-import { COMMERCE_REGISTRY_RUNTIME_ID } from "../../src/features/guest-cart/checkout-protocol.js";
-import { projectGuestCartCatalogSnapshot } from "../../src/features/guest-cart/present.js";
+} from "../../starter/src/features/commerce-catalog/installed.js";
+import { COMMERCE_REGISTRY_RUNTIME_ID } from "../../starter/src/features/guest-cart/checkout-protocol.js";
+import { projectGuestCartCatalogSnapshot } from "../../starter/src/features/guest-cart/present.js";
 
 const item = (id = "item") => ({ id, name: "Neutral product", sku: "NEUTRAL", price: { currency: "USD", minor: "125" },
   availability: { status: "in-stock", sellable: true, listable: true } });

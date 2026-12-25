@@ -99,7 +99,7 @@ export async function openStore() {
   const logs: string[] = [];
   const setupToken = randomBytes(32).toString("hex");
   const worker = await unstable_startWorker({
-    config: resolve("dist/server/wrangler.json"),
+    config: resolve("starter/dist/server/wrangler.json"),
     bindings: {
       EMDASH_ENCRYPTION_KEY: { type: "secret_text", value: `emdash_enc_v1_${randomBytes(32).toString("base64url")}` },
       DINKUS_BOOTSTRAP_TOKEN: { type: "secret_text", value: setupToken },

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Builds src/features/product-category/taxonomy.json from one pinned release of
+// Builds starter/src/features/product-category/taxonomy.json from one pinned release of
 // Shopify's Standard Product Taxonomy (template-product-category-list-20261124).
 //
 //   node scripts/build-product-taxonomy.mjs <categories.txt> <all_mappings.json>
@@ -74,6 +74,6 @@ const table = {
   names,
   google,
 };
-const output = fileURLToPath(new URL("../src/features/product-category/taxonomy.json", import.meta.url));
+const output = fileURLToPath(new URL("../starter/src/features/product-category/taxonomy.json", import.meta.url));
 writeFileSync(output, JSON.stringify(table) + "\n");
 console.log(`${Object.keys(names).length} categories, ${mapped.size} Google mappings (${Object.keys(google).length} kept), wrote ${output}`);

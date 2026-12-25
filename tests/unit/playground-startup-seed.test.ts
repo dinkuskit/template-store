@@ -16,17 +16,17 @@ import {
   DEMO_PRODUCTS,
   demoAvailabilityForSku,
   demoRegularMinorForSku,
-} from "../../scripts/demo-seed-policy.js";
+} from "../../starter/src/features/demo-catalog/demo-seed-policy.js";
 import {
   ensurePlaygroundDemoCatalog,
   PLAYGROUND_COMMERCE_ID,
   PLAYGROUND_SEED_MARKER_OPTION,
   PLAYGROUND_SEED_VERSION,
   type PlaygroundSeedMarker,
-} from "../../src/features/playground/demo-commerce-seed.js";
-import { dollars, type CommerceSeedRuntime } from "../../src/features/playground/demo-registry-seed.js";
-import { PLAYGROUND_SAMPLE_ORDER_IDS } from "../../src/features/playground/demo-orders.js";
-import { STAND_IN_STORAGE, type Label } from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
+} from "../../apps/playground/src/features/playground/demo-commerce-seed.js";
+import { dollars, type CommerceSeedRuntime } from "../../starter/src/features/demo-catalog/demo-registry-seed.js";
+import { PLAYGROUND_SAMPLE_ORDER_IDS } from "../../apps/playground/src/features/playground/demo-orders.js";
+import { STAND_IN_STORAGE, type Label } from "../../apps/playground/src/features/playground-plugins/dinkuskit-stand-in.js";
 
 const STOCK_STATUS: Record<string, string> = {
   "in-stock": "in-stock",
@@ -250,7 +250,7 @@ let db: Kysely<never>;
 beforeEach(async () => {
   db = new Kysely<never>({ dialect: createDialect({ url: ":memory:" }) });
   await runMigrations(db as never);
-  const seed = JSON.parse(readFileSync(new URL("../../seed/seed.json", import.meta.url), "utf8"));
+  const seed = JSON.parse(readFileSync(new URL("../../starter/seed/seed.json", import.meta.url), "utf8"));
   await applySeed(db as never, seed, { includeContent: false, onConflict: "skip", skipMediaDownload: true });
 });
 afterEach(async () => {

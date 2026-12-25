@@ -29,7 +29,7 @@ if [[ -n "${VERIFY_E2E_SHARD:-}" ]]; then
 fi
 
 # The same store everywhere: a setting that is set, even empty, keeps a developer's own .env out
-# (scripts/lib/store-env.mjs).
+# (starter/scripts/lib/store-env.mjs).
 for name in DINKUS_STOREFRONT_PROFILE EMDASH_SITE_URL DINKUS_EMAIL_FROM; do export "$name=${!name:-}"; done
 
 track_child() {
@@ -68,6 +68,7 @@ if [[ "$MODE" == quick || "$MODE" == checks || "$MODE" == full ]]; then
   pnpm prepare:sources
   # Type checking can overlap the two suites. Keep the suites sequential so
   # their worker pools don't compete for the same cores.
+  pnpm exec astro sync --root starter
   pnpm exec astro check &
   track_child "$!"
   node --test tests/workflows/*.test.mjs
@@ -100,7 +101,7 @@ elif [[ "$MODE" == full || "$MODE" == checks ]]; then
     DINKUS_STOREFRONT_PROFILE="proof" \
     DINKUS_PROOF_MODE="1" \
     EMDASH_SITE_URL="http://127.0.0.1:${VERIFY_SITE_PORT}" \
-    pnpm exec astro build
+    pnpm exec astro build --config apps/proof/astro.config.mjs
   if [[ "$MODE" == full ]]; then
     run_browser
   fi
@@ -112,7 +113,7 @@ elif [[ "$MODE" == full || "$MODE" == checks ]]; then
     DINKUS_STOREFRONT_PROFILE="proof" \
     DINKUS_PROOF_MODE="1" \
     EMDASH_SITE_URL="http://127.0.0.1:${VERIFY_SITE_PORT}" \
-    pnpm exec astro preview --host 127.0.0.1 --port "$VERIFY_SITE_PORT" </dev/null >"$VERIFY_SITE_LOG" 2>&1 &
+    pnpm exec astro preview --config apps/proof/astro.config.mjs --host 127.0.0.1 --port "$VERIFY_SITE_PORT" </dev/null >"$VERIFY_SITE_LOG" 2>&1 &
   VERIFY_SITE_PID=$!
   cleanup_verify_site() {
     pkill -P "$VERIFY_SITE_PID" 2>/dev/null || true

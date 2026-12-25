@@ -4,7 +4,7 @@ import manifest from "../../package.json" with { type: "json" };
 
 import {
   createManagedProductAvailabilityRuntime,
-} from "../../src/features/managed-product-availability/index.js";
+} from "../../apps/proof/src/features/managed-product-availability/index.js";
 
 describe("managed product availability", () => {
   it("composes Commerce identity with Inventory stock and restores the proof balance", async () => {

@@ -6,14 +6,14 @@ import * as hostPackage from "@dinkuskit/host";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const host = vi.hoisted(() => ({ startCheckout: vi.fn(), settleCheckout: vi.fn() }));
-vi.mock("../../src/features/store-host/index.js", () => ({ storeHost: host, checkoutIsOpen: async () => true }));
+vi.mock("../../starter/src/features/store-host/index.js", () => ({ storeHost: host, checkoutIsOpen: async () => true }));
 
-import { SUPPORTED_GUEST_CHECKOUT_ROUTES } from "../../src/features/guest-cart/checkout-admission.js";
-import { startServerCheckout } from "../../src/features/guest-cart/host-checkout.js";
-import { CART_COOKIE, readServerCart, sameStoreRequest, trustedStoreOrigin, type ServerCartContext } from "../../src/features/guest-cart/server-cart.js";
-import { stripePageUrl } from "../../src/features/guest-cart/server-view.js";
-import { playgroundCheckoutConfigured, readTrustedReturnOrigin, visitorIp } from "../../src/features/playground-checkout/index.js";
-import { providePlaygroundStore } from "../../src/features/playground/store-services.js";
+import { SUPPORTED_GUEST_CHECKOUT_ROUTES } from "../../starter/src/features/guest-cart/checkout-admission.js";
+import { startServerCheckout } from "../../starter/src/features/guest-cart/host-checkout.js";
+import { CART_COOKIE, readServerCart, sameStoreRequest, trustedStoreOrigin, type ServerCartContext } from "../../starter/src/features/guest-cart/server-cart.js";
+import { stripePageUrl } from "../../starter/src/features/guest-cart/server-view.js";
+import { playgroundCheckoutConfigured, readTrustedReturnOrigin, visitorIp } from "../../apps/playground/src/features/playground-checkout/index.js";
+import { providePlaygroundStore } from "../../apps/playground/src/features/playground/store-services.js";
 
 const STORE = "https://store.example";
 /** Addresses that look like the store's, or like none, and lead elsewhere. */

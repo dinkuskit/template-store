@@ -12,7 +12,7 @@ vi.mock("cloudflare:workers", () => ({
   RpcTarget: class {},
 }));
 import { PluginBridge } from "@emdash-cms/cloudflare/sandbox";
-import { createSandboxRunner } from "../../src/features/registry-sandbox/runner";
+import { createSandboxRunner } from "../../starter/src/features/registry-sandbox/runner";
 
 const manifest = { id: "sandbox-budget-probe", version: "1.0.0", capabilities: [], storage: {} } as unknown as PluginManifest;
 

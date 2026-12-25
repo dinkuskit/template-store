@@ -38,6 +38,9 @@ const child = spawn(
     "exec",
     "astro",
     "dev",
+    // Both test stores run the proof overlay: the shipping one shows that its page and routes stay closed there.
+    "--config",
+    "apps/proof/astro.config.mjs",
     "--host",
     "127.0.0.1",
     "--port",

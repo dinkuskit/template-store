@@ -25,22 +25,22 @@ const require = createRequire(import.meta.url);
 const sax = require("sax") as SaxModule;
 
 const PRODUCT_SVGS = [
-  "public/images/products/shirt.svg",
-  "public/images/products/hoodie.svg",
-  "public/images/products/tote.svg",
-  "public/images/products/mug.svg",
-  "public/images/products/tray.svg",
-  "public/images/products/socks.svg",
-  "public/images/products/cap.svg",
-  "public/images/products/bottle.svg",
-  "public/images/products/throw.svg",
+  "starter/public/images/products/shirt.svg",
+  "starter/public/images/products/hoodie.svg",
+  "starter/public/images/products/tote.svg",
+  "starter/public/images/products/mug.svg",
+  "starter/public/images/products/tray.svg",
+  "starter/public/images/products/socks.svg",
+  "starter/public/images/products/cap.svg",
+  "starter/public/images/products/bottle.svg",
+  "starter/public/images/products/throw.svg",
 ] as const;
 
 const MERCH_SVGS = [
-  "public/merch/tee.svg",
-  "public/merch/hoodie.svg",
-  "public/merch/cap.svg",
-  "public/merch/beanie.svg",
+  "starter/public/merch/tee.svg",
+  "starter/public/merch/hoodie.svg",
+  "starter/public/merch/cap.svg",
+  "starter/public/merch/beanie.svg",
 ] as const;
 
 function assertValidSvgXml(svgSource: string, fileLabel: string): void {
@@ -75,7 +75,7 @@ describe("A2 — Pigment Drift product illustrations & living hero/card ink-wash
 
   it("wires the living Pigment Drift SVG wash in HomeOpener.astro and hover response in ProductMedia.astro", () => {
     const homeOpener = readFileSync(
-      resolve("src/features/store-shell/blocks/HomeOpener.astro"),
+      resolve("starter/src/features/store-shell/blocks/HomeOpener.astro"),
       "utf8",
     );
     expect(homeOpener).toContain('class="home-opener__pigment-wash"');
@@ -91,7 +91,7 @@ describe("A2 — Pigment Drift product illustrations & living hero/card ink-wash
     expect(homeOpener).not.toContain("<animate");
 
     const productMedia = readFileSync(
-      resolve("src/features/commerce-catalog/ProductMedia.astro"),
+      resolve("starter/src/features/commerce-catalog/ProductMedia.astro"),
       "utf8",
     );
     expect(productMedia).toContain("data-pigment-drift-media");
@@ -100,21 +100,21 @@ describe("A2 — Pigment Drift product illustrations & living hero/card ink-wash
     expect(productMedia).toContain("prefers-reduced-motion: reduce");
 
     const commerceCatalog = readFileSync(
-      resolve("src/features/commerce-catalog/CommerceCatalog.astro"),
+      resolve("starter/src/features/commerce-catalog/CommerceCatalog.astro"),
       "utf8",
     );
     expect(commerceCatalog).toContain(".shop-card:hover");
     expect(commerceCatalog).toContain("prefers-reduced-motion");
 
     const merchCatalog = readFileSync(
-      resolve("src/features/store-shell/MerchCatalog.astro"),
+      resolve("starter/src/features/store-shell/MerchCatalog.astro"),
       "utf8",
     );
     expect(merchCatalog).toContain('data-pigment-drift="product-media"');
     expect(merchCatalog).toContain(".merch-card:hover");
 
     const storeFooter = readFileSync(
-      resolve("src/features/store-shell/StoreFooter.astro"),
+      resolve("starter/src/features/store-shell/StoreFooter.astro"),
       "utf8",
     );
     expect(storeFooter).toContain('data-pigment-drift="footer"');
@@ -124,14 +124,14 @@ describe("A2 — Pigment Drift product illustrations & living hero/card ink-wash
     expect(storeFooter).not.toContain("<animate");
 
     const productDetail = readFileSync(
-      resolve("src/pages/products/[id].astro"),
+      resolve("starter/src/pages/products/[id].astro"),
       "utf8",
     );
     expect(productDetail).toContain("data-product-stage-visual");
     expect(productDetail).toContain("rough-ink-callout");
 
     const checkoutReturn = readFileSync(
-      resolve("src/features/guest-cart/GuestCheckoutReturn.astro"),
+      resolve("starter/src/features/guest-cart/GuestCheckoutReturn.astro"),
       "utf8",
     );
     expect(checkoutReturn).toContain("data-ephemera-receipt");

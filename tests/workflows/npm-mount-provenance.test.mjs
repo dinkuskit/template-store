@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
-import { publishedPluginDir } from "../../scripts/lib/store-plugins.mjs";
+import { publishedPluginDir } from "../../starter/scripts/lib/store-plugins.mjs";
 import { PLUGIN_IDS } from "../../packages/host/src/contract.ts";
 
 const root = resolve(import.meta.dirname, "../..");

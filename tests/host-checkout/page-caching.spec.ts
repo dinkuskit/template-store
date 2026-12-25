@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
-import { PRIVATE_PAGE, SHARED_BROWSER_PAGE, SHARED_EDGE_PAGE, isPrivateLabel } from "../../src/features/page-caching/labels.js";
+import { PRIVATE_PAGE, SHARED_BROWSER_PAGE, SHARED_EDGE_PAGE, isPrivateLabel } from "../../starter/src/features/page-caching/labels.js";
 import { COMMERCE, openStore, type Store } from "./store.js";
 
 /*
- * Edge page caching on the Worker as it is built (src/features/page-caching). Cloudflare's own cache does not run on a
+ * Edge page caching on the Worker as it is built (starter/src/features/page-caching). Cloudflare's own cache does not run on a
  * developer's machine, so this reads what the Worker tells it: which answers it may keep, and when to clear them.
  */
 test.describe.configure({ mode: "serial" });
@@ -51,7 +51,7 @@ test.beforeAll(async ({}, info) => {
 test.afterAll(() => store?.close());
 
 test("nothing is shared until the owner presses Go live, and the build turns Cloudflare's cache on", async () => {
-  expect(JSON.parse(readFileSync("dist/server/wrangler.json", "utf8")).cache).toEqual({ enabled: true });
+  expect(JSON.parse(readFileSync("starter/dist/server/wrangler.json", "utf8")).cache).toEqual({ enabled: true });
   for (const path of SHARED) expect(label(await open(path)), path).toBe(PRIVATE_PAGE);
   await store.admin("POST", "/_emdash/api/settings", { staging: false });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NO_OFFER_JSON_LD_KEY, variantPickerView, type VariantPickerMember } from "../../src/features/store-shell/variant-picker.js";
+import { NO_OFFER_JSON_LD_KEY, variantPickerView, type VariantPickerMember } from "../../starter/src/features/store-shell/variant-picker.js";
 
 const member = (id: string, color: string, size: string, price: string, sellable: boolean): VariantPickerMember => ({
   id,

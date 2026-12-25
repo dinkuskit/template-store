@@ -24,11 +24,11 @@ import { applySeed } from "emdash/seed";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { ensurePlaygroundDemoCatalog, PLAYGROUND_COMMERCE_ID } from "../../src/features/playground/demo-commerce-seed.js";
-import { DEMO_PRODUCTS } from "../../scripts/demo-seed-policy.js";
-import { PLAYGROUND_SAMPLE_ORDER_IDS } from "../../src/features/playground/demo-orders.js";
-import { newlyDoneSteps, readTourState, recordShopVisit, tourSteps, visitorOrderCount } from "../../src/features/playground-tour/state.js";
-import { playgroundDinkusKitFetch } from "../../src/features/playground-plugins/dinkuskit-stand-in.js";
+import { ensurePlaygroundDemoCatalog, PLAYGROUND_COMMERCE_ID } from "../../apps/playground/src/features/playground/demo-commerce-seed.js";
+import { DEMO_PRODUCTS } from "../../starter/src/features/demo-catalog/demo-seed-policy.js";
+import { PLAYGROUND_SAMPLE_ORDER_IDS } from "../../apps/playground/src/features/playground/demo-orders.js";
+import { newlyDoneSteps, readTourState, recordShopVisit, tourSteps, visitorOrderCount } from "../../apps/playground/src/features/playground-tour/state.js";
+import { playgroundDinkusKitFetch } from "../../apps/playground/src/features/playground-plugins/dinkuskit-stand-in.js";
 import { runWithContext } from "emdash/request-context";
 import {
   playgroundCheckoutBindingsFor,
@@ -36,20 +36,20 @@ import {
   SHARED_CHECKOUT_DO_NAME,
   sharedPlaygroundCheckoutBindingStore,
   type SharedCheckoutSqlStub,
-} from "../../src/features/playground-checkout/binding-store.js";
-import { playgroundAttemptBelongsToVisitor } from "../../src/features/playground-checkout/binding-auth.js";
+} from "../../apps/playground/src/features/playground-checkout/binding-store.js";
+import { playgroundAttemptBelongsToVisitor } from "../../apps/playground/src/features/playground-checkout/binding-auth.js";
 import {
   playgroundPaymentsFetch,
   reserveCheckoutAttempt,
   withCheckoutVisitor,
-} from "../../src/features/playground-checkout/payments-port.js";
+} from "../../apps/playground/src/features/playground-checkout/payments-port.js";
 
 let db: Kysely<never>;
 async function visitorDb(): Promise<Kysely<never>> {
   const visitor = new Kysely<never>({ dialect: createDialect({ url: ":memory:" }) });
   await runMigrations(visitor as never);
   // The playground's own seed (schema only), as every visitor database gets it.
-  const seed = JSON.parse(readFileSync(new URL("../../seed/seed.json", import.meta.url), "utf8"));
+  const seed = JSON.parse(readFileSync(new URL("../../starter/seed/seed.json", import.meta.url), "utf8"));
   await applySeed(visitor as never, seed, { includeContent: false, onConflict: "skip", skipMediaDownload: true });
   return visitor;
 }

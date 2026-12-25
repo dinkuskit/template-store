@@ -65,7 +65,7 @@ test("production built server renders registered missing native and nested Porta
   const context = await browser.newContext();
   const admin = await context.newPage();
   try {
-    prep = startProcess(process.execPath, [resolve("node_modules/astro/bin/astro.mjs"), "dev", "--host", "127.0.0.1", "--port", prepPort, "--ignore-lock"], {
+    prep = startProcess(process.execPath, [resolve("node_modules/astro/bin/astro.mjs"), "dev", "--root", "starter", "--host", "127.0.0.1", "--port", prepPort, "--ignore-lock"], {
       ASTRO_DEV_BACKGROUND: "0",
       DINKUS_PROOF_MODE: "0",
       DINKUS_STOREFRONT_PROFILE: "shipping",
@@ -135,7 +135,7 @@ test("production built server renders registered missing native and nested Porta
     expect(execFileSync("sqlite3", [copiedDb, "PRAGMA integrity_check;"], { encoding: "utf8" }).trim()).toBe("ok");
     const backedLayout = execFileSync("sqlite3", [copiedDb, "SELECT layout FROM ec_pages WHERE slug = 'home';"], { encoding: "utf8" });
     expect(backedLayout).toContain(missingNativeType);
-    execFileSync(process.execPath, [resolve("node_modules/astro/bin/astro.mjs"), "build", "--outDir", builtDistDir], {
+    execFileSync(process.execPath, [resolve("node_modules/astro/bin/astro.mjs"), "build", "--root", "starter", "--outDir", resolve(builtDistDir)], {
       encoding: "utf8",
       env: {
         ...process.env,
