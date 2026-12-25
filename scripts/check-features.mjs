@@ -37,22 +37,24 @@ for (const [group, tagged] of [["sourcePins", false], ["playgroundPlugins", true
   }
 }
 // The store runs exact npm releases, and the source its tests take stand-ins and fixtures from is those same releases.
-for (const [name, plugin] of [["@dinkuskit/commerce", "commerce"], ["@dinkuskit/payments", "payments"], ["@dinkuskit/email", null], ["@dinkuskit/courier", null]]) {
+for (const [name, plugin] of [["@dinkuskit/commerce", "commerce"], ["@dinkuskit/payments", "payments"], ["@dinkuskit/email", null], ["@dinkuskit/courier", null], ["@dinkuskit/host", null]]) {
   const version = manifest.dependencies?.[name];
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u.test(version ?? "")) failures.push(`${name} must be pinned to one exact npm version`);
   if (plugin && manifest.dinkuskit?.sourcePins?.[plugin]?.tag !== `v${version}`) failures.push(`sourcePins.${plugin} must be the source of ${name} ${version}`);
 }
 // One courier in the store: the host brings its own, and two copies would each keep their place in the news.
-const { version: hostVersion, dependencies: hostDependencies } = JSON.parse(readFileSync(resolve(root, "packages/host/package.json"), "utf8"));
+const hostPkgPath = resolve(root, "node_modules/@dinkuskit/host/package.json");
+const { version: hostVersion, dependencies: hostDependencies } = JSON.parse(readFileSync(hostPkgPath, "utf8"));
+if (manifest.dependencies?.["@dinkuskit/host"] !== hostVersion) {
+  failures.push(`the store pins @dinkuskit/host ${manifest.dependencies?.["@dinkuskit/host"]}, but ${hostVersion} is installed`);
+}
 if (manifest.dependencies?.["@dinkuskit/courier"] !== hostDependencies?.["@dinkuskit/courier"]) {
   failures.push("the store and @dinkuskit/host must pin the same @dinkuskit/courier version");
 }
-if (manifest.dependencies?.["@dinkuskit/host"] !== "workspace:*") {
-  failures.push("the store must use the @dinkuskit/host in packages/host");
-}
 // starter/ installs by itself, so what this repository tests it with has to be what a merchant gets.
 const starter = JSON.parse(readFileSync(resolve(root, "starter/package.json"), "utf8"));
-const tested = { ...manifest.devDependencies, ...manifest.dependencies, "@dinkuskit/host": `^${hostVersion}` };
+const expectedStarterHost = hostVersion.includes("-") ? hostVersion : `^${hostVersion}`;
+const tested = { ...manifest.devDependencies, ...manifest.dependencies, "@dinkuskit/host": expectedStarterHost };
 for (const [name, range] of Object.entries({ ...starter.dependencies, ...starter.devDependencies })) {
   if (tested[name] !== range) failures.push(`starter/package.json has ${name} ${range}, but this repository tests ${tested[name] ?? "none"}`);
 }
@@ -139,7 +141,6 @@ for (const path of [
   "starter/src/features/guest-cart/host-checkout.ts",
   "starter/src/pages/checkout/pay.astro",
   "starter/src/pages/webhooks/payments/[provider].ts",
-  "packages/host/README.md",
   "scripts/verify-host-checkout.mjs",
   "bin/verify-web",
   "scripts/check-worktree-text.mjs",

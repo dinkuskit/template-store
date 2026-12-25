@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 
-import { pinnedPlugin } from "../../../packages/host/tests/integration/plugins.mjs";
+import { pinnedPlugin } from "../../../scripts/lib/pinned-plugin.mjs";
 import { pairedHostPlugins } from "../../../starter/scripts/lib/paired-host-plugins.mjs";
 import { pairedCommerceDescriptor, resolvePairedCommerceDir } from "../../../starter/scripts/lib/paired-commerce.mjs";
 import { pairedCouponsDescriptor, resolvePairedCouponsDir } from "../../../starter/scripts/lib/paired-coupons.mjs";
@@ -89,7 +89,7 @@ const { addToServerCart, CART_COOKIE, HOLD_COOKIE, readServerCart, releaseUnpaid
 const { startServerCheckout } = await import("../../../starter/src/features/guest-cart/host-checkout.ts");
 const { loadServerCartPage } = await import("../../../starter/src/features/guest-cart/server-view.ts");
 const { loadCheckoutReturn } = await import("../../../starter/src/features/guest-cart/server-return.ts");
-const { reconcilePayments } = await import("../../../packages/host/src/reconcile.ts");
+const { createStoreHost } = await import("@dinkuskit/host");
 const { checkCoupons, couponBoxOn } = await import("../../../starter/src/features/coupons/checkout.ts");
 const { askCoupons, COUPONS_RUNTIME_ID: COUPONS, COUPONS_SLUG, releaseCoupons } = await import("../../../starter/src/features/coupons/index.ts");
 const { couponLines } = await import("../../../starter/src/features/coupons/lines.ts");
@@ -278,7 +278,8 @@ export async function openStore({ mounts = [], installs = [] }) {
     await settings.set("shippingRate", { configurationId: "flat", revision: 1, mode: "flat", name: "Shipping", amount: { currency: "USD", minor: "500" } });
     await inStore((live) => callCommerceRoute(live, PAYMENTS, ORIGIN, "admin", { type: "form_submit", page: "/status", action_id: "save_stripe_key", values: { stripeKey: TEST_KEY } }));
     /** The payments' share of the store's one-minute timer. The first one binds the account, and Commerce prices shipping from then on. */
-    const minute = () => inStore((live) => reconcilePayments(live));
+    const storeHost = createStoreHost({ emdashScheduled: async () => {}, withEmDashRuntime });
+    const minute = () => storeHost.scheduled({}, {}, { waitUntil: () => {} });
     await minute();
 
     // The owner's own set-up in the real plugins: 7.25% typed for New York, and 10% off with either code.

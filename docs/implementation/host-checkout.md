@@ -1,7 +1,7 @@
 # Checkout through `@dinkuskit/host`
 
 The store takes payments with the owner's own Stripe or Authorize.net keys. Commerce, Payments and Ship never call each
-other: the store's own Worker carries every message between them ([`packages/host`](../../packages/host/README.md)). No
+other: the store's own Worker carries every message between them ([`@dinkuskit/host`](https://github.com/dinkuskit/host)). No
 step of checkout, settlement or the agents' tools calls a `dinkuskit.com` address.
 
 ## What the store adds to the host

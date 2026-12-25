@@ -14,7 +14,6 @@ import {
 import { pairedCommerceDefaultDir, pairedCommercePin, pairedCommerceProfile, playgroundCommercePin } from "../../scripts/lib/playground-commerce.mjs";
 import { pairedHostPlugins } from "../../starter/scripts/lib/paired-host-plugins.mjs";
 import { PLUGIN_IDS } from "../../starter/scripts/lib/store-plugins.mjs";
-import { courierSenders } from "../../packages/host/src/senders.ts";
 
 const PIN = { repository: "https://github.com/dinkuskit/commerce.git", tag: "v0.7.0-beta.4", commit: "b3494cbcb932680c16dda0bebc6a6ffd68456a4d" };
 
@@ -99,8 +98,6 @@ test("a store mounts the exact npm releases package.json pins, under the ids the
   // The ids the Registry gives them, where a store's data already is.
   assert.deepEqual(mounted.map(({ id }) => id), ["r_gshdrqaldna3r7sn", "r_3brsc2on3bu673rn", "r_u4r5iuhb2q7onxac"]);
   assert.ok(mounted.every(({ entrypoint }) => entrypoint.includes("/node_modules/@dinkuskit/") && entrypoint.endsWith("/plugin.mjs")));
-  // Email hears of orders only if Commerce's name leads to the id it is mounted under.
-  assert.deepEqual({ ...courierSenders() }, { "dinkus-commerce": commerce.id });
 });
 
 test("a developer can swap Payments' build, leave it out, and add Ship", async () => {

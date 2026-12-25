@@ -5,22 +5,22 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 
 import { publishedPluginDir } from "../../starter/scripts/lib/store-plugins.mjs";
-import { PLUGIN_IDS } from "../../packages/host/src/contract.ts";
+import { PLUGIN_IDS } from "@dinkuskit/host";
 
 const root = resolve(import.meta.dirname, "../..");
 
 test("starter npm mounts use exact registry pins and expected runtime IDs", () => {
   const packageJson = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const lock = readFileSync(join(root, "pnpm-lock.yaml"), "utf8");
-  const names = ["commerce", "payments", "email", "courier"];
+  const names = ["commerce", "payments", "email", "courier", "host"];
   for (const name of names) {
     const spec = packageJson.dependencies[`@dinkuskit/${name}`];
     assert.match(spec ?? "", /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u, `@dinkuskit/${name} must be exact-pinned`);
   }
-  for (const name of ["commerce", "payments", "email", "courier"]) {
+  for (const name of ["commerce", "payments", "email", "courier", "host"]) {
     assert.match(lock, new RegExp(`^  '@dinkuskit/${name}@[^:]+':$`, "mu"));
   }
-  assert.doesNotMatch(lock, /@dinkuskit\/(?:commerce|payments|email|courier)@.*(?:file:|link:|github:|git:)/iu);
+  assert.doesNotMatch(lock, /@dinkuskit\/(?:commerce|payments|email|courier|host)@.*(?:file:|link:|github:|git:|workspace:)/iu);
   assert.deepEqual(
     { commerce: PLUGIN_IDS.commerce, payments: PLUGIN_IDS.payments, email: PLUGIN_IDS.email },
     { commerce: "r_gshdrqaldna3r7sn", payments: "r_3brsc2on3bu673rn", email: "r_u4r5iuhb2q7onxac" },

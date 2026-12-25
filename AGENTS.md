@@ -6,11 +6,11 @@ Neutral EmDash `1.8.0` storefront starter (`pnpm@11.9.0`, Node `24.22.0` per `.n
 
 - `starter/` is the merchant's store and all they ever get: a standalone project (own `package.json`, `pnpm-lock.yaml`, README, tests), outside this pnpm workspace. No playground, no repository tool, no `workspace:`, `github:` or `file:` dependency goes in it; keep its versions equal to the root's (`check-features.mjs` compares them) and run `pnpm starter:lock` after changing one.
 - `apps/playground/` and `apps/proof/` are laid over `starter/` by `apps/overlay.mjs`: they add routes, public files and one middleware, and may replace only the files `STARTER_SLOTS` names.
-- `packages/host/` is imported as `@dinkuskit/host`, never by path. `scripts/`, `tests/` and `bin/` are repository tools.
+- `@dinkuskit/host` is installed as a published npm package from [`dinkuskit/host`](https://github.com/dinkuskit/host). `scripts/`, `tests/` and `bin/` are repository tools.
 
 ## Boundary
 
-- **Owns:** starter storefront (`starter/src/features/`), **`@dinkuskit/host`** (`packages/host`: inter-plugin private-route transport per `packages/host/src/contract.ts`, plus 4 read-only MCP tools on `/_emdash/api/mcp` — `dinkus-host-catalog`, `dinkus-host-orders`, off by default, zero PII — and `createStoreServices`, what each request runs on), and **`pnpm run deploy`** (`starter/scripts/deploy.mjs`: non-destructive `EMDASH_ENCRYPTION_KEY`, `DINKUS_BOOTSTRAP_TOKEN` first-admin gate, Registry-row guard, strips `.dev.vars` from `dist/`).
+- **Owns:** starter storefront (`starter/src/features/`), store wiring to **`@dinkuskit/host`** (published from [`dinkuskit/host`](https://github.com/dinkuskit/host): inter-plugin private-route transport, 4 read-only MCP tools on `/_emdash/api/mcp` — `dinkus-host-catalog`, `dinkus-host-orders`, off by default, zero PII — and `createStoreServices`, what each request runs on), and **`pnpm run deploy`** (`starter/scripts/deploy.mjs`: non-destructive `EMDASH_ENCRYPTION_KEY`, `DINKUS_BOOTSTRAP_TOKEN` first-admin gate, Registry-row guard, strips `.dev.vars` from `dist/`).
 - **Registry plugins vs. host adapters:** DinkusKit product plugins (Commerce, Payments, Ship, Reviews) **must** run as sandboxed Registry builds (`sandboxed: [...]`, never native copies). Commerce, Payments, and Email are mounted by default on Node and Cloudflare from the exact npm versions pinned in `starter/package.json` (`starter/scripts/lib/store-plugins.mjs`, zero GitHub cloning for starter dev/build/deploy; `DINKUS_PAIRED_COMMERCE_DIR` overrides or `""` opts out). `@dinkuskit/host` and its two MCP adapters are Worker host code holding no store data (listed under `plugins` in `starter/astro.config.mjs` solely because EmDash `1.8.0` exposes plugin MCP tools only via `/_emdash/api/mcp`).
 - **Zero `dinkuskit.com` in checkout:** shoppers pay directly with merchant Stripe/Authorize.net keys; `@dinkuskit/host` derives `host_proof_key` (HKDF from `EMDASH_ENCRYPTION_KEY`); only Commerce marks an order paid.
 - **Playground pins:** `dinkuskit.playgroundPlugins` keeps independent stable release pins separate from the store's npm pins (`dinkuskit.sourcePins` is only for test stand-ins and playground source builds).
@@ -18,8 +18,8 @@ Neutral EmDash `1.8.0` storefront starter (`pnpm@11.9.0`, Node `24.22.0` per `.n
 
 ## Verify before pushing
 
-- `bin/verify-web quick` (`pnpm run verify:quick`) — runs `astro check`, `store` and `host-unit` Vitest projects, all `tests/workflows/*.test.mjs`, `check-features.mjs`, `check-import-boundaries.mjs` (merchant code never imports an app, `scripts/` or `tests/`, and an app replaces only the store files it may), `check-worktree-text.mjs`, `verify-media-mapping.mjs`, `git diff --check`.
-- `bin/verify-web runtime` — runs the deploy and host workerd tests. `pnpm test` runs all three Vitest projects.
+- `bin/verify-web quick` (`pnpm run verify:quick`) — runs `astro check`, `store` Vitest project, all `tests/workflows/*.test.mjs`, `check-features.mjs`, `check-import-boundaries.mjs` (merchant code never imports an app, `scripts/` or `tests/`, and an app replaces only the store files it may), `check-worktree-text.mjs`, `verify-media-mapping.mjs`, `git diff --check`.
+- `bin/verify-web runtime` — runs the deploy workerd tests. `pnpm test` runs both Vitest projects (`store` and `runtime`).
 - `bin/verify-web checks` — adds the Node build and preview crawl to quick. `bin/verify-web browser` runs only Playwright. Set `VERIFY_E2E_LANES=2` for two isolated local lanes in browser or full mode. An explicit CI shard takes precedence.
 - `pnpm exec playwright test <spec> --project=chromium-desktop` — targeted browser check (add `--project=chromium-mobile` for UI/layout edits).
 - `pnpm verify:host-checkout` — real workerd + D1 proof with Commerce, Payments, and Ship (required for checkout/host/Worker/public-boundary edits).

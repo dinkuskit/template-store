@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 
-import { PLUGIN_IDS } from "../../packages/host/src/contract.js";
+import { PLUGIN_IDS } from "@dinkuskit/host";
 import { mountedPluginIds } from "../../starter/scripts/deploy.mjs";
 import { deployCheckout } from "./helpers/deploy-checkout.js";
 import { testKey } from "./helpers/deploy-store.js";

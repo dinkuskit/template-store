@@ -72,7 +72,7 @@ if [[ "$MODE" == quick || "$MODE" == checks || "$MODE" == full ]]; then
   pnpm exec astro check &
   track_child "$!"
   node --test tests/workflows/*.test.mjs
-  pnpm exec vitest run --project store --project host-unit
+  pnpm exec vitest run --project store
   wait_for_child
   node scripts/check-features.mjs
   node scripts/check-import-boundaries.mjs

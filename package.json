@@ -89,7 +89,7 @@
     "@dinkuskit/commerce": "0.10.0",
     "@dinkuskit/courier": "0.2.3",
     "@dinkuskit/email": "0.2.3",
-    "@dinkuskit/host": "workspace:*",
+    "@dinkuskit/host": "0.1.0-beta.0",
     "@dinkuskit/inventory": "github:dinkuskit/inventory#11c317bfd348e91d68cde932c0ab695df838d65c",
     "@dinkuskit/payments": "0.7.0",
     "@emdash-cms/cloudflare": "1.8.0",
