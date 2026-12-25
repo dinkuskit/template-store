@@ -30,6 +30,9 @@ test("publish-host packs with pnpm, checks ./dist/ exports, and publishes verifi
   assert.match(pack, /!val\.startsWith\("\.\/dist\/"\)/u);
   assert.match(pack, /workspace:\|file:\|link:\|github:\|git\\\+/u);
   assert.match(publish, /actualSri !== expectedSri/u);
+  assert.match(publish, /existing\.dist\?\.integrity !== actualSri/u);
+  assert.match(publish, /channelHigherThanIncoming\("beta", incoming\)/u);
+  assert.match(publish, /channelHigherThanIncoming\(maintTag, incoming\)/u);
   assert.match(publish, /"--ignore-scripts", "--provenance", "--access", "public"/u);
   assert.match(publish, /PACKAGE_ABSENT/u);
 });
