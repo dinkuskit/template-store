@@ -40,13 +40,13 @@
       },
       "payments": {
         "repository": "https://github.com/dinkuskit/payments.git",
-        "tag": "v0.6.0",
-        "commit": "8aa5e95b0e41ca9e830b69eb32241a4cac4f6a74"
+        "tag": "v0.6.1",
+        "commit": "fdc6ecbc90d747907986456a0e1d2eaa14b1e3f0"
       },
       "ship": {
         "repository": "https://github.com/dinkuskit/ship.git",
-        "tag": "v0.4.0",
-        "commit": "0a4412d61b85e94fb76d17bea02931e5c6e8a63c"
+        "tag": "v0.5.0",
+        "commit": "232bbcdfda659abaf1f46d5b66308d68c6d07085"
       }
     }
   },
