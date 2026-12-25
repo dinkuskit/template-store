@@ -13,13 +13,17 @@ const nameOf = (id: string) => Object.entries(PLUGIN_IDS).find(([, value]) => va
 
 export function fakeStore(answers: Answers, { mounted = ["commerce", "payments", "ship"] as StorePlugin[] } = {}) {
   const sent: Sent[] = [];
+  /** Every plugin id the host named, as it named it. */
+  const named = new Set<string>();
   const runtime = {
     config: { siteUrl: "https://shop.example" },
     getPluginRouteMeta: (id: string, route: string) => {
+      named.add(id);
       const plugin = nameOf(id) as StorePlugin;
       return mounted.includes(plugin) ? { public: false, ...((STORE_ROUTES[plugin] as readonly string[]).includes(route) ? { methods: ["POST"] } : {}) } : null;
     },
     async handlePluginApiRoute(id: string, method: string, route: string, request: Request, user?: unknown) {
+      named.add(id);
       const plugin = nameOf(id), bytes = new Uint8Array(await request.arrayBuffer());
       const isJson = request.headers.get("content-type") === "application/json";
       const call: Sent = {
@@ -38,7 +42,7 @@ export function fakeStore(answers: Answers, { mounted = ["commerce", "payments",
     },
   } as unknown as HostRuntime;
   const run: RunWithRuntime = async (work) => work(runtime);
-  return { runtime, run, sent, routes: () => sent.map(({ plugin, route }) => `${plugin} ${route}`) };
+  return { runtime, run, sent, named, routes: () => sent.map(({ plugin, route }) => `${plugin} ${route}`) };
 }
 
 export const event = (n: number, extra: Record<string, unknown> = {}) => ({
