@@ -168,7 +168,31 @@ describe("installed Commerce feed facts", () => {
     expect(feed.products.map(item => item.fulfillment)).toEqual(["digital", undefined, "digital"]);
     expect(feed.products[0]).not.toHaveProperty("variants");
     expect(feed.products[1]?.variants?.members.map(member => member.fulfillment)).toEqual(["digital", "physical"]);
+    expect(feed.products[1]?.variants?.options).toEqual([]);
+    expect(feed.products[1]?.variants?.members[0]?.selections[0]).toMatchObject({ optionId: "format", valueId: "edition-1" });
     expect(buildStorefrontLlmsFullTxt(options).split("### commerce-hat\n")[1]?.split("\n### ")[0]).toContain("- Fulfillment: `digital`");
+  });
+
+  it("keeps stable selection IDs across renamed labels and lists only projected choices", async () => {
+    const member = (id: string, label: string, listable = true) => ({
+      catalogItemId: id,
+      selections: [
+        { optionId: "size", optionLabel: "Size", valueId: "s", valueLabel: "Small", extra: "not a feed field" },
+        { optionId: "finish:1", optionLabel: "Colour", valueId: id, valueLabel: label },
+      ],
+      price: { currency: "USD", minor: "1250" },
+      availability: { status: "in-stock", sellable: listable, listable },
+    });
+    const feed = await buildInstalledAgentCatalogFeed(context([catalogItem("commerce-hat", { price: undefined,
+      variants: { members: [member("a", "青"), member("b", "緑"), member("c", "Not listed", false)] },
+    })]));
+    const variants = feed.products[0]!.variants!;
+    expect(variants.options).toEqual([
+      { optionId: "size", label: "Size", values: [{ valueId: "s", label: "Small" }] },
+      { optionId: "finish:1", label: "Colour", values: [{ valueId: "a", label: "青" }, { valueId: "b", label: "緑" }] },
+    ]);
+    expect(variants.members.map(m => m.selections[1]!.valueId)).toEqual(["a", "b"]);
+    expect(variants.members[0]!.selections[0]).toEqual({ optionId: "size", optionLabel: "Size", valueId: "s", valueLabel: "Small" });
   });
 
   it("does not query Reviews on opt-out and stops probing an uninstalled Reviews route after one call", async () => {
