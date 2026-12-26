@@ -8,9 +8,9 @@ import MerchCatalog from "../../../../starter/src/features/store-shell/MerchCata
 import ManagedProductAvailability from "../features/managed-product-availability/ManagedProductAvailability.astro";
 import UnmanagedProductSellability from "../features/unmanaged-product-sellability/UnmanagedProductSellability.astro";
 import {
-  STORE_TITLE,
   isProofStorefrontProfile,
   loadStorefrontRouteContext,
+  loadStoreSiteTitle,
 } from "../../../../starter/src/features/store-shell/index.js";
 import { readProofDemonstrations } from "../demonstrations.js";
 import { PROOF_STORE_DESCRIPTION } from "../mode.js";
@@ -50,6 +50,7 @@ if (profile !== "proof") {
 const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 const checkoutAvailable = Boolean(await acquireCheckoutAdmission(Astro).catch(() => null));
 const { managed: availability, unmanaged } = await readProofDemonstrations();
+const siteTitle = await loadStoreSiteTitle();
 ---
 
 <!doctype html>
@@ -58,7 +59,7 @@ const { managed: availability, unmanaged } = await readProofDemonstrations();
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width" />
     <meta name="description" content={PROOF_STORE_DESCRIPTION} />
-    <title>{STORE_TITLE}</title>
+    <title>{siteTitle}</title>
   </head>
   <body data-storefront-profile={profile}>
     {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>}

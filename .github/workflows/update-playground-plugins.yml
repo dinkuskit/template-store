@@ -63,13 +63,25 @@ jobs:
           SUMMARY: ${{ steps.pins.outputs.summary }}
         run: |
           set -euo pipefail
-          branch="playground-plugins/$(date -u +%Y%m%d%H%M%S)"
+          branch="playground-plugins/update"
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git config user.name "dinkuskit-release[bot]"
           git config user.email "dinkuskit-release[bot]@users.noreply.github.com"
+          git fetch "$remote" "$branch:refs/remotes/origin/$branch" || true
           git switch -c "$branch"
           git add package.json
           git commit -m "Move playground plugins to their latest stable releases" -m "$SUMMARY"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$branch"
-          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
-            --title "Playground: move plugins to their latest stable releases" \
-            --body "$(printf 'Opened by the Update playground plugins workflow.\n\n%s\n\nThe pr-N playground preview proves Commerce, Payments, Ship and the playground tour on the new versions; after merging, the next Deploy playground run (every four hours, or started by hand) puts them live on playground.dinkuskit.com.' "$SUMMARY")"
+          if git rev-parse --verify "refs/remotes/origin/$branch" >/dev/null 2>&1; then
+            git push --force-with-lease="refs/heads/${branch}:$(git rev-parse "refs/remotes/origin/$branch")" "$remote" "$branch"
+          else
+            git push "$remote" "$branch"
+          fi
+          existing="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          body="$(printf 'Opened by the Update playground plugins workflow.\n\n%s\n\nThe pr-N playground preview proves Commerce, Payments, Ship and the playground tour on the new versions; after merging, the next Deploy playground run (every four hours, or started by hand) puts them live on playground.dinkuskit.com.' "$SUMMARY")"
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --repo "$GITHUB_REPOSITORY" --title "Playground: move plugins to their latest stable releases" --body "$body"
+          else
+            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+              --title "Playground: move plugins to their latest stable releases" \
+              --body "$body"
+          fi

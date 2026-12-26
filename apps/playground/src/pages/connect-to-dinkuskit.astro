@@ -9,7 +9,7 @@ import { getEmDashEntry, type PortableTextBlock } from "emdash";
 import { PortableText } from "emdash/ui";
 import StoreHeader from "../../../../starter/src/features/store-shell/StoreHeader.astro";
 import StoreFooter from "../../../../starter/src/features/store-shell/StoreFooter.astro";
-import { STORE_TITLE, readStorefrontProfile } from "../../../../starter/src/features/store-shell/index.js";
+import { loadStoreSiteTitle, readStorefrontProfile } from "../../../../starter/src/features/store-shell/index.js";
 import { legacyPortableTextComponents } from "../../../../starter/src/features/store-shell/portable-text/index.js";
 import { storeServices } from "../../../../starter/src/features/store-host/services.js";
 import "../../../../starter/src/features/store-shell/global.css";
@@ -22,10 +22,11 @@ const content = Array.isArray(entry.data?.content) ? (entry.data.content as Port
 // Only a page of this store's own admin is a way back.
 const requested = Astro.url.searchParams.get("back") ?? "";
 const back = /^\/_emdash\/admin\/plugins\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(requested) ? requested : "/_emdash/admin";
+const siteTitle = await loadStoreSiteTitle();
 ---
 <!doctype html>
 <html lang="en">
-  <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width" /><meta name="robots" content="noindex, nofollow" /><title>{entry.data?.title ?? "Connect to DinkusKit"} | {STORE_TITLE}</title></head>
+  <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width" /><meta name="robots" content="noindex, nofollow" /><title>{entry.data?.title ?? "Connect to DinkusKit"} | {siteTitle}</title></head>
   <body data-storefront-profile={profile}>
     <StoreHeader profile={profile} />
     <main id="main-content" tabindex="-1" class="connect-page">

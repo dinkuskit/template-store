@@ -6,7 +6,7 @@ import StoreFooter from "../features/store-shell/StoreFooter.astro";
 import { acquireCheckoutAdmission } from "../features/guest-cart/host-checkout.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
 import {
-  STORE_TITLE,
+  loadStoreSiteTitle,
   filterStorefrontSearchHits,
   loadVisibleStorefrontProductSlugs,
   readStorefrontProfile,
@@ -67,6 +67,7 @@ function resultHref(hit: SsrSearchHit): string {
 }
 
 const canonical = canonicalUrl("/search", Astro.site, Astro.url);
+const siteTitle = await loadStoreSiteTitle();
 ---
 <!doctype html>
 <html lang="en">
@@ -74,7 +75,7 @@ const canonical = canonicalUrl("/search", Astro.site, Astro.url);
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width" />
     <link rel="canonical" href={canonical} />
-    <title>{query ? `Search: ${query} | ${STORE_TITLE}` : `Search | ${STORE_TITLE}`}</title>
+    <title>{query ? `Search: ${query} | ${siteTitle}` : `Search | ${siteTitle}`}</title>
   </head>
   <body data-storefront-profile={profile}>
     {showDemoBanner && (

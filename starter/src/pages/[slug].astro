@@ -12,7 +12,7 @@ import UnknownBlock from "../features/store-shell/blocks/UnknownBlock.astro";
 import { pageLayoutComponents } from "../features/store-shell/blocks/index.js";
 import { legacyPortableTextComponents } from "../features/store-shell/portable-text/index.js";
 import { offerSharedPage } from "../features/page-caching/index.js";
-import { STORE_TITLE, readStorefrontProfile } from "../features/store-shell/index.js";
+import { loadStoreSiteTitle, readStorefrontProfile } from "../features/store-shell/index.js";
 import { canonicalUrl } from "../features/store-shell/structured-data.js";
 import "../features/store-shell/global.css";
 
@@ -27,6 +27,7 @@ const profile = readStorefrontProfile();
 if (!entry) Astro.response.status = 404;
 const canonical = entry ? canonicalUrl(`/${slug}`, Astro.site, Astro.url) : null;
 if (entry) offerSharedPage(Astro.locals);
+const siteTitle = await loadStoreSiteTitle();
 ---
 <!doctype html>
 <html lang="en">
@@ -35,7 +36,7 @@ if (entry) offerSharedPage(Astro.locals);
     <meta name="viewport" content="width=device-width" />
     {canonical && <link rel="canonical" href={canonical} />}
     {!entry && <meta name="robots" content="noindex" />}
-    <title>{title} | {STORE_TITLE}</title>
+    <title>{title} | {siteTitle}</title>
   </head>
   <body data-storefront-profile={profile}>
     <StoreHeader profile={profile} />

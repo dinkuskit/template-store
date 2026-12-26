@@ -18,8 +18,9 @@ nothing to switch over and no address to edit.
    Cloudflare Access in front of `/_emdash*`, first add [the bypasses your store needs](DEPLOY.md#rule), or Ship's
    Connect and your uploaded pictures stop at Access's login page.
 3. Paste your Stripe or Authorize.net keys on **Store > Payment settings**.
-4. Add a product (Name, SKU, Regular price) and publish the product page, then reload the Shop to see it listed. A new
-   page starts as a draft and stays off the Shop until you publish it.
+4. Add a product: enter a Name, **Save draft** so SKU and Regular price appear in the Dinkus Commerce panel, set the
+   Regular price, and publish the product page, then reload the Shop to see it listed. A new page starts as a draft and
+   stays off the Shop until you publish it. A published product without a Regular price stays off the Shop.
 
 ## What keeps it true
 

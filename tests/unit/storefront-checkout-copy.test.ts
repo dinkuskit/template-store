@@ -195,7 +195,7 @@ describe("category pages on a shipping store", () => {
 
   it("only mention editorial previews when the category has one", () => {
     const page = readFileSync("starter/src/pages/categories/[slug].astro", "utf8");
-    expect(page).toContain('hasPreviews ? "Editorial previews cannot be purchased." : ""');
+    expect(page).toContain('hasPreviews ? "Some items on this page are previews and cannot be purchased." : ""');
     expect(page).toContain('item.availabilitySource === "preview" && !commerceProducts.has(item.id)');
   });
 });

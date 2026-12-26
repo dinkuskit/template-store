@@ -4,7 +4,7 @@ import StoreHeader from "../features/store-shell/StoreHeader.astro";
 import { GuestCart } from "../features/guest-cart/ui.ts";
 import { loadServerCartPage } from "../features/guest-cart/server-view.js";
 import { acquireCheckoutAdmission } from "../features/guest-cart/host-checkout.js";
-import { STORE_TITLE, readStorefrontProfile } from "../features/store-shell/index.js";
+import { loadStoreSiteTitle, readStorefrontProfile } from "../features/store-shell/index.js";
 import TestCheckoutNotice from "../features/guest-cart/TestCheckoutNotice.astro";
 import { storeServices } from "../features/store-host/services.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
@@ -21,13 +21,14 @@ const cartPage = await loadServerCartPage(
   { locals: Astro.locals, request: Astro.request, url: Astro.url, cookies: Astro.cookies },
   Boolean(checkoutAdmission),
 );
+const siteTitle = await loadStoreSiteTitle();
 ---
 <!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width" />
-    <title>Cart | {STORE_TITLE}</title>
+    <title>Cart | {siteTitle}</title>
   </head>
   <body data-storefront-profile={profile}>
     {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(Boolean(checkoutAdmission))} role="status">{storeBannerText(Boolean(checkoutAdmission))}</div>}

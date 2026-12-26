@@ -131,7 +131,7 @@ class Proof {
   /** Starts the demo store with its own command, and shops in it from outside. */
   async shop(started) {
     const port = await freePort();
-    const origin = `http://127.0.0.1:${port}`;
+    const origin = `http://localhost:${port}`;
     const server = spawn("pnpm", ["dev:fresh"], { cwd: this.store, env: { ...this.env, DINKUS_DEV_PORT: String(port) }, stdio: ["ignore", "pipe", "pipe"], detached: true });
     let log = "";
     let ended = false;

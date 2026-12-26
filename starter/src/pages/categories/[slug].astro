@@ -6,7 +6,7 @@ import MerchCatalog from "../../features/store-shell/MerchCatalog.astro";
 import { acquireCheckoutAdmission } from "../../features/guest-cart/host-checkout.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { readCommerceCatalog } from "../../features/commerce-catalog/index.js";
-import { STORE_TITLE, categoryPath, loadStorefrontRouteContext } from "../../features/store-shell/index.js";
+import { categoryPath, loadStorefrontRouteContext, loadStoreSiteTitle } from "../../features/store-shell/index.js";
 import { offerSharedPage } from "../../features/page-caching/index.js";
 import { leftCommerceCatalog, withoutRemovedProducts } from "../../features/store-shell/merch-catalog.js";
 import { orderCategoryProducts } from "../../features/store-shell/category-product-order.js";
@@ -56,6 +56,7 @@ const hasPreviews = category?.items.some((item) => item.availabilitySource === "
 const managed = demonstrations?.managed;
 const unmanaged = demonstrations?.unmanaged;
 if (category && catalogRead && !productCollection.error && !categoryEntries.error) offerSharedPage(Astro.locals);
+const siteTitle = await loadStoreSiteTitle();
 ---
 <!doctype html>
 <html lang="en">
@@ -64,7 +65,7 @@ if (category && catalogRead && !productCollection.error && !categoryEntries.erro
     <meta name="viewport" content="width=device-width" />
     <meta name="description" content={category ? `Explore ${category.name} in the DinkusKit product catalog.` : "Category not found."} />
     {category && <link rel="canonical" href={new URL(categoryPath(category.slug), Astro.site ?? Astro.url).href} />}
-    <title>{category ? `${category.name} | ${STORE_TITLE}` : `Category not found | ${STORE_TITLE}`}</title>
+    <title>{category ? `${category.name} | ${siteTitle}` : `Category not found | ${siteTitle}`}</title>
   </head>
   <body data-storefront-profile={profile}>
     {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(checkoutAvailable)} role="status">{storeBannerText(checkoutAvailable)}</div>}
@@ -74,7 +75,7 @@ if (category && catalogRead && !productCollection.error && !categoryEntries.erro
       {category ? (
         <>
           <h1 class="browse-title">{category.name}</h1>
-          <p class="browse-intro">Explore the {category.name.toLowerCase()} category. {profile === "proof" ? "Connected availability is live; previews cannot be purchased." : hasPreviews ? "Editorial previews cannot be purchased." : ""}</p>
+          <p class="browse-intro">Explore the {category.name.toLowerCase()} category. {profile === "proof" ? "Connected products show live availability. Previews cannot be purchased." : hasPreviews ? "Some items on this page are previews and cannot be purchased." : ""}</p>
           <MerchCatalog collections={[category]} managed={managed} unmanaged={unmanaged} commerceProducts={commerceProducts} collectionOnly />
         </>
       ) : <><h1>Category not found</h1><p>This category is not published or does not exist.</p><a href="/">Return to catalog</a></>}

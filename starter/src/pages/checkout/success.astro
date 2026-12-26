@@ -3,7 +3,7 @@ import StoreFooter from "../../features/store-shell/StoreFooter.astro";
 import StoreHeader from "../../features/store-shell/StoreHeader.astro";
 import { getSiteSettings } from "emdash";
 import { GuestCheckoutReturn } from "../../features/guest-cart/ui.ts";
-import { STORE_TITLE, readStorefrontProfile } from "../../features/store-shell/index.js";
+import { readStorefrontProfile, resolveStoreBrandTitle } from "../../features/store-shell/index.js";
 import { storeServices } from "../../features/store-host/services.js";
 import { isDemoStoreNoticeEnabled } from "../../features/store-shell/checkout-copy.js";
 import { seeOther } from "../../features/guest-cart/server-cart.js";
@@ -43,7 +43,7 @@ if (result.kind === "not-paid") return seeOther(result.redirect);
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width" />
     <meta name="robots" content="noindex, nofollow" />
-    <title>Order confirmation | {STORE_TITLE}</title>
+    <title>Order confirmation | {resolveStoreBrandTitle(settings)}</title>
   </head>
   <body data-storefront-profile={profile}>
     {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner role="status">Demo checkout &mdash; No real payments or fulfillment.</div>}

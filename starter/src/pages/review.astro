@@ -4,7 +4,7 @@ import StoreHeader from "../features/store-shell/StoreHeader.astro";
 import { ReviewForm } from "../features/review-form/ui.ts";
 import { openReviewPage, reviewPageStatus, sendReviewForm } from "../features/review-form/index.js";
 import { acquireCheckoutAdmission } from "../features/guest-cart/host-checkout.js";
-import { STORE_TITLE, readStorefrontProfile } from "../features/store-shell/index.js";
+import { loadStoreSiteTitle, readStorefrontProfile } from "../features/store-shell/index.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
 import "../features/store-shell/global.css";
 
@@ -19,6 +19,7 @@ const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 const page = { locals: Astro.locals, request: Astro.request, url: Astro.url };
 const view = Astro.request.method === "POST" ? await sendReviewForm(page) : await openReviewPage(page);
 Astro.response.status = reviewPageStatus(view);
+const siteTitle = await loadStoreSiteTitle();
 ---
 <!doctype html>
 <html lang="en">
@@ -27,7 +28,7 @@ Astro.response.status = reviewPageStatus(view);
     <meta name="viewport" content="width=device-width" />
     <meta name="robots" content="noindex, nofollow" />
     <meta name="referrer" content="no-referrer" />
-    <title>{view.kind === "form" ? `Review ${view.productName}` : view.kind === "stop" || view.kind === "stopped" ? "Stop review emails" : "Write a review"} | {STORE_TITLE}</title>
+    <title>{view.kind === "form" ? `Review ${view.productName}` : view.kind === "stop" || view.kind === "stopped" ? "Stop review emails" : "Write a review"} | {siteTitle}</title>
   </head>
   <body data-storefront-profile={profile}>
     {showDemoBanner && <div class="store-demo-banner" data-store-demo-banner data-checkout-available={String(Boolean(checkoutAdmission))} role="status">{storeBannerText(Boolean(checkoutAdmission))}</div>}
