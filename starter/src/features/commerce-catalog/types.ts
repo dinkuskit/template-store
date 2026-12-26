@@ -42,6 +42,8 @@ export interface PublicCommerceVariant {
   sku?: string;
   /** Option label to value label, e.g. [["Size", "Small"]]. */
   selections: readonly (readonly [string, string])[];
+  /** Original public identities for feeds. Older projections carry only the picker labels. */
+  publicSelections?: readonly { optionId: string; optionLabel: string; valueId: string; valueLabel: string }[];
   unitMinor: string;
   priceText: string;
   /** Commerce says this member's price is its Sale price (commerce-sale-flag-20261124). */

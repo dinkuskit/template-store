@@ -1,7 +1,40 @@
 import { expect, test } from "@playwright/test";
-import { COMMERCE_API, catalogOp, setStockStatus } from "./helpers/product-page";
+import { COMMERCE_API, catalogOp, sellProduct, setStockStatus } from "./helpers/product-page";
 
 const headers = { "X-EmDash-Request": "1" };
+
+test("the agent feed keeps Commerce option and value IDs distinct from their labels", async ({ request, baseURL, playwright }, info) => {
+  expect((await request.get("/_emdash/api/auth/dev-bypass?redirect=/")).ok()).toBe(true);
+  const guest = await playwright.request.newContext({ baseURL });
+  const sku = `FEED-OPTIONS-${info.project.name}`.toUpperCase();
+  const { pageId, itemId } = await sellProduct(request, { title: "Travel case", sku, regular: "12.00" });
+  try {
+    const { product } = await catalogOp<{ product: { members: { catalogItemId: string }[] } }>(request, {
+      op: "option", productId: itemId, optionId: "finish-1", optionLabel: "Colour", values: [
+        { valueId: "v1", label: "Blue", member: { catalogItemId: itemId, fulfillment: "physical" } },
+        { valueId: "v2", label: "Green", member: { commandId: `${sku}-G`, name: "Travel case", sku: `${sku}-G`, fulfillment: "physical" } },
+      ],
+    });
+    const { catalogItemId } = product.members[1]!;
+    await catalogOp(request, { op: "prices", catalogItemId, productId: itemId, regular: "14", sale: "", stockStatus: "in-stock" });
+    const source = await guest.get(`${COMMERCE_API}/catalog/public/item?itemId=${encodeURIComponent(itemId)}`);
+    const { variants } = (await source.json()).data;
+    expect(variants.options).toHaveLength(1);
+    expect(variants.members).toHaveLength(2);
+    const response = await guest.get("/feeds/agent-catalog.json");
+    const { products } = await response.json();
+    const feed = products.find((row: { id: string }) => row.id === itemId);
+    expect(feed.variants.options).toEqual(variants.options);
+    for (const member of variants.members) {
+      expect(feed.variants.members).toContainEqual(expect.objectContaining({
+        catalogItemId: member.catalogItemId, selections: member.selections,
+      }));
+    }
+  } finally {
+    await guest.dispose();
+    await request.post(`/_emdash/api/content/products/${pageId}/unpublish`, { headers });
+  }
+});
 
 test("the public agent feed keeps a simple product's Commerce fulfillment", async ({ request, baseURL, playwright }, info) => {
   const admin = await request.get("/_emdash/api/auth/dev-bypass?redirect=/");

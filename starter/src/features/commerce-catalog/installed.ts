@@ -61,6 +61,10 @@ function variantPriceText(variants: unknown): string | null {
   return minors.some(minor => minor !== lowest) ? `from ${text}` : text;
 }
 
+function variantId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9:_-]{0,159}$/u.test(value);
+}
+
 /** Members with a valid id, USD price, selections, and listable availability. */
 function variantMembers(variants: unknown): PublicCommerceVariant[] {
   if (!object(variants) || !Array.isArray(variants.members)) return [];
@@ -72,14 +76,22 @@ function variantMembers(variants: unknown): PublicCommerceVariant[] {
     if (minor === null || !object(availability) || typeof availability.status !== "string" ||
         !STATUSES.has(availability.status) || availability.listable !== true || typeof availability.sellable !== "boolean") continue;
     if (!Array.isArray(member.selections)) continue;
-    const selections = member.selections.flatMap((s): [string, string][] =>
-      object(s) && typeof s.optionLabel === "string" && typeof s.valueLabel === "string" ? [[s.optionLabel, s.valueLabel]] : []);
+    const selections: [string, string][] = [];
+    const publicSelections = [];
+    for (const selection of member.selections) {
+      if (!object(selection)) continue;
+      const { optionId, optionLabel, valueId, valueLabel } = selection;
+      if (typeof optionLabel !== "string" || typeof valueLabel !== "string") continue;
+      selections.push([optionLabel, valueLabel]);
+      if (variantId(optionId) && variantId(valueId)) publicSelections.push({ optionId, optionLabel, valueId, valueLabel });
+    }
     if (!selections.length) continue;
     members.push({
       id: member.catalogItemId,
       // Do not substitute the product/default member's SKU when this fact is absent.
       ...(typeof member.sku === "string" && member.sku.trim() && member.sku.length <= 1024 ? { sku: member.sku } : {}),
       selections,
+      ...(publicSelections.length === selections.length ? { publicSelections } : {}),
       unitMinor: minor,
       priceText: formatUsdMinor(minor),
       ...(member.onSale === true ? { onSale: true } : {}),
