@@ -40,7 +40,7 @@ test("renders Blocks and observes the Inventory 8 -> 5 -> 8 sequence", async ({
   await expect(page.locator("[data-unmanaged-product]")).toHaveCount(0);
   await expect(page.locator(".store-header__status")).toHaveText("Store");
   await expect(page.locator("[data-footer-provenance]")).toHaveText(
-    "Transactional facts remain in Commerce; EmDash owns the surrounding composition.",
+    "Browse the catalog, add items to your cart, and check out when you are ready.",
   );
 
   await page.goto("/proof");
@@ -49,7 +49,7 @@ test("renders Blocks and observes the Inventory 8 -> 5 -> 8 sequence", async ({
   await expect(page.locator('a[href="#commerce-catalog"]')).toHaveCount(0);
   await expect(page.locator(".store-header__status")).toHaveText("Demo store");
   await expect(page.locator("[data-footer-provenance]")).toHaveText(
-    "Transactional facts remain in Commerce and Inventory; EmDash owns the surrounding composition.",
+    "Demo products show live availability. Preview items cannot be purchased.",
   );
   await expect(page.locator("[data-collection-nav] a")).toHaveText(["Hats", "Hoodies", "Tees"]);
   await expect(page.locator("[data-merch-item=everyday-tee] [data-merch-status]")).toHaveText("8 available");

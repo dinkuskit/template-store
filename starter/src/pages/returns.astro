@@ -5,7 +5,7 @@ import StoreHeader from "../features/store-shell/StoreHeader.astro";
 import StoreFooter from "../features/store-shell/StoreFooter.astro";
 import {
   POLICY_SUPPORT_SECTION_SLUG,
-  STORE_TITLE,
+  loadStoreSiteTitle,
   readStorefrontProfile,
 } from "../features/store-shell/index.js";
 import { legacyPortableTextComponents } from "../features/store-shell/portable-text/index.js";
@@ -23,15 +23,16 @@ const content = Array.isArray(entry?.data?.content) ? (entry.data.content as Por
 const hasBody = hasPolicyBody(content);
 const intro = (entry?.data as { intro?: string } | undefined)?.intro;
 const canonical = canonicalUrl("/returns", Astro.site, Astro.url);
+const siteTitle = await loadStoreSiteTitle();
 // A published returns page names itself as the store's return policy, by link only.
 const returnPolicyJsonLd = hasBody && !isPreview
-  ? storeReturnPolicyJsonLd({ storeName: STORE_TITLE, storeUrl: canonicalUrl("/", Astro.site, Astro.url), returnsUrl: canonical })
+  ? storeReturnPolicyJsonLd({ storeName: siteTitle, storeUrl: canonicalUrl("/", Astro.site, Astro.url), returnsUrl: canonical })
   : null;
 if (entry) offerSharedPage(Astro.locals);
 ---
 <!doctype html>
 <html lang="en">
-  <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width" /><link rel="canonical" href={canonical} /><title>{entry?.data?.title ?? "Returns"} | {STORE_TITLE}</title>{returnPolicyJsonLd && <script type="application/ld+json" set:html={jsonLdScript(returnPolicyJsonLd)} />}</head>
+  <head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width" /><link rel="canonical" href={canonical} /><title>{entry?.data?.title ?? "Returns"} | {siteTitle}</title>{returnPolicyJsonLd && <script type="application/ld+json" set:html={jsonLdScript(returnPolicyJsonLd)} />}</head>
   <body data-storefront-profile={profile}>
     <StoreHeader profile={profile} />
     <main id="main-content" tabindex="-1" class="policy-page">

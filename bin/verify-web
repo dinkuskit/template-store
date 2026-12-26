@@ -134,10 +134,12 @@ elif [[ "$MODE" == full || "$MODE" == checks ]]; then
     exit 1
   fi
   for _ in {1..180}; do
-    if curl --silent --fail --max-time 15 "http://127.0.0.1:${VERIFY_SITE_PORT}/_emdash/api/setup/dev-bypass" >/dev/null &&
-       curl --silent --fail --max-time 15 "http://127.0.0.1:${VERIFY_SITE_PORT}/" | grep -q "Dinkus Demo Heavyweight T-Shirt"; then
+    if curl --silent --fail --max-time 15 "http://127.0.0.1:${VERIFY_SITE_PORT}/" | grep -q "Dinkus Demo Heavyweight T-Shirt"; then
       break
     fi
+    # Proof preview seeds on the first signed-in request. A production preview answers 404 here
+    # and already serves the catalog, so a failed seed probe must not stall the wait.
+    curl --silent --max-time 15 "http://127.0.0.1:${VERIFY_SITE_PORT}/_emdash/api/setup/dev-bypass" >/dev/null || true
     sleep 1
   done
   if ! curl --silent --fail --max-time 15 "http://127.0.0.1:${VERIFY_SITE_PORT}/" | grep -q "Dinkus Demo Heavyweight T-Shirt"; then

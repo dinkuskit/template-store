@@ -62,7 +62,7 @@ export function catalogGuidanceCopy(
   if (state === "empty") {
     return {
       heading: "No products are listed yet.",
-      detail: "Products will appear here when they are published.",
+      detail: "Products appear here after they are published with a Regular price.",
     };
   }
   return {

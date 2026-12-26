@@ -15,5 +15,5 @@ if [ -e .artifacts/dev/content.db ]; then
 fi
 
 export DINKUS_STOREFRONT_PROFILE="${DINKUS_STOREFRONT_PROFILE:-proof}"
-export EMDASH_SITE_URL="${EMDASH_SITE_URL:-http://127.0.0.1:$port}"
-exec astro dev --host 127.0.0.1 --port "$port"
+export EMDASH_SITE_URL="${EMDASH_SITE_URL:-http://localhost:$port}"
+exec astro dev --host localhost --port "$port"

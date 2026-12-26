@@ -362,9 +362,12 @@ export function evaluatePublicBoundary(
     return { allowed: true, status: 200 };
   }
   if (STORE_CART_POST_PATH.test(decodedPath)) {
-    return normalizedMethod === "POST"
-      ? { allowed: true, status: 200 }
-      : { allowed: false, status: 405, reason: "Method not allowed." };
+    if (normalizedMethod === "POST") return { allowed: true, status: 200 };
+    // A shopper who opens /cart/add is sent to the cart, not a bare 404.
+    if (decodedPath === "/cart/add" && (normalizedMethod === "GET" || normalizedMethod === "HEAD")) {
+      return { allowed: true, status: 200 };
+    }
+    return { allowed: false, status: 405, reason: "Method not allowed." };
   }
 
   // 3. Validate the canonical decoded path against the strict route allowlist

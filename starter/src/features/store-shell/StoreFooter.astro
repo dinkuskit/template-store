@@ -73,7 +73,9 @@ const activeTheme: StoreThemeMode = isStoreThemeMode(cookieTheme) ? cookieTheme 
 
 const cookiePreset = Astro.cookies.get(PRESET_COOKIE_NAME)?.value;
 const activePreset: StorePresetName = isStorePresetName(cookiePreset) ? cookiePreset : "aizome";
-const defaultProvenance = `Transactional facts remain in Commerce${isProofRoute ? " and Inventory" : ""}; EmDash owns the surrounding composition.`;
+const defaultProvenance = isProofRoute
+  ? "Demo products show live availability. Preview items cannot be purchased."
+  : "Browse the catalog, add items to your cart, and check out when you are ready.";
 ---
 <footer class="store-footer" data-store-footer>
   <svg

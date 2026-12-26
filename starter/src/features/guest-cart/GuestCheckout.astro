@@ -13,6 +13,7 @@ import {
   type ServerCartPage,
 } from "./server-view.js";
 import { resolveCheckoutPhoneField, type ContactFieldError, type ContactFormValues } from "./server-cart.js";
+import { billingCountries } from "./billing-countries.js";
 import { formatUsdMinor } from "../store-shell/price.js";
 import type { CouponBox } from "../coupons/checkout.js";
 import type { CouponResult } from "../coupons/index.js";
@@ -65,15 +66,8 @@ const { view } = page;
 const deliveryCountry = resolveDeliveryCountry(values);
 const deliveryPostalInputMode = resolvePostalInputMode("delivery");
 const COMING_SOON_SHIPPING_COUNTRIES = ["Canada", "United Kingdom", "Australia", "Germany", "France", "Japan"];
-// A billing address may be in every country, so its list holds each country the runtime names.
-const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
-const NOT_COUNTRIES = new Set(["EU", "EZ", "UN", "QO", "XA", "XB", "ZZ"]);
-const BILLING_COUNTRIES = Array.from({ length: 26 * 26 }, (_, i) => String.fromCharCode(65 + Math.floor(i / 26), 65 + (i % 26)))
-  .flatMap((code) => {
-    const name = NOT_COUNTRIES.has(code) ? code : regionNames.of(code);
-    return name && name !== code ? [{ code, name }] : [];
-  })
-  .sort((a, b) => a.name.localeCompare(b.name, "en"));
+// A billing address may be in every current country, each under its ISO 3166-1 alpha-2 code.
+const BILLING_COUNTRIES = billingCountries();
 // "Same as delivery" starts ticked (billing-address-v1); a refused post keeps the shopper's choice.
 const billingSame = values ? values.billingSame === "on" : true;
 const fieldError = (name: string) => error && error.field === name ? error.message : null;

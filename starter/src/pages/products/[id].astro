@@ -18,7 +18,7 @@ import { linkedProductJsonLd } from "../../features/store-shell/linked-product-j
 import { allowsProductJsonLd, canonicalUrl, jsonLdScript } from "../../features/store-shell/structured-data.js";
 import { availabilityLabels } from "../../features/commerce-catalog/index.js";
 import { variantPickerView, NO_OFFER_JSON_LD_KEY, type VariantPickerMember } from "../../features/store-shell/variant-picker.js";
-import { STORE_TITLE, categoryPath, loadStorefrontRouteContext, productPath } from "../../features/store-shell/index.js";
+import { categoryPath, loadStorefrontRouteContext, loadStoreSiteTitle, productPath } from "../../features/store-shell/index.js";
 import { hydrateProductCollectionMembership, productPageOffersCart, readProductEntries } from "../../features/store-shell/product-routes.js";
 import { leftCommerceCatalog } from "../../features/store-shell/merch-catalog.js";
 import { storeServices } from "../../features/store-host/services.js";
@@ -196,6 +196,7 @@ const variantJsonLd = productJsonLd && linkedProduct && item && productName && v
   : null;
 // Shared only with the price and stock Commerce just gave, and while checkout is open.
 if (linkedProduct && checkoutAvailable && !productCollection.error && !categoryEntries.error) offerSharedPage(Astro.locals);
+const siteTitle = await loadStoreSiteTitle();
 ---
 <!doctype html>
 <html lang="en">
@@ -204,7 +205,7 @@ if (linkedProduct && checkoutAvailable && !productCollection.error && !categoryE
     <meta name="viewport" content="width=device-width" />
     <meta name="description" content={noLongerAvailable ? "This product is no longer available." : item?.description ?? "Product not found."} />
     {item && <link rel="canonical" href={productCanonical} />}
-    <title>{noLongerAvailable ? `No longer available | ${STORE_TITLE}` : item ? `${productName} | ${STORE_TITLE}` : `Product not found | ${STORE_TITLE}`}</title>
+    <title>{noLongerAvailable ? `No longer available | ${siteTitle}` : item ? `${productName} | ${siteTitle}` : `Product not found | ${siteTitle}`}</title>
     {productJsonLd && <script type="application/ld+json" data-product-jsonld set:html={jsonLdScript(productJsonLd)} />}
     {variantJsonLd && <script type="application/json" data-variant-product-jsonld set:html={jsonLdScript(variantJsonLd)} />}
   </head>

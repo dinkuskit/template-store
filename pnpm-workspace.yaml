@@ -23,3 +23,6 @@ minimumReleaseAgeExclude:
   - '@dinkuskit/host@0.1.0'
   - '@dinkuskit/payments@0.7.0'
 engineStrict: true
+peerDependencyRules:
+  allowedVersions:
+    typescript: "6"

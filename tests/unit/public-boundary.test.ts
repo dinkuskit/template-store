@@ -110,7 +110,8 @@ describe("public boundary access evaluation", () => {
     for (const path of ["/checkout", "/cart/add", "/cart/add.js", "/cart/change", "/cart/change.js", "/cart/update", "/cart/update.js", "/cart/stop"]) {
       expect(evaluatePublicBoundary("POST", path).allowed).toBe(true);
     }
-    expect(evaluatePublicBoundary("GET", "/cart/add").status).toBe(405);
+    expect(evaluatePublicBoundary("GET", "/cart/add").allowed).toBe(true);
+    expect(evaluatePublicBoundary("HEAD", "/cart/add").allowed).toBe(true);
     expect(evaluatePublicBoundary("GET", "/cart/stop").status).toBe(405);
     // The abandoned cart email's link is a plain storefront GET (commerce-abandoned-cart-email-20261122).
     expect(evaluatePublicBoundary("GET", "/cart/c/86cb100a-a24d-40b8-980c-4d2907cde3a3", "?key=d0a86ad0472078253d24c08a370541f8920df8f0b66b1ce8e6287a7cfc78d2de&stop=1").allowed).toBe(true);

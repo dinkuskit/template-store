@@ -1,7 +1,7 @@
 ---
 import { loadPayPage } from "../../features/guest-cart/host-checkout.js";
 import { seeOther } from "../../features/guest-cart/server-cart.js";
-import { STORE_TITLE } from "../../features/store-shell/index.js";
+import { loadStoreSiteTitle } from "../../features/store-shell/index.js";
 import "../../features/store-shell/global.css";
 
 export const prerender = false;
@@ -12,6 +12,7 @@ Astro.response.headers.set("Cache-Control", "no-store");
 const page = await loadPayPage({ locals: Astro.locals, request: Astro.request, url: Astro.url, cookies: Astro.cookies });
 if (!("form" in page)) return seeOther(page.location);
 const { action, origin, token } = page.form;
+const siteTitle = await loadStoreSiteTitle();
 const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
 // The form may go to this one Authorize.net address's origin and nowhere else, and no other script runs beside the token.
 Astro.response.headers.set("Content-Security-Policy", [
@@ -25,7 +26,7 @@ Astro.response.headers.set("Content-Security-Policy", [
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width" />
     <meta name="robots" content="noindex, nofollow" />
-    <title>Payment | {STORE_TITLE}</title>
+    <title>Payment | {siteTitle}</title>
   </head>
   <body>
     <main id="main-content" class="guest-checkout-return" data-checkout-pay>

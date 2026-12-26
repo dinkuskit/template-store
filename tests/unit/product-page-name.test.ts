@@ -7,7 +7,7 @@ describe("product page name", () => {
   it("shows the linked Commerce product's name, so a rename changes the heading", () => {
     expect(page).toContain("const productName = linkedProduct?.name.trim() || item?.title;");
     expect(page).toContain("<h1>{productName}</h1>");
-    expect(page).toContain("`${productName} | ${STORE_TITLE}`");
+    expect(page).toContain("`${productName} | ${siteTitle}`");
     expect(page).toContain('<span aria-current="page">{noLongerAvailable ? "No longer available" : productName ?? "Not found"}</span>');
     expect(page).not.toContain("<h1>{item.title}</h1>");
   });

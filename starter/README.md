@@ -16,8 +16,9 @@ pnpm dev
 `.env` then holds `EMDASH_ENCRYPTION_KEY`, which opens your saved payment keys and logins. Keep a backup, never commit it
 and never replace it on a store that has saved settings.
 
-Open the address Astro prints for the shop and `/_emdash/admin` for the admin. The store lives in `.artifacts/dev` and
-stays there between runs; only `pnpm dev:reset` deletes it.
+Open the `localhost` address Astro prints for the shop and `/_emdash/admin` for the admin. Browsers refuse to make
+the first admin passkey on `127.0.0.1`. The store lives in `.artifacts/dev` and stays there between runs; only
+`pnpm dev:reset` deletes it.
 
 To look around with products already in the shop, run a demo store instead:
 
@@ -30,9 +31,10 @@ Open `/_emdash/admin` once and the shop fills.
 
 ## Add a product
 
-In the admin, open **Products**, add a name and SKU, set **Regular** price and publish the product page. A new page
-starts as a draft and stays off the Shop until you publish it. A lower **Sale** price shows a discount. Without a Regular
-price the product stays in the admin and off the Shop. Its page is `/products/<slug>`.
+In the admin, open **Products**, add a name, and **Save draft** first: SKU and **Regular** price appear in the Dinkus
+Commerce panel only after that save. Then set the Regular price and publish the product page. A new page starts as a
+draft and stays off the Shop until you publish it. A lower **Sale** price shows a discount. Without a Regular price the
+product stays in the admin and off the Shop, and an empty Shop says so. Its page is `/products/<slug>`.
 
 ## Put the store live
 
@@ -65,11 +67,12 @@ Pages are in `src/pages`, and the parts they share in `src/features`.
 | Command | What it does |
 | --- | --- |
 | `pnpm dev` | Runs the store on this computer |
-| `pnpm dev:fresh` | Runs it as a demo store, with products |
+| `pnpm dev:fresh` | Runs it as a demo store, with products, on `localhost` |
 | `pnpm dev:reset` | Deletes this computer's store in `.artifacts/dev` |
 | `pnpm typecheck` | Checks the code |
 | `pnpm test` | Starts a store of its own and shops in it: home, product, cart |
 | `pnpm build` | Builds the store |
+| `pnpm preview` | Serves the built store, reading `.env` when it is there. Set `EMDASH_SITE_URL` for a non-local address; a local preview uses `http://localhost` when that setting is empty |
 | `pnpm run deploy` | Puts it live |
 | `pnpm search:upgrade --database=<file>` | Reruns the storefront's database upgrades on a local store. A running store does this itself |
 | `pnpm run build:registry` | Builds for a Worker whose resources you made yourself ([when you need it](docs/registry-git-build.md)) |

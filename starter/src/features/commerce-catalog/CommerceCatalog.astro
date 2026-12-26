@@ -19,7 +19,7 @@ const notice = catalogNoticeText({ unavailable, productCount: products.length, c
 ---
 <section class="shop-catalog" aria-labelledby="commerce-catalog" data-commerce-catalog>
   <h2 id="commerce-catalog">Shop</h2>
-  {unavailable ? <p role="alert">The product catalog is temporarily unavailable.</p> : products.length === 0 ? <p data-commerce-empty>No products are listed yet.</p> : <div class="shop-grid">
+  {unavailable ? <p role="alert">The product catalog is temporarily unavailable.</p> : products.length === 0 ? <p data-commerce-empty>No products are listed yet. Products appear here after they are published with a Regular price.</p> : <div class="shop-grid">
     {products.map(product => {
       const href = productPaths.get(product.id);
       const availability = catalogCardAvailability(product);

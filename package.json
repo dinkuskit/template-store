@@ -55,6 +55,7 @@
     "prepare:sources": "node scripts/prepare-source-deps.mjs && node scripts/prepare-playground-plugins.mjs",
     "prepare:reviews": "node scripts/prepare-paired-reviews.mjs",
     "dev": "cd starter && astro dev",
+    "preview": "cd starter && pnpm preview",
     "dev:fresh": "cd starter && bash scripts/dev-fresh.sh",
     "dev:reset": "rm -rf starter/.artifacts/dev",
     "deploy": "node starter/scripts/deploy.mjs",
@@ -84,7 +85,7 @@
   },
   "dependencies": {
     "@astrojs/cloudflare": "14.1.7",
-    "@astrojs/node": "11.0.2",
+    "@astrojs/node": "11.2.2",
     "@astrojs/react": "6.0.1",
     "@dinkuskit/commerce": "0.10.0",
     "@dinkuskit/courier": "0.2.3",
@@ -93,13 +94,16 @@
     "@dinkuskit/inventory": "github:dinkuskit/inventory#11c317bfd348e91d68cde932c0ab695df838d65c",
     "@dinkuskit/payments": "0.7.0",
     "@emdash-cms/cloudflare": "1.8.0",
-    "astro": "7.1.3",
+    "astro": "7.5.3",
+    "cross-spawn": "7.1.0",
     "emdash": "1.8.0",
+    "proxy-addr": "2.0.8",
     "react": "19.2.7",
-    "react-dom": "19.2.7"
+    "react-dom": "19.2.7",
+    "vite": "8.4.6"
   },
   "devDependencies": {
-    "@astrojs/check": "0.9.9",
+    "@astrojs/check": "0.9.12",
     "@emdash-cms/auth": "1.8.0",
     "@emdash-cms/blocks": "1.8.0",
     "@emdash-cms/plugin-cli": "0.13.9",
@@ -113,6 +117,7 @@
     "sax": "1.6.1",
     "typescript": "6.0.3",
     "vitest": "4.1.10",
+    "@cloudflare/workers-types": "5.20261223.1",
     "wrangler": "4.145.0"
   }
 }

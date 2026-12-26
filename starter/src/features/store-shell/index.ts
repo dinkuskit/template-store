@@ -6,6 +6,11 @@ export function resolveStoreBrandTitle(
 ): string {
   return siteSettings?.title?.trim() || STORE_TITLE;
 }
+/** The store name from EmDash Site Settings, or the starter fallback when none is set. */
+export async function loadStoreSiteTitle(): Promise<string> {
+  const { getSiteSettings } = await import("emdash");
+  return resolveStoreBrandTitle(await getSiteSettings().catch(() => null));
+}
 export {
   formatUsdMinor,
   presentStorefrontPrice,

@@ -41,10 +41,12 @@ and [Roadmap](https://github.com/dinkuskit/.github/blob/main/ROADMAP.md).
 
 ## Merchant catalog
 
-EmDash **Products** now drives the real Shop on `/`: add a name and SKU, save
-Regular, and publish the product page to list it — a new page starts as a
+EmDash **Products** now drives the real Shop on `/`: add a name, Save draft
+first so SKU and Regular price appear in the Dinkus Commerce panel, then save
+Regular and publish the product page to list it — a new page starts as a
 draft and stays off the Shop until published — optionally save Sale, or
-clear prices to hide it publicly while retaining it in admin. Canonical product details require a published
+clear prices to hide it publicly while retaining it in admin. Published
+products without a Regular price stay off the Shop. Canonical product details require a published
 EmDash Product at `/products/<slug>`; Commerce-only items have no detail URL.
 See [operator steps and upgrade boundaries](docs/implementation/commerce-catalog.md).
 The default storefront has Inventory off. Existing seeded merchandise and
@@ -151,8 +153,8 @@ Storefront design tokens live inside `@layer base` in `starter/src/styles/tokens
 using CSS `light-dark()` with three built-in palette presets (`aizome`,
 `forest`, and `cobalt`). Override tokens for your brand in the unlayered
 `starter/src/styles/theme.css` stylesheet, which is imported after `tokens.css` so
-merchant overrides win without `!important`. The Home browser tab, storefront
-header, and footer use your store name from EmDash Site Settings. If no name
+merchant overrides win without `!important`. Browser tabs, the storefront
+header, and the footer use your store name from EmDash Site Settings. If no name
 is set, they use “DinkusKit Store Starter”.
 
 ## Development
@@ -189,6 +191,9 @@ the admin.
 `starter/.env` may hold `DINKUS_STOREFRONT_PROFILE`, `EMDASH_SITE_URL` and
 `DINKUS_EMAIL_FROM` beside `EMDASH_ENCRYPTION_KEY`. A value already set in the
 shell wins, and `pnpm run deploy` takes these from `starter/wrangler.jsonc` instead.
+`pnpm preview` serves the built store and reads `starter/.env` when it is there.
+Set `EMDASH_SITE_URL` for a non-local address; a local preview uses
+`http://localhost` when that setting is empty.
 
 To work on Commerce itself, build it in its own checkout (`npm run build`) and
 point the store at it:
@@ -212,9 +217,10 @@ pnpm dev:reset   # only for a new one: deletes starter/.artifacts/dev
 pnpm dev:fresh
 ```
 
-`dev:fresh` starts `astro dev` on the proof storefront profile, which seeds the
+`dev:fresh` starts `astro dev --host localhost` on the proof storefront profile, which seeds the
 demo catalog through Commerce's own routes on the first signed-in request: open
-`/_emdash/admin` once and the shop fills. It deletes nothing itself.
+`/_emdash/admin` once and the shop fills. Use `http://localhost` (not `127.0.0.1`) so the
+admin passkey can be created. It deletes nothing itself.
 `DINKUS_CATALOG_PROFILE=native-development`, the retired native copy, is
 refused.
 
