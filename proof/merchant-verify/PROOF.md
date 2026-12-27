@@ -53,3 +53,15 @@ configuration message is withheld.
 
 As a separate control, removing the product heading from a disposable copy
 stopped verification before build. Restoring it passed all three phases.
+
+## Browser verification after opening the editor
+
+The mobile CI run and its rerun lost the connection on the first write
+after the layout popup. The test now reads the entry first and checks that
+opening the editor left the layout unchanged. Only that GET can retry one
+connection reset. Writes are never retried. Both viewport tests passed with
+the readback on disposable local stores.
+
+```sh
+pnpm exec playwright test tests/e2e/upstream-blocks.spec.ts --project=chromium-desktop --project=chromium-mobile
+```
