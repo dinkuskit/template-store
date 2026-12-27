@@ -70,7 +70,7 @@ export async function couponLines(page: ServerCartPage, context: CatalogContext)
   if (!catalog) return null;
   const productOf = (item: string) => catalog.find((product) => product.id === item || product.variants?.some((member) => member.id === item));
   const pages = await getEmDashCollection<"products", Record<string, unknown>>("products", { status: "published" }).catch(() => null);
-  if (!pages) return null;
+  if (!pages || pages.error) return null;
   const categoriesOf = new Map<string, CategorySet>();
   const lines: CouponLine[] = [];
   for (const { catalogItemId: item, quantity } of [...cart].sort((a, b) => a.catalogItemId.localeCompare(b.catalogItemId))) {
