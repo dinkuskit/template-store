@@ -15,8 +15,7 @@ import {
 import { resolveCheckoutPhoneField, type ContactFieldError, type ContactFormValues } from "./server-cart.js";
 import { billingCountries } from "./billing-countries.js";
 import { formatUsdMinor } from "../store-shell/price.js";
-import type { CouponBox } from "../coupons/checkout.js";
-import type { CouponResult } from "../coupons/index.js";
+import { couponSavings, type CouponBox } from "../coupons/checkout.js";
 
 interface Props {
   checkoutAdmission?: GuestCheckoutAdmission | null;
@@ -57,10 +56,10 @@ const phoneField = resolveCheckoutPhoneField({
   errorField: error?.field ?? null,
   phoneValue: value("phone"),
 });
-const applied = coupons?.results.filter((result) => result.ok) ?? [];
-const refused = (coupons?.results ?? []).filter((result): result is Extract<CouponResult, { ok: false }> => !result.ok);
-// Codes the form keeps that Coupons could not check (it did not answer): each still gets a Remove button.
-const unchecked = coupons?.codes.filter((code) => !coupons.results.some((result) => result.code === code)) ?? [];
+const results = coupons?.results ?? [];
+const { kept, refused, applied, discounted } = couponSavings(results);
+// Even unchecked codes need Remove buttons.
+const unchecked = coupons?.codes.filter(code => !results.some(r => r.code === code)) ?? [];
 const { view } = page;
 // Shown disabled until Commerce publishes the store's allowed shipping countries.
 const deliveryCountry = resolveDeliveryCountry(values);
@@ -102,7 +101,7 @@ const fieldErrorSummary = error && error.field !== null
 const hasTopAlert = Boolean((error && error.field === null) || page.error);
 const couponHasError = Boolean(coupons?.message || refused.length > 0);
 const couponStatusText = applied.length > 0
-  ? `Applied discount ${applied.length === 1 ? "code" : "codes"}: ${applied.map((result) => result.code).join(", ")}.`
+  ? `Applied discount ${applied.length === 1 ? "code" : "codes"}: ${applied.join(", ")}.`
   : "";
 const canStart = Boolean(checkoutAdmission) && view.checkoutEnabled && !page.paymentHeld;
 const manifest = presentGuestCheckoutManifest({
@@ -241,12 +240,14 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
           </div>
           <div id="guest-cart-coupon-note" role="alert" aria-live="assertive" aria-atomic="true" data-guest-cart-coupon-error>{coupons!.message && <p>{coupons!.message}</p>}{refused.map((result) => <p data-guest-cart-coupon-reason={result.reason}><strong>{result.code}</strong>{coupons!.message === result.message ? "" : `: ${result.message}`}</p>)}</div>
           <p class="sr-only" data-guest-cart-coupon-status role="status" aria-live="polite" aria-atomic="true">{couponStatusText}</p>
-          {(applied.length > 0 || unchecked.length > 0) && (
+          {(kept.length > 0 || unchecked.length > 0) && (
             <ul class="guest-cart-coupon__applied" data-guest-cart-coupons-applied>
-              {applied.map((result) => (
-                <li data-guest-cart-coupon-applied={result.code}>
-                  <span><strong>{result.code}</strong> {result.ok && result.off !== "0" ? `−${formatUsdMinor(result.off)}` : ""}{result.ok && result.freeShipping ? (result.off !== "0" ? " and free shipping" : "Free shipping") : ""}</span>
-                  <button type="submit" name="couponRemove" value={result.code} formnovalidate aria-label={`Remove ${result.code}`}>Remove</button>
+              {kept.map(({ code, off, freeShipping }) => (
+                <li data-guest-cart-coupon-applied={applied.includes(code) ? code : undefined}>
+                  <span><strong>{code}</strong> {discounted.includes(code)
+                    ? `−${formatUsdMinor(off)}${freeShipping ? " and free shipping" : ""}`
+                    : freeShipping ? "Free shipping" : "No savings"}</span>
+                  <button type="submit" name="couponRemove" value={code} formnovalidate aria-label={`Remove ${code}`}>Remove</button>
                 </li>
               ))}
               {unchecked.map((code, index) => (
@@ -321,7 +322,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
         )}
         {coupons?.discountMinor && coupons.discountMinor !== "0" && (
           <div class="guest-checkout-breakdown__row" data-checkout-discount>
-            <dt>Discount <span class="guest-checkout-breakdown__note">{coupons.codes.join(", ")}</span></dt>
+            <dt>Discount <span class="guest-checkout-breakdown__note">{discounted.join(", ")}</span></dt>
             <dd data-checkout-discount-amount>{`−${formatUsdMinor(coupons.discountMinor)}`}</dd>
           </div>
         )}
@@ -387,7 +388,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
   .guest-cart-coupon[data-coupons-on] input[aria-invalid="true"]{border:2px solid #b44536}
   .guest-cart-coupon__row{display:flex;gap:.5rem;min-width:0}
   .guest-cart-coupon__row input{flex:1;min-width:0}
-  .guest-cart-coupon button{padding:.6rem .9rem;border:1.5px solid #7e92ad;border-radius:.35rem;background:#1e293b;color:#fffefb;font:inherit;font-weight:800;cursor:pointer}
+  .guest-cart-coupon button{min-height:44px;padding:.6rem .9rem;border:1.5px solid #7e92ad;border-radius:.35rem;background:#1e293b;color:#fffefb;font:inherit;font-weight:800;cursor:pointer}
   .guest-cart-coupon [data-guest-cart-coupon-error]:not(:empty){color:var(--store-alert-ink);background:var(--store-alert);padding:.6rem .8rem;border-radius:.25rem}
   .guest-cart-coupon__applied{list-style:none;margin:0;padding:0;display:grid;gap:.4rem}
   .guest-cart-coupon__applied li{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.4rem .6rem;border:1px solid #2d3a54;border-radius:.35rem;background:#0b111e;color:#fffefb}
@@ -427,7 +428,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
   .guest-checkout-breakdown dd{margin:0;white-space:nowrap}
   .guest-checkout-breakdown__total{margin-top:.35rem;padding-top:.65rem;border-top:2px solid var(--store-line);font-size:1.15rem}
   .guest-checkout-breakdown__total dt{color:inherit;font-weight:800}
-  .guest-checkout-breakdown__note{display:block;color:var(--store-muted);font-size:.8rem;font-weight:500}
+  .guest-checkout-breakdown__note{display:block;overflow-wrap:anywhere;color:var(--store-muted);font-size:.8rem;font-weight:500}
   @media(max-width:54rem){
     .guest-checkout-grid{grid-template-columns:1fr}
   }
