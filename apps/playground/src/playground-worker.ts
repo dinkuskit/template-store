@@ -6,6 +6,7 @@ import {
   HOST_PLAYGROUND_COOKIE,
   applyPlaygroundNoIndex,
   dropRewrittenBodyHeaders,
+  injectPlaygroundExpiryNotice,
   injectPlaygroundNoIndex,
   injectPlaygroundStoreTag,
   isPlaygroundInitFailure,
@@ -43,10 +44,16 @@ export default {
     env: Record<string, unknown>,
     ctx: WorkerExecutionContext,
   ): Promise<Response> {
+    const proofNowRaw = process.env.DINKUS_LOCAL_PROOF === "1" ? env.DINKUS_LOCAL_PROOF_NOW : undefined;
+    const proofNow =
+      typeof proofNowRaw === "number" || (typeof proofNowRaw === "string" && proofNowRaw.trim() !== "")
+        ? Number(proofNowRaw)
+        : NaN;
+    const now = Number.isFinite(proofNow) ? proofNow : Date.now();
     // An unknown or expired session cookie cannot name a usable store; drop it
     // so EmDash redirects to /playground and mints a fresh session.
     const session = readPlaygroundSession(request);
-    const staleSession = session !== undefined && !isUsablePlaygroundSession(session);
+    const staleSession = session !== undefined && !isUsablePlaygroundSession(session, now);
     if (staleSession) request = withoutPlaygroundSession(request);
     const requestOrigin = new URL(request.url).origin;
     // A playground store is never set up by hand, so it has no Site URL. Payments
@@ -95,7 +102,10 @@ export default {
     let html = retargetPlaygroundDeployLink(injectPlaygroundNoIndex(await response.text()));
     const store = startedPlaygroundSession(headers) ?? (staleSession ? undefined : session);
     const started = store === undefined ? undefined : playgroundSessionCreatedAt(store);
-    if (store && started !== undefined) html = injectPlaygroundStoreTag(html, await playgroundStoreTag(store), started);
+    if (store && started !== undefined) {
+      html = injectPlaygroundStoreTag(html, await playgroundStoreTag(store), started);
+      html = injectPlaygroundExpiryNotice(html, store, now);
+    }
     dropRewrittenBodyHeaders(headers);
     return new Response(html, {
       status: response.status,

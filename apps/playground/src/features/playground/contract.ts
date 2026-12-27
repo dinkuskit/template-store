@@ -10,6 +10,7 @@ export function playgroundSession({ cookies }: { cookies: { get(name: string): {
 /** Matches PLAYGROUND_STORE_META in src/features/guest-cart/storage.ts. */
 export const PLAYGROUND_STORE_META = "dinkus-playground-store";
 export const PLAYGROUND_TTL_SECONDS = 60 * 60;
+export const PLAYGROUND_WARNING_SECONDS = 10 * 60;
 export const PLAYGROUND_ADMIN_ID = "playground-admin";
 export const PLAYGROUND_CREATION_LIMITER_BINDING = "PLAYGROUND_CREATION_LIMITER";
 export const PLAYGROUND_GLOBAL_LIMITER_BINDING = "PLAYGROUND_GLOBAL_LIMITER";
@@ -134,6 +135,18 @@ export function playgroundSessionExpiresAt(token: string, now = Date.now()): num
 }
 
 /**
+ * Minutes remaining in a usable ULID session when inside the early-warning
+ * window, or undefined when invalid, expired, or beyond the warning threshold.
+ */
+export function playgroundSessionWarningMinutes(token: string, now = Date.now()): number | undefined {
+  const expiresAt = playgroundSessionExpiresAt(token, now);
+  if (expiresAt === undefined) return undefined;
+  const remainingMs = expiresAt - now;
+  if (remainingMs > PLAYGROUND_WARNING_SECONDS * 1000) return undefined;
+  return Math.max(1, Math.ceil(remainingMs / 60_000));
+}
+
+/**
  * EmDash mints the session as a ULID and its Durable Object drops every table
  * when the TTL alarm fires. A token that is not a ULID, or whose store has
  * outlived the TTL, cannot point at a usable store, so it must start over.
@@ -174,11 +187,28 @@ export async function playgroundStoreTag(sessionToken: string): Promise<string> 
   return [...new Uint8Array(digest).slice(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** Tags the page with its store and when that store's session started, so the cart can tell newer from older. */
-export function injectPlaygroundStoreTag(html: string, tag: string, started: number): string {
+/** Tags the page with its store and session start/expiry, so the cart can tell newer from older. */
+export function injectPlaygroundStoreTag(
+  html: string,
+  tag: string,
+  started: number,
+  expiresAt = started + PLAYGROUND_TTL_SECONDS * 1000,
+): string {
   return html.replace(
     /<head(\s[^>]*)?>/i,
-    (head) => `${head}<meta name="${PLAYGROUND_STORE_META}" content="${tag}" data-started="${started}" />`,
+    (head) =>
+      `${head}<meta name="${PLAYGROUND_STORE_META}" content="${tag}" data-started="${started}" data-expires="${expiresAt}" />`,
+  );
+}
+
+/** Injects an accessible status notice when a guest playground session nears its TTL. */
+export function injectPlaygroundExpiryNotice(html: string, token: string, now = Date.now()): string {
+  const minutes = playgroundSessionWarningMinutes(token, now);
+  if (minutes === undefined || html.includes("data-playground-expiry-warning")) return html;
+  return html.replace(
+    /<body(\s[^>]*)?>/i,
+    (body) =>
+      `${body}<div class="ec-pg-expiry-warning" role="status" data-playground-expiry-warning="${minutes}">This guest playground resets in ${minutes} min. Save or download your work before the session ends.</div>`,
   );
 }
 

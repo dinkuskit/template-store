@@ -3,12 +3,28 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveGuestCheckoutAdmission } from "../../starter/src/features/guest-cart/checkout-admission.js";
 import {
+  PLAYGROUND_TTL_SECONDS,
+  PLAYGROUND_WARNING_SECONDS,
   applyPlaygroundNoIndex,
   checkPlaygroundCreationLimit,
   dropRewrittenBodyHeaders,
+  injectPlaygroundExpiryNotice,
   injectPlaygroundNoIndex,
+  injectPlaygroundStoreTag,
   playgroundDatabaseKey,
+  playgroundSessionWarningMinutes,
 } from "../../apps/playground/src/features/playground/contract.js";
+
+const ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+function ulidAt(ms: number, suffix = "0123456789ABCDEF"): string {
+  let value = ms;
+  let time = "";
+  for (let i = 0; i < 10; i += 1) {
+    time = ULID_ALPHABET[value % 32] + time;
+    value = Math.floor(value / 32);
+  }
+  return `${time}${suffix}`;
+}
 
 describe("TemplateStore playground", () => {
   it("maps each visitor token to a distinct private database name", () => {
@@ -98,5 +114,52 @@ describe("TemplateStore playground", () => {
     expect(headers.has("Content-Length")).toBe(false);
     expect(headers.has("ETag")).toBe(false);
     expect(headers.get("Content-Type")).toBe("text/html");
+  });
+
+  it("warns only inside the 10-minute early-warning window and injects an idempotent status notice", () => {
+    const now = Date.UTC(2026, 11, 27, 12, 0, 0);
+    const page = '<html><head><title>Store</title></head><body class="store"><main>Shop</main></body></html>';
+
+    const freshToken = ulidAt(now - 5 * 60_000);
+    expect(PLAYGROUND_WARNING_SECONDS).toBe(10 * 60);
+    expect(playgroundSessionWarningMinutes(freshToken, now)).toBeUndefined();
+    expect(injectPlaygroundExpiryNotice(page, freshToken, now)).toBe(page);
+
+    const started = now - 5 * 60_000;
+    const tagged = injectPlaygroundStoreTag(page, "tag123", started);
+    expect(tagged).toContain(
+      `<meta name="dinkus-playground-store" content="tag123" data-started="${started}" data-expires="${started + PLAYGROUND_TTL_SECONDS * 1000}" />`,
+    );
+    expect(injectPlaygroundStoreTag(page, "tag123", started, started + 123_000)).toContain(
+      `data-expires="${started + 123_000}"`,
+    );
+
+    const beforeWindowToken = ulidAt(now - 50 * 60_000 + 1);
+    expect(playgroundSessionWarningMinutes(beforeWindowToken, now)).toBeUndefined();
+
+    const exactWindowToken = ulidAt(now - 50 * 60_000);
+    expect(playgroundSessionWarningMinutes(exactWindowToken, now)).toBe(10);
+
+    const nearExpiryToken = ulidAt(now - 53 * 60_000);
+    expect(playgroundSessionWarningMinutes(nearExpiryToken, now)).toBe(7);
+    const warned = injectPlaygroundExpiryNotice(page, nearExpiryToken, now);
+    expect(warned).toContain(
+      '<body class="store"><div class="ec-pg-expiry-warning" role="status" data-playground-expiry-warning="7">This guest playground resets in 7 min. Save or download your work before the session ends.</div><main>Shop</main>',
+    );
+    expect(injectPlaygroundExpiryNotice(warned, nearExpiryToken, now)).toBe(warned);
+
+    const finalMinuteToken = ulidAt(now - 59 * 60_000 - 50_000);
+    expect(playgroundSessionWarningMinutes(finalMinuteToken, now)).toBe(1);
+
+    const expiredAtBoundary = ulidAt(now - 60 * 60_000);
+    expect(playgroundSessionWarningMinutes(expiredAtBoundary, now)).toBeUndefined();
+    expect(injectPlaygroundExpiryNotice(page, expiredAtBoundary, now)).toBe(page);
+
+    const expiredPast = ulidAt(now - 65 * 60_000);
+    expect(playgroundSessionWarningMinutes(expiredPast, now)).toBeUndefined();
+    expect(injectPlaygroundExpiryNotice(page, expiredPast, now)).toBe(page);
+
+    expect(playgroundSessionWarningMinutes("not-a-ulid", now)).toBeUndefined();
+    expect(playgroundSessionWarningMinutes(ulidAt(now + 10 * 60_000), now)).toBeUndefined();
   });
 });
