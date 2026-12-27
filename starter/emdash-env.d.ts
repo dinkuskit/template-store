@@ -73,13 +73,14 @@ export interface PageLayoutQueryCardV1Block {
   _type: "query_card";
   _version: 1;
   _key: string;
+  "heading"?: string | null;
   "source": string;
   "limit": number;
 }
 
 export type PageLayoutQueryCardBlock = PageLayoutQueryCardV1Block;
 
-export type PageLayoutBlock = PageLayoutStoreHeroBlock | PageLayoutHomeOpenerBlock | PageLayoutRichTextBlock | PageLayoutQueryCardBlock;
+export type PageLayoutBlock = PageLayoutStoreHeroBlock | PageLayoutHomeOpenerBlock | PageLayoutRichTextBlock | PageLayoutQueryCardBlock | ProductDetailsCollapsibleSectionBlock | ProductDetailsSpecTableBlock;
 
 export interface Page {
   id: string;

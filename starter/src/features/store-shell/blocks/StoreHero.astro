@@ -117,9 +117,9 @@ const patternId = `home-opener-riso-grain-${index ?? 0}`;
       {value.featured_caption && <figcaption>{value.featured_caption}</figcaption>}
     </figure>
   )}
-  {value.eyebrow && <p class="home-opener__eyebrow">{value.eyebrow}</p>}
+  {value.eyebrow && <p class="home-opener__eyebrow" data-canvas-field={editable ? "eyebrow" : undefined}>{value.eyebrow}</p>}
   <HeadingTag data-canvas-field={editable ? "headline" : undefined}>{value.headline}</HeadingTag>
-  {value.deck && <p class="home-opener__deck">{value.deck}</p>}
+  {value.deck && <p class="home-opener__deck" data-canvas-field={editable ? "deck" : undefined}>{value.deck}</p>}
   <nav class="home-opener__actions" aria-label="Page introduction">
     {value.primary_label && value.primary_href && <a class="home-opener__primary" href={sanitizeHref(value.primary_href)}>{value.primary_label}</a>}
     {value.secondary_label && value.secondary_href && <a href={sanitizeHref(value.secondary_href)}>{value.secondary_label}</a>}

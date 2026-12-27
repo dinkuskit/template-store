@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Kysely, sql } from "kysely";
-import { OptionsRepository, SchemaRegistry } from "emdash";
+import { BlockTypeRegistry, OptionsRepository, SchemaRegistry } from "emdash";
 import { runMigrations } from "emdash/db";
 import { createDialect } from "emdash/db/sqlite";
 import { applySeed } from "emdash/seed";
@@ -48,7 +48,7 @@ describe("storefront upgrades a store runs on its own", () => {
     expect(await recorded()).toBeNull();
     expect((await products()).visual_label?.required).toBe(1);
 
-    expect(await upgradeStorefront(db)).toEqual(["001_storefront_search", "002_product_fields", "003_page_addresses", "004_category_products", "005_commerce_box_off", "006_store_folder", "007_start_in_staging", "008_product_category", "009_collection_seo"]);
+    expect(await upgradeStorefront(db)).toEqual(["001_storefront_search", "002_product_fields", "003_page_addresses", "004_category_products", "005_commerce_box_off", "006_store_folder", "007_start_in_staging", "008_product_category", "009_collection_seo", "010_homepage_section_blocks"]);
     expect(await recorded()).toEqual(ALL);
     // template-site-visibility-20261122: an upgraded store that never chose starts in staging.
     expect((await sql<{ value: string }>`select value from options where name = 'site:staging'`.execute(db)).rows[0]?.value).toBe("true");
@@ -216,7 +216,7 @@ describe("a fresh store from the current seed", () => {
       try {
         await runMigrations(beforeDb as never);
         await applySeed(beforeDb as never, JSON.parse(readFileSync("tests/fixtures/seed-before-product-categories.json", "utf8")), options);
-        await upgradeStorefront(beforeDb, { upgrades: STOREFRONT_UPGRADES.slice(0, -1) });
+        await upgradeStorefront(beforeDb, { upgrades: STOREFRONT_UPGRADES.slice(0, -2) });
         const opts = new OptionsRepository(beforeDb as never);
         await opts.set("emdash:setup_complete", true);
         await opts.set("site:staging", false);
@@ -236,7 +236,7 @@ describe("a fresh store from the current seed", () => {
       try {
         productSlugsBefore = (await sql<{ slug: string }>`select slug from ec_products where status = 'published' order by slug`.execute(startup1)).rows.map((r) => r.slug);
         expect(productSlugsBefore.length).toBeGreaterThan(0);
-        expect(await upgradeStorefront(startup1)).toEqual(["009_collection_seo"]);
+        expect(await upgradeStorefront(startup1)).toEqual(["009_collection_seo", "010_homepage_section_blocks"]);
         const afterSeo = (await sql<{ slug: string; has_seo: number; routable: number }>`
           select slug, has_seo, routable from _emdash_collections where slug in ('products', 'categories') order by slug`.execute(startup1)).rows;
         expect(afterSeo).toEqual([
@@ -262,6 +262,54 @@ describe("a fresh store from the current seed", () => {
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("adds homepage section block types and query_card heading while preserving custom allowedTypes", async () => {
+    const db = new Kysely<never>({ dialect: createDialect({ url: ":memory:" }) });
+    try {
+      await runMigrations(db as never);
+      await applySeed(db as never, JSON.parse(readFileSync("tests/fixtures/seed-before-product-categories.json", "utf8")), options);
+      await new BlockTypeRegistry(db as never).createBlockType({
+        slug: "merchant_custom",
+        label: "Merchant custom",
+        category: "Content",
+        fields: [{ slug: "title", label: "Title", type: "string" }],
+      });
+      const registry = new SchemaRegistry(db as never);
+      const beforeLayout = await registry.getField("pages", "layout");
+      await registry.updateField("pages", "layout", {
+        validation: {
+          ...beforeLayout!.validation,
+          allowedTypes: [...(beforeLayout!.validation!.allowedTypes as string[]), "merchant_custom"],
+          maxItems: 42,
+        },
+      });
+      await upgradeStorefront(db);
+      const afterLayout = await registry.getField("pages", "layout");
+      expect(afterLayout?.validation?.allowedTypes).toEqual(
+        expect.arrayContaining(["home_opener", "rich_text", "query_card", "merchant_custom", "collapsible_section", "spec_table"]),
+      );
+      expect(afterLayout?.validation?.maxItems).toBe(42);
+      const qRow = (await sql<{ current_version: number; fields: string }>`
+        select t.current_version, v.fields
+        from _emdash_block_types t
+        join _emdash_block_type_versions v on v.block_type_id = t.id and v.version = t.current_version
+        where t.slug = 'query_card'
+      `.execute(db)).rows[0]!;
+      expect(qRow.current_version).toBe(1);
+      const qFields = JSON.parse(qRow.fields) as Array<{ slug: string; type: string; required?: boolean }>;
+      expect(qFields.find((f) => f.slug === "heading")).toMatchObject({ slug: "heading", type: "string" });
+      expect(await upgradeStorefront(db, { all: true })).toEqual(ALL);
+      const qRowAgain = (await sql<{ fields: string }>`
+        select v.fields
+        from _emdash_block_types t
+        join _emdash_block_type_versions v on v.block_type_id = t.id and v.version = 1
+        where t.slug = 'query_card'
+      `.execute(db)).rows[0]!;
+      expect((JSON.parse(qRowAgain.fields) as Array<{ slug: string }>).filter((f) => f.slug === "heading")).toHaveLength(1);
+    } finally {
+      await db.destroy();
     }
   });
 });
