@@ -8,7 +8,7 @@ import {
   readInstalledCommerceCatalog,
   type InstalledCatalogContext,
 } from "../commerce-catalog/installed.js";
-import type { PublicCommerceProduct } from "../commerce-catalog/index.js";
+import type { PublicCommerceProduct, PublicCommerceVariant } from "../commerce-catalog/index.js";
 import { resolveCommerceImage } from "../commerce-catalog/media.js";
 import { canonicalProductPath, commercePageLinks, readProductEntries } from "../store-shell/product-routes.js";
 import { canonicalUrl } from "../store-shell/structured-data.js";
@@ -27,16 +27,34 @@ async function publishedLinks(links: ReadonlyMap<string, string>) {
   return readProductEntries(productsCollection.entries, categories.entries, links).products;
 }
 
+/** List only options and values represented by priced, listable members, once per Commerce ID. */
+function feedOptions(members: readonly PublicCommerceVariant[]) {
+  const options = new Map<string, { optionId: string; label: string; values: { valueId: string; label: string }[] }>();
+  for (const member of members) {
+    // Label-only projections have no authoritative option definitions.
+    if (!member.publicSelections) return [];
+    for (const { optionId, optionLabel, valueId, valueLabel } of member.publicSelections) {
+      let option = options.get(optionId);
+      if (!option) {
+        option = { optionId, label: optionLabel, values: [] };
+        options.set(optionId, option);
+      }
+      if (!option.values.some(value => value.valueId === valueId)) option.values.push({ valueId, label: valueLabel });
+    }
+  }
+  return [...options.values()];
+}
+
 /** Adapt the installed public projection without opening Commerce's storage. */
 function catalogProduct(product: PublicCommerceProduct): AgentProductFeedFacts["product"] {
   const variants = product.variants?.length
     ? {
         schema: "dinkuskit.commerce.product-variants/v1" as const,
         productId: product.id,
-        options: [],
+        options: feedOptions(product.variants),
         members: product.variants.map((member) => ({
           catalogItemId: member.id,
-          selections: member.selections.map(([optionLabel, valueLabel], index) => ({
+          selections: member.publicSelections ?? member.selections.map(([optionLabel, valueLabel], index) => ({
             optionId: optionLabel.toLowerCase().replace(/[^a-z0-9_-]+/g, "-") || `opt-${index}`,
             optionLabel,
             valueId: valueLabel.toLowerCase().replace(/[^a-z0-9_-]+/g, "-") || `val-${index}`,
