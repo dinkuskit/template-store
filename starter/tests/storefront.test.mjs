@@ -1,4 +1,4 @@
-// Starts the store the way `pnpm dev:fresh` does, on a database of its own, and shops in it over HTTP.
+// Use a disposable store and stay on loopback, even if a route redirects.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -9,14 +9,11 @@ import { dirname, join, resolve } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const root = resolve(import.meta.dirname, "..");
 const astro = join(dirname(createRequire(import.meta.url).resolve("astro/package.json")), "bin/astro.mjs");
 const data = mkdtempSync(join(tmpdir(), "store-smoke-"));
 const PRODUCT = "/products/demo-mug";
 
-let origin;
-let server;
-let log = "";
+let origin, server;
 
 function freePort() {
   return new Promise((done, fail) => {
@@ -28,33 +25,40 @@ function freePort() {
   });
 }
 
-/** Asks until `ready` says yes: the first request also sets the store up. */
-async function until(path, ready) {
+const request = (path, init) => fetch(origin + path, { ...init, redirect: "manual", signal: AbortSignal.timeout(30_000) });
+const cookies = response => response.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+
+async function page(path, cookie) {
+  const response = await request(path, cookie && { headers: { cookie } });
+  assert.equal(response.status, 200, `Could not open ${path} (HTTP ${response.status})`);
+  return response.text();
+}
+
+// Allow time for first-run setup and demo products.
+async function until(path, ready, reason) {
   const deadline = Date.now() + 90_000;
-  let last = "no answer";
+  let last;
   while (Date.now() < deadline) {
-    assert.equal(server.exitCode, null, `the dev server stopped\n${log}`);
+    assert.equal(server.exitCode, null, "Local store stopped during setup");
     try {
-      const response = await fetch(origin + path, { signal: AbortSignal.timeout(30_000) });
-      const body = await response.text();
-      if (response.ok && ready(body)) return body;
-      last = `${response.status}`;
+      const body = await page(path);
+      if (ready(body)) return body;
+      last = "page loaded";
     } catch (error) {
-      last = String(error);
+      last = error.message;
     }
     await sleep(500);
   }
-  assert.fail(`${path}: ${last}\n${log}`);
+  assert.fail(`${path} — ${reason} (${last})`);
 }
 
 before(async () => {
   const port = await freePort();
   origin = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, [astro, "dev", "--host", "127.0.0.1", "--port", String(port)], {
-    cwd: root,
+    cwd: resolve(import.meta.dirname, ".."),
     env: {
       ...process.env,
-      // Astro moves the server to the background when a coding agent runs it; this test stops the one it started.
       ASTRO_DEV_BACKGROUND: "0",
       ASTRO_TELEMETRY_DISABLED: "1",
       DINKUS_STOREFRONT_PROFILE: "proof",
@@ -62,48 +66,47 @@ before(async () => {
       DINKUS_TEMPLATE_UPLOADS_DIR: join(data, "uploads"),
       EMDASH_SITE_URL: origin,
     },
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: "ignore",
   });
-  for (const stream of [server.stdout, server.stderr]) stream.on("data", (chunk) => { log += chunk; });
-  await until("/", () => true);
-  // The demo catalog fills on the first signed-in request.
-  const signIn = await fetch(`${origin}/_emdash/api/setup/dev-bypass`);
-  assert.equal(signIn.status, 200, "sign in on a local store");
-  const session = signIn.headers.getSetCookie().map((cookie) => cookie.split(";")[0]).join("; ");
-  await fetch(`${origin}/_emdash/admin`, { headers: { cookie: session } });
+  await until("/", () => true, "local store did not start");
+  const signIn = await request("/_emdash/api/setup/dev-bypass");
+  assert.equal(signIn.status, 200, "Local demo sign-in failed");
+  await request("/_emdash/admin", { headers: { cookie: cookies(signIn) } });
 });
 
 after(async () => {
   if (server && server.exitCode === null) {
     const stopped = new Promise((done) => server.once("exit", done));
     server.kill("SIGTERM");
-    await Promise.race([stopped, sleep(5_000).then(() => server.kill("SIGKILL"))]);
+    await Promise.race([stopped, sleep(5_000, null, { ref: false }).then(() => server.kill("SIGKILL"))]);
   }
   rmSync(data, { recursive: true, force: true });
 });
 
-test("the home page lists the products", async () => {
-  await until("/", (html) => html.includes(`href="${PRODUCT}"`));
+test("home links to the demo mug", async () => {
+  await until("/", html => html.includes(`href="${PRODUCT}"`), "missing link to the demo mug");
 });
 
-test("a product page sells the product, and the cart keeps it", async () => {
-  const page = await until(PRODUCT, (html) => html.includes('action="/cart/add"'));
-  assert.match(page, /<h1[^>]*>[^<]*Mug/);
-  const id = /name="id" value="([^"]+)"/.exec(page)?.[1];
-  assert.ok(id, "the form names the product");
+test("two mugs reach checkout and another shopper's cart stays empty", async () => {
+  const product = await until(PRODUCT, html => html.includes('action="/cart/add"'), "missing add-to-cart form");
+  assert.ok(/<h1[^>]*>[^<]*Mug/.test(product), "The mug page needs a product heading");
+  const id = /name="id" value="([^"]+)"/.exec(product)?.[1];
+  assert.ok(id, "The form needs a product ID");
 
-  const added = await fetch(`${origin}/cart/add`, {
+  const added = await request("/cart/add", {
     method: "POST",
-    redirect: "manual",
     headers: { origin, "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ id, quantity: "2" }),
   });
-  assert.equal(added.status, 303, await added.text());
-  const cookie = added.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
-  assert.match(cookie, /dk_cart=/);
+  assert.equal(added.status, 303, `Adding two mugs failed (HTTP ${added.status})`);
+  const cart = cookies(added);
+  assert.ok(cart.includes("dk_cart="), "Adding a product must start a cart");
+  const contents = await page("/cart", cart);
+  assert.ok(contents.includes("Ceramic Mug") && contents.includes('data-cart-count="2"'), "Expected two mugs in the cart");
+  const other = await page("/cart");
+  assert.ok(!other.includes("Ceramic Mug") && other.includes("data-guest-cart-empty"), "A new shopper needs an empty cart");
 
-  const cart = await (await fetch(`${origin}/cart`, { headers: { cookie } })).text();
-  assert.match(cart, /Ceramic Mug/);
-  const other = await (await fetch(`${origin}/cart`)).text();
-  assert.doesNotMatch(other, /Ceramic Mug/, "another shopper's cart stays empty");
+  const checkout = await page("/checkout", cart);
+  assert.ok(checkout.includes("Ceramic Mug") && checkout.includes("Quantity 2"), "Checkout must show both mugs");
+  assert.ok(checkout.includes('data-guest-checkout-admitted="false"'), "Checkout must stay closed without payment settings");
 });

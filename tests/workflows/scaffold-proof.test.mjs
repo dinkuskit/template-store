@@ -85,3 +85,42 @@ test("an unknown flag proves nothing", () => {
   assert.equal(status, 2);
   assert.match(stderr, /usage: /u);
 });
+
+test("the exported store verifies in order and keeps the maintainer suite separate", () => {
+  const store = JSON.parse(read("starter/package.json"));
+  const root = JSON.parse(read("package.json"));
+  assert.equal(store.scripts.verify, "pnpm run typecheck && pnpm run test && pnpm run build");
+  assert.equal(store.scripts.typecheck, "astro check");
+  assert.equal(store.scripts.test, "node --test tests/*.test.mjs");
+  assert.equal(store.scripts.build, "astro build");
+  assert.equal(root.scripts.verify, "bin/verify-web full");
+  assert.match(read("scripts/scaffold-proof.mjs"), /proof\.run\("verify", \["verify"\]\)/u);
+  assert.equal(read("starter/.nvmrc").trim(), read(".nvmrc").trim());
+  assert.equal(store.packageManager, root.packageManager);
+});
+
+test("the optional PR example only installs and verifies with pinned actions and read access", () => {
+  assert.equal(existsSync(resolve(repository, "starter/.github/workflows")), false);
+  const examples = [...read("starter/README.md").matchAll(/^```yaml\n([\s\S]+?)\n```$/gmu)];
+  assert.equal(examples.length, 1);
+  // Allow pin updates without accepting mutable refs, additional steps or workflow privileges.
+  const workflow = examples[0][1].replace(/@[a-f0-9]{40}$/gmu, "@pinned");
+  assert.equal(workflow, `name: Verify store
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@pinned
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@pinned
+        with:
+          node-version-file: .nvmrc
+      - uses: pnpm/action-setup@pinned
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm verify`);
+});
