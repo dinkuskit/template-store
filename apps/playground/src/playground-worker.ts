@@ -7,11 +7,13 @@ import {
   applyPlaygroundNoIndex,
   dropRewrittenBodyHeaders,
   injectPlaygroundExpiryNotice,
+  injectPlaygroundExpiryScript,
   injectPlaygroundNoIndex,
   injectPlaygroundStoreTag,
   isPlaygroundInitFailure,
   isUsablePlaygroundSession,
   playgroundSessionCreatedAt,
+  playgroundSessionExpiresAt,
   playgroundStoreTag,
   readPlaygroundSession,
   recoverFromPlaygroundInitFailure,
@@ -103,8 +105,12 @@ export default {
     const store = startedPlaygroundSession(headers) ?? (staleSession ? undefined : session);
     const started = store === undefined ? undefined : playgroundSessionCreatedAt(store);
     if (store && started !== undefined) {
-      html = injectPlaygroundStoreTag(html, await playgroundStoreTag(store), started);
+      const expiresAt = playgroundSessionExpiresAt(store, now);
+      html = injectPlaygroundStoreTag(html, await playgroundStoreTag(store), started, expiresAt);
       html = injectPlaygroundExpiryNotice(html, store, now);
+      if (expiresAt !== undefined) {
+        html = injectPlaygroundExpiryScript(html, { csp: headers.get("content-security-policy") });
+      }
     }
     dropRewrittenBodyHeaders(headers);
     return new Response(html, {

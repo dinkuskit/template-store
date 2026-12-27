@@ -212,6 +212,40 @@ export function injectPlaygroundExpiryNotice(html: string, token: string, now = 
   );
 }
 
+const EXPIRY_SCRIPT_ATTR = "data-playground-expiry-script";
+const EXPIRY_WARNING_SCRIPT = `(function(){var m=document.querySelector('meta[name="${PLAYGROUND_STORE_META}"]');var e=m?Number(m.getAttribute('data-expires')):NaN;if(!isFinite(e)||e<=0||!document.body)return;var W=${PLAYGROUND_WARNING_SECONDS * 1000},t=0;function clear(){if(t){clearTimeout(t);t=0;}}function ensure(){var el=document.querySelector('[data-playground-expiry-warning]');if(!el){el=document.createElement('div');el.className='ec-pg-expiry-warning';el.setAttribute('role','status');document.body.insertBefore(el,document.body.firstChild);}return el;}function update(){clear();var r=e-Date.now();if(r<=0){var end=ensure();if(end.getAttribute('data-playground-expiry-warning')!=='0'){end.setAttribute('data-playground-expiry-warning','0');end.textContent='This guest playground session has ended. Refresh to start a new playground.';}return;}if(r>W){t=setTimeout(update,Math.min(r-W,2147483647));return;}var min=Math.max(1,Math.ceil(r/60000));var el=ensure();if(el.getAttribute('data-playground-expiry-warning')!==String(min)){el.setAttribute('data-playground-expiry-warning',String(min));el.textContent='This guest playground resets in '+min+' min. Save or download your work before the session ends.';}var next=r-(min-1)*60000;t=setTimeout(update,Math.max(250,Math.min(next,2147483647)));}document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')update();});update();})();`;
+
+function inlineScriptAllowedByCsp(csp: string | null | undefined): boolean {
+  if (!csp) return true;
+  const directive =
+    csp.match(/(?:^|;)\s*script-src\s+([^;]*)/i)?.[1] ??
+    csp.match(/(?:^|;)\s*default-src\s+([^;]*)/i)?.[1];
+  if (!directive) return true;
+  return /'unsafe-inline'/i.test(directive) && !/'(?:nonce|sha(?:256|384|512))-/i.test(directive);
+}
+
+/**
+ * Schedules the expiry warning on already-open documents using the existing
+ * meta[data-expires] deadline so pages loaded before the 10-minute window
+ * still display and update the notice without a reload.
+ */
+export function injectPlaygroundExpiryScript(
+  html: string,
+  options: { csp?: string | null } = {},
+): string {
+  if (
+    !inlineScriptAllowedByCsp(options.csp) ||
+    html.includes(EXPIRY_SCRIPT_ATTR) ||
+    !html.includes("data-expires=")
+  ) {
+    return html;
+  }
+  return html.replace(
+    /<\/body>/i,
+    (close) => `<script ${EXPIRY_SCRIPT_ATTR}>${EXPIRY_WARNING_SCRIPT}</script>${close}`,
+  );
+}
+
 /** The same request without the playground session cookie. */
 export function withoutPlaygroundSession(request: Request): Request {
   const header = request.headers.get("cookie") ?? "";
