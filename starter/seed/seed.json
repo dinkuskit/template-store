@@ -40,7 +40,9 @@
               "store_hero",
               "home_opener",
               "rich_text",
-              "query_card"
+              "query_card",
+              "collapsible_section",
+              "spec_table"
             ],
             "maxItems": 50
           }
@@ -795,6 +797,11 @@
         {
           "version": 1,
           "fields": [
+            {
+              "slug": "heading",
+              "label": "Heading",
+              "type": "string"
+            },
             {
               "slug": "source",
               "label": "Source collection slug",

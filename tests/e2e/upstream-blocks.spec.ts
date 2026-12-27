@@ -9,7 +9,7 @@ import { armWelcomeObserver, dismissWelcome } from "./helpers/welcome";
 const proofRoot = resolve("runs/upstream-blocks-20260926/browser");
 const headers = { "X-EmDash-Request": "1" };
 const missingNativeType = "missing_local_renderer";
-const originalAllowedTypes = ["store_hero", "home_opener", "rich_text", "query_card"];
+const originalAllowedTypes = ["store_hero", "home_opener", "rich_text", "query_card", "collapsible_section", "spec_table"];
 
 async function welcome(admin: Page): Promise<void> {
   // Same home document as home-opener. The title input is entry data, not the

@@ -210,3 +210,46 @@ export async function ensureStorefrontCollectionSeo(db: unknown): Promise<void> 
     await registry.updateCollection(slug, { supports: [...collection.supports, "seo"] });
   }
 }
+
+/** Homepage section block types added to `pages.layout.validation.allowedTypes`; mirrors seed/seed.json. */
+export const HOMEPAGE_SECTION_ALLOWED_TYPES = ["collapsible_section", "spec_table"] as const;
+/** Optional section heading added to `query_card` v1; mirrors seed/seed.json. */
+export const QUERY_CARD_HEADING_FIELD = {
+  slug: "heading",
+  label: "Heading",
+  type: "string",
+} as const;
+
+/**
+ * Adds `collapsible_section` and `spec_table` to an older store's `pages.layout`
+ * allowed types and adds an optional `heading` field to `query_card` v1 so
+ * homepage section editing matches seed/seed.json. Existing custom block types,
+ * labels, and saved entries are preserved; re-running changes nothing.
+ */
+export async function ensureStorefrontHomepageSectionBlocks(db: unknown): Promise<void> {
+  const kyselyDb = db as Kysely<never>;
+  const blockTypes = new BlockTypeRegistry(kyselyDb as never);
+  for (const blockType of ADDED_PRODUCT_BLOCK_TYPES) {
+    await blockTypes.applySeedBlockType(blockType, "skip");
+  }
+  const queryCard = await blockTypes.getBlockType("query_card");
+  const queryCardV1 = queryCard?.versions.find((version) => version.version === 1);
+  if (queryCardV1 && !queryCardV1.fields.some((field) => field.slug === QUERY_CARD_HEADING_FIELD.slug)) {
+    await blockTypes.updateBlockType("query_card", {
+      expectedFingerprint: queryCardV1.fingerprint,
+      fields: [QUERY_CARD_HEADING_FIELD, ...queryCardV1.fields],
+    });
+  }
+  const registry = new SchemaRegistry(kyselyDb as never);
+  const layout = await registry.getField("pages", "layout");
+  if (!layout?.validation || !Array.isArray(layout.validation.allowedTypes)) return;
+  const currentAllowed = layout.validation.allowedTypes.filter((item): item is string => typeof item === "string");
+  const missing = HOMEPAGE_SECTION_ALLOWED_TYPES.filter((slug) => !currentAllowed.includes(slug));
+  if (missing.length === 0) return;
+  await registry.updateField("pages", "layout", {
+    validation: {
+      ...layout.validation,
+      allowedTypes: [...currentAllowed, ...missing],
+    },
+  });
+}

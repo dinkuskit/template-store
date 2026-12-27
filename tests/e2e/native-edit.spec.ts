@@ -27,7 +27,7 @@ test("native Edit opens the rendered entry and field while shoppers see no toolb
     const response = await page.goto(path);
     expect(response?.status()).toBe(200);
     await expect(page.getByRole("checkbox", { name: "Edit mode" })).toBeChecked();
-    if (name !== "duplicate" && name !== "short") {
+    if (name !== "duplicate" && name !== "short" && name !== "sections") {
       await expect(page.locator("main [data-emdash-ref] .emdash-inline-editor").first()).toBeVisible({ timeout: 90000 });
     }
     await page.screenshot({ path: `${proof}/${name}-edit.png`, animations: "disabled" });
@@ -94,6 +94,28 @@ test("native Edit opens the rendered entry and field while shoppers see no toolb
           await expect(heading).toHaveText("Same words");
           await click(heading, story, "layout");
         }
+        const multiLayout = [
+          { ...hero, _key: "hero-section", eyebrow: "Featured", headline: "Spring lineup", deck: "Durable everyday goods." },
+          { _type: "query_card", _version: 1, _key: "query-section", heading: "Latest notes", source: "pages", limit: 1 },
+          { _type: "collapsible_section", _version: 1, _key: "faq-section", heading: "Care instructions", open_by_default: true, content: copy("Machine wash cold.") },
+          { _type: "spec_table", _version: 1, _key: "specs-section", heading: "Materials", rows: [{ label: "Fabric", value: "Heavy cotton" }] },
+        ];
+        await publish(route(id), { ...data, layout: multiLayout });
+        await open("/", "sections");
+        await expect(page.locator('[data-canvas-block="hero-section"] [data-canvas-field="eyebrow"]')).toHaveText("Featured");
+        await expect(page.locator('[data-canvas-block="hero-section"] [data-canvas-field="headline"]')).toHaveText("Spring lineup");
+        await expect(page.locator('[data-canvas-block="hero-section"] [data-canvas-field="deck"]')).toHaveText("Durable everyday goods.");
+        await expect(page.locator('[data-canvas-block="query-section"] [data-canvas-field="heading"]')).toHaveText("Latest notes");
+        await expect(page.locator('[data-canvas-block="faq-section"] [data-canvas-field="heading"]')).toHaveText("Care instructions");
+        await expect(page.locator('[data-canvas-block="specs-section"] [data-canvas-field="heading"]')).toHaveText("Materials");
+        await expect(guest.locator('[data-canvas-block="hero-section"] [data-canvas-field="eyebrow"]')).toHaveText("Featured");
+        await expect(guest.locator('[data-canvas-block="hero-section"] [data-canvas-field="deck"]')).toHaveText("Durable everyday goods.");
+        await expect(guest.locator('[data-canvas-block="query-section"] [data-canvas-field="heading"]')).toHaveText("Latest notes");
+        await expect(guest.locator('[data-canvas-block="faq-section"] [data-canvas-field="heading"]')).toHaveText("Care instructions");
+        await expect(guest.locator('[data-canvas-block="specs-section"] [data-canvas-field="heading"]')).toHaveText("Materials");
+        await click(page.locator('[data-canvas-block="query-section"] [data-canvas-field="heading"]'), id, "layout");
+        await click(page.locator('[data-canvas-block="faq-section"] [data-canvas-field="heading"]'), id, "layout");
+        await click(page.locator('[data-canvas-block="specs-section"] [data-canvas-field="heading"]'), id, "layout");
         await publish(route(story), { title: "Story", layout: [], content: copy("A story.") });
         await open("/" + slug, "story");
         await click(page.locator("main h1"), story, "title");
