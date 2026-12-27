@@ -124,3 +124,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm verify`);
 });
+
+test("starter explains a retired profile without printing arbitrary server output", () => {
+  const env = { ...process.env, DINKUS_CATALOG_PROFILE: "native-development" };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, ["--test", "tests/storefront.test.mjs"], {
+    cwd: resolve(repository, "starter"), env, encoding: "utf8", timeout: 60_000,
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /Unset DINKUS_CATALOG_PROFILE/);
+  assert.doesNotMatch(result.stdout, /DINKUS_PAIRED_COMMERCE_DIR/);
+});

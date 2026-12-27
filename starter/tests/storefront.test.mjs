@@ -13,7 +13,15 @@ const astro = join(dirname(createRequire(import.meta.url).resolve("astro/package
 const data = mkdtempSync(join(tmpdir(), "store-smoke-"));
 const PRODUCT = "/products/demo-mug";
 
-let origin, server;
+let origin, server, tail = "";
+
+// Server output can contain private data. Only report recognized causes.
+function diagnose(reason) {
+  const issue = tail.includes("DINKUS_CATALOG_PROFILE=native-development is retired")
+    ? "Unset DINKUS_CATALOG_PROFILE. Native development is retired. Commerce uses its Registry build."
+    : tail.match(/\b(EADDRINUSE|EACCES|ENOSPC|ERR_MODULE_NOT_FOUND|SQLITE_BUSY|SyntaxError)\b/)?.[0] ?? "Check pnpm dev locally.";
+  return reason + " " + issue;
+}
 
 function freePort() {
   return new Promise((done, fail) => {
@@ -39,7 +47,7 @@ async function until(path, ready, reason) {
   const deadline = Date.now() + 90_000;
   let last;
   while (Date.now() < deadline) {
-    assert.equal(server.exitCode, null, "Local store stopped during setup");
+    if (server.exitCode != null || server.signalCode) assert.fail(diagnose("Local store stopped during setup."));
     try {
       const body = await page(path);
       if (ready(body)) return body;
@@ -49,7 +57,7 @@ async function until(path, ready, reason) {
     }
     await sleep(500);
   }
-  assert.fail(`${path} — ${reason} (${last})`);
+  assert.fail(diagnose(`${path} — ${reason} (${last})`));
 }
 
 before(async () => {
@@ -66,8 +74,9 @@ before(async () => {
       DINKUS_TEMPLATE_UPLOADS_DIR: join(data, "uploads"),
       EMDASH_SITE_URL: origin,
     },
-    stdio: "ignore",
+    stdio: ["ignore", "pipe", "pipe"],
   });
+  for (const stream of [server.stdout, server.stderr]) stream.on("data", chunk => { tail = (tail + chunk).slice(-4096); });
   await until("/", () => true, "local store did not start");
   const signIn = await request("/_emdash/api/setup/dev-bypass");
   assert.equal(signIn.status, 200, "Local demo sign-in failed");

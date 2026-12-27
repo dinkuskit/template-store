@@ -39,3 +39,17 @@ Worker and deployment dry runs stay in the maintainer suite.
   54.7 seconds for the install and 107.7 seconds for `pnpm verify` on this run.
 - The full candidate scaffold proof passed, including the Worker build and
   deployment dry runs. Installation used npm packages with Git disabled.
+
+## Review follow-up
+
+The results above cover the first candidate. Review found that losing the dev
+server output hid the reason a retired configuration stopped setup. Verification
+now keeps only the last 4 KiB of output and explains recognized startup errors
+without echoing arbitrary server text. All eight tests in
+`node --test tests/workflows/scaffold-proof.test.mjs` passed, including a real
+failed startup with `DINKUS_CATALOG_PROFILE=native-development`. The test
+requires the instruction to unset the option and checks that the original
+configuration message is withheld.
+
+As a separate control, removing the product heading from a disposable copy
+stopped verification before build. Restoring it passed all three phases.
