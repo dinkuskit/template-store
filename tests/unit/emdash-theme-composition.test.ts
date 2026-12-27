@@ -292,7 +292,8 @@ describe("EmDash composition primitives & seed contract", () => {
     }
   });
 
-  it("upgrades an on-disk non-demo SQLite store through starter/scripts/upgrade-storefront-search.ts and preserves merchant field exclusions across repeated runs", async () => {
+  // The cold SQLite upgrade starts two independent Node processes.
+  it("upgrades an on-disk non-demo SQLite store through starter/scripts/upgrade-storefront-search.ts and preserves merchant field exclusions across repeated runs", { timeout: 30_000 }, async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "dinkus-search-upgrade-"));
     const dbPath = join(tempDir, "content.db");
     const setupDb = new Kysely<never>({ dialect: createDialect({ url: dbPath }) });
