@@ -157,3 +157,41 @@ test("native Edit opens the rendered entry and field while shoppers see no toolb
     if (addedIntro) expect((await api.delete(fields + "/intro", { headers })).ok()).toBe(true);
   }
 });
+
+test("Publish in Edit mode sends a pending product rename to Commerce", async ({ page, context, browser, baseURL }, info) => {
+  test.setTimeout(150_000);
+  expect(new URL(baseURL!).hostname).toBe("127.0.0.1");
+  const api = page.request;
+  expect((await api.get("/_emdash/api/setup/dev-bypass")).ok()).toBe(true);
+  await context.addCookies([{ name: "emdash-edit-mode", value: "true", url: baseURL! }]);
+  const slug = "rename-" + info.project.name;
+  const { pageId, itemId } = await sellProduct(api, {
+    slug, sku: slug.toUpperCase(), regular: "18.00", title: "Porch cup", data: { description: "Stoneware." },
+  });
+  const path = "/_emdash/api/content/products/" + pageId;
+  const guest = await browser.newPage();
+  try {
+    // Save a title in Products, then finish the description on the storefront.
+    expect((await api.put(path, { headers, data: { data: { title: "Trail mug" } } })).ok()).toBe(true);
+    await page.goto("/products/" + slug);
+    const description = page.locator(".product-detail__description");
+    await description.click();
+    await expect(description).toHaveAttribute("data-emdash-editing", "");
+    await description.fill("Enamel finish.");
+    const saved = page.waitForResponse(r => r.request().method() === "PUT" && new URL(r.url()).pathname === path);
+    await description.press("Enter");
+    expect((await saved).ok()).toBe(true);
+    await guest.goto("/products/" + slug);
+    await expect(guest.locator("main h1")).toHaveText("Porch cup");
+    await expect(guest.locator(".product-detail__description")).toHaveText("Stoneware.");
+    await page.locator("#emdash-tb-publish").click();
+    await expect(page.locator("main h1")).toHaveText("Trail mug");
+    await guest.reload();
+    await expect(guest.locator("main h1")).toHaveText("Trail mug");
+    await expect(guest.locator(".product-detail__description")).toHaveText("Enamel finish.");
+    expect((await listCatalog(api)).find(item => item.catalogItemId === itemId)?.name).toBe("Trail mug");
+  } finally {
+    await guest.close();
+    await api.delete(path, { headers });
+  }
+});

@@ -261,11 +261,11 @@ it("cannot leak one buyer's page to another, even from a page that shows who is 
 
 describe("clearing pages after a change in Commerce", () => {
   const COMMERCE = "/_emdash/api/plugins/r_gshdrqaldna3r7sn/catalog";
-  let db: Kysely<never>, price: string, catalogReads: number;
+  let db: Kysely<never>, price: string, name: string, catalogReads: number;
   beforeEach(async () => {
     db = new Kysely<never>({ dialect: createDialect({ url: ":memory:" }) });
     await runMigrations(db as never);
-    price = "1800"; catalogReads = 0;
+    price = "1800"; name = "Camp mug"; catalogReads = 0;
   });
   afterEach(() => db.destroy());
 
@@ -273,7 +273,7 @@ describe("clearing pages after a change in Commerce", () => {
     db, getPluginRouteMeta: () => ({ public: true, methods: ["GET"] }),
     handlePublicPluginApiRoute: async () => {
       catalogReads += 1;
-      return { success: true, data: { products: [{ id: "mug", name: "Camp mug", sku: "MUG", price: { currency: "USD", minor: price }, availability: { status: "in-stock", sellable: true, listable: true } }] } };
+      return { success: true, data: { products: [{ id: "mug", name, sku: "MUG", price: { currency: "USD", minor: price }, availability: { status: "in-stock", sellable: true, listable: true } }] } };
     },
   });
   /** One admin request that has been answered; returns what was cleared once the work behind it is done. */
@@ -296,6 +296,10 @@ describe("clearing pages after a change in Commerce", () => {
     expect(await write({ path: "/_emdash/api/mcp" })).toEqual([]);
     price = "1800";
     expect(await write({ path: "/_emdash/api/content/products/01PAGE/publish" })).toEqual(everyPage);
+    name = "Trail mug";
+    const path = "/_emdash/api/visual-editing/content/products/01PAGE/publish";
+    expect(await write({ path })).toEqual(everyPage);
+    expect(await write({ path })).toEqual([]);
   });
 
   it("asks again when a purge failed", async () => {

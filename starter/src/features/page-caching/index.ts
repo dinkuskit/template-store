@@ -72,7 +72,7 @@ export function labelPageCaching(context: APIContext, response: Response, stagin
 /** The catalog as shoppers last saw it, in a few letters. */
 export const CATALOG_SHOWN_OPTION = "dinkus:catalog-shown";
 /** Where a signed-in person or their agent can change a price, stock or what is on sale. */
-const CATALOG_WRITE_PATH = /^\/_emdash\/api\/(?:plugins|mcp|content\/products)(?:\/|$)/u;
+const CATALOG_WRITE_PATH = /^\/_emdash\/api\/(?:plugins|mcp|(?:visual-editing\/)?content\/products)(?:\/|$)/u;
 
 /**
  * Clears the shared pages after a change in Commerce. EmDash does that for its own content, but Commerce tells no one
