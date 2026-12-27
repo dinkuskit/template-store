@@ -28,3 +28,16 @@ The native editor and storefront run without Canvas or Pi. The block and field
 attributes identify possible targets. Any editor must separately verify the
 saved revision, unique key, allowed field and current permissions. Publication
 in these tests affects only the disposable local fixture.
+
+## Fresh install and packaged starter
+
+Run `pnpm starter:export --check` to verify the archive independently of the
+repository overlay. The local export reproduced 200 files and 1,974,262
+unpacked bytes. The archive contains the native schema and both renderers.
+No separate block package or editor plugin is required.
+
+On the starter source at `4514313ecb46e8243901b163b6cc2aadcef4eaa5`,
+1,059 store tests, 320 workflow tests and all six targeted Chromium cases
+passed. The new instance uses `starter-store-hero`. The original instance
+uses `store-home-opener`. Neither string is a universal selector for a
+duplicated block. Read the unique key saved by EmDash for that instance.
