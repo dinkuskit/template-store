@@ -1,6 +1,6 @@
 # First-class page blocks and local upgrade
 
-This starter uses EmDash **1.0.1** first-class `blocks` for page-level
+This starter uses EmDash **1.8.0** first-class `blocks` for page-level
 composition. `pages.content` remains Portable Text and is not converted
 implicitly. The homepage prefers a non-empty `pages.layout`; otherwise it keeps
 rendering the existing Portable Text renderer, including local compatibility
@@ -10,12 +10,22 @@ independent of this choice.
 
 ## Page blocks
 
-The seed declares versioned `home_opener`, `rich_text`, and `query_card` block
-types, then adds optional `pages.layout`. The renderer map is local to this
-starter. A Home opener is a composite admin card; its headline, facts, and links
-are copied field values on the page, not a live library lookup. Add or duplicate
-another card to make an independent copy. Do not use `/section` as an insertion
-mechanism for a `blocks` field: EmDash sections remain a Portable Text feature.
+New stores start with **Store hero** in the Home page layout. Open Edit mode
+and select the hero to open the page layout in EmDash admin. Expand Store
+hero and edit **Headline**. The page title is a separate field. You can also
+start in Pages → Home. This works with Canvas and Pi disabled.
+
+Use Split for a side-by-side image and text on wide screens, Full bleed for a
+background image, or Compact for a smaller introduction. Without an image the
+starter keeps its illustrated background. A duplicated hero has its own key
+and content. Home opener remains available for existing layouts. Changing the
+starter does not convert existing Home openers or publish changes.
+
+EmDash owns the versioned `store_hero`, `home_opener`, `rich_text` and
+`query_card` blocks in `pages.layout`. The local Astro components render them.
+The two hero renderers mark the saved block key and headline for optional
+visual editing. These markers grant no write access. The `/section` command
+applies only to Portable Text.
 
 A Query Card accepts one source collection and a limit from 1 through 24. It
 queries only published records and renders title, text, image, and a safe link.
@@ -26,18 +36,19 @@ No filters, pagination, price, stock, or cart behavior is included. Old
 
 A fresh install seeds the first-class layout. An already-initialized database
 does not receive a new field or new seed content just because the source changes.
-EmDash 1.0.1 `seed --on-conflict=skip` creates the new versioned block types,
-but skips the existing Pages collection as a whole: it does **not** add the
-new `layout` field. Conversely, `--on-conflict=update` can update seeded page
-content, so do not run that on an operator-owned database. For an initialized
-local starter:
+EmDash 1.8.0 `seed --on-conflict=skip` registers Store hero and preserves
+the existing Pages collection, including its layout restrictions. Using
+`--on-conflict=update` can overwrite seeded page content. Leave that option off
+when upgrading a local starter with existing content.
 
 1. Stop the server and back up its SQLite database.
 2. Apply the seed with `--on-conflict=skip` to register the versioned block
 types without changing existing entries.
-3. In EmDash Admin → Content Types → Pages, add an optional field with slug
-`layout`, type Blocks, and allowed types `home_opener`, `rich_text`, and
-`query_card` (maximum 50 blocks). Save the schema.
+3. In EmDash Admin → Content Types → Pages, check the optional `layout`
+field. For an existing layout, add `store_hero` to the allowed types and
+retain the others. If missing, add a Blocks field with slug `layout` and
+allow `store_hero`, `home_opener`, `rich_text` and `query_card` (maximum
+50 blocks). Save the schema.
 4. Run the migration tool in preview mode; review the proposed output before
 using its guarded `--apply` mode.
 

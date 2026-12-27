@@ -73,9 +73,9 @@ describe("A2 — Pigment Drift product illustrations & living hero/card ink-wash
     }
   });
 
-  it("wires the living Pigment Drift SVG wash in HomeOpener.astro and hover response in ProductMedia.astro", () => {
+  it("wires the living Pigment Drift SVG wash in StoreHero.astro and hover response in ProductMedia.astro", () => {
     const homeOpener = readFileSync(
-      resolve("starter/src/features/store-shell/blocks/HomeOpener.astro"),
+      resolve("starter/src/features/store-shell/blocks/StoreHero.astro"),
       "utf8",
     );
     expect(homeOpener).toContain('class="home-opener__pigment-wash"');

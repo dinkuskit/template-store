@@ -68,7 +68,7 @@ if (!catalogUnavailable && checkoutAvailable && !pageError && !productCollection
     <main id="main-content" tabindex="-1">
       {
         layout?.length ? (
-          <div class="cms-composition" data-cms-composition data-layout="blocks">
+          <div class="cms-composition" data-cms-composition data-layout="blocks" {...page?.edit.layout}>
             <Blocks
               value={layout}
               components={pageLayoutComponents}

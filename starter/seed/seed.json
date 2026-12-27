@@ -37,6 +37,7 @@
           "type": "blocks",
           "validation": {
             "allowedTypes": [
+              "store_hero",
               "home_opener",
               "rich_text",
               "query_card"
@@ -406,9 +407,13 @@
           ],
           "layout": [
             {
-              "_type": "home_opener",
+              "_type": "store_hero",
               "_version": 1,
-              "_key": "store-home-opener",
+              "_key": "starter-store-hero",
+              "layout": "split",
+              "overlay_strength": "medium",
+              "image_fit": "contain",
+              "image_focal": "center",
               "eyebrow": "A classic merch catalog",
               "headline": "Everyday essentials, clearly presented",
               "deck": "Browse products published in Commerce. Prices and availability come from there.",
@@ -639,6 +644,60 @@
     ]
   },
   "blockTypes": [
+    {
+      "slug": "store_hero",
+      "label": "Store hero",
+      "category": "Layout",
+      "currentVersion": 1,
+      "versions": [
+        {
+          "version": 1,
+          "fields": [
+            {"slug": "layout", "label": "Hero layout", "type": "select",
+             "defaultValue": "split", "validation": {"options": ["split", "full_bleed", "compact"]}},
+            {"slug": "overlay_strength", "label": "Image overlay", "type": "select",
+             "defaultValue": "medium", "validation": {"options": ["none", "light", "medium", "dark"]}},
+            {"slug": "image_fit", "label": "Image fit", "type": "select",
+             "defaultValue": "contain", "validation": {"options": ["contain", "cover"]}},
+            {"slug": "image_focal", "label": "Image focus", "type": "select",
+             "defaultValue": "center", "validation": {"options": ["center", "top", "bottom"]}},
+            {"slug": "image", "label": "Image", "type": "image"},
+            {"slug": "image_alt", "label": "Image description", "type": "string"},
+            {"slug": "eyebrow", "label": "Eyebrow", "type": "string"},
+            {"slug": "headline", "label": "Headline", "type": "string", "required": true},
+            {"slug": "deck", "label": "Introduction", "type": "text"},
+            {"slug": "primary_label", "label": "Primary link label", "type": "string"},
+            {"slug": "primary_href", "label": "Primary link URL", "type": "string"},
+            {"slug": "secondary_label", "label": "Secondary link label", "type": "string"},
+            {"slug": "secondary_href", "label": "Secondary link URL", "type": "string"},
+            {"slug": "tertiary_label", "label": "Third link label", "type": "string"},
+            {"slug": "tertiary_href", "label": "Third link URL", "type": "string"},
+            {
+              "slug": "facts",
+              "label": "Facts",
+              "type": "repeater",
+              "validation": {
+                "subFields": [
+                  {
+                    "slug": "label",
+                    "label": "Label",
+                    "type": "string",
+                    "required": true
+                  },
+                  {
+                    "slug": "value",
+                    "label": "Value",
+                    "type": "string",
+                    "required": true
+                  }
+                ]
+              }
+            },
+            {"slug": "featured_caption", "label": "Image caption", "type": "string"}
+          ]
+        }
+      ]
+    },
     {
       "slug": "home_opener",
       "label": "Home opener",
