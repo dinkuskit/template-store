@@ -465,6 +465,35 @@ describe("a page whose product Commerce holds", () => {
     expect(rt.calls).toEqual([]);
   });
 
+  it.each(["unpublish", "trash"])("checks the seed page's real link before %s, never withdrawing a demonstration id", async (action) => {
+    const change = (rt: ReturnType<typeof runtime>) => action === "trash"
+      ? input("DELETE", "/_emdash/api/content/products/01PAGE", rt)
+      : input("POST", "/_emdash/api/content/products/01PAGE/unpublish", rt);
+    const preview = (product: string | null) => linked({ "01PAGE": product }, {}, "boxy-tee-preview");
+    const empty = preview(null);
+    const cms = vi.fn(done);
+    expect((await withProductOnSale(change(empty), cms)).status).toBe(200);
+    expect(empty.lookups).toEqual([{ body: { op: "get", entryId: "01PAGE" }, user }]);
+    expect(empty.calls).toEqual([]);
+    expect(cms).toHaveBeenCalledOnce();
+
+    const priced = preview("item-1");
+    expect((await withProductOnSale(change(priced), done)).status).toBe(200);
+    expect(priced.calls.map((call) => call.body)).toEqual([
+      { entryId: "01PAGE", onSale: false },
+      { entryId: "01PAGE", onSale: false },
+    ]);
+
+    const malformed = preview(null);
+    malformed.commerce.mockResolvedValueOnce({ success: true, data: { product: {} } } as never);
+    for (const unknown of [preview("down"), malformed]) {
+      const blocked = vi.fn(done);
+      expect((await withProductOnSale(change(unknown), blocked)).status).toBe(503);
+      expect(blocked).not.toHaveBeenCalled();
+      expect(unknown.calls).toEqual([]);
+    }
+  });
+
   it("sells the seed's demonstration pages by their slug", async () => {
     const rt = linked({ "01PAGE": null }, {}, "everyday-tee");
     expect((await withProductOnSale(input("POST", "/_emdash/api/content/products/01PAGE/publish", rt), done)).status).toBe(200);
