@@ -327,9 +327,10 @@ and
 version of Node.
 `pnpm starter:export --check` packs it twice and compares.
 
-`pnpm scaffold:proof` unpacks that archive outside this repository, where no GitHub token and no `git` works, and does
-what a merchant does: install from npm (`pnpm install --frozen-lockfile`), check, build, test, open the shop, a product
-and the cart, and try a deploy without one. It fails when the archive holds something that isn't the merchant's, is
+`pnpm scaffold:proof` unpacks that archive outside this repository with Git disabled and no GitHub token. It runs
+`pnpm install --frozen-lockfile`, visits the shop, product and cart, runs the [store's own `pnpm verify`](starter/README.md#verify)
+and checks deployment in dry-run mode. Root `pnpm verify` still runs the full maintainer suite.
+The proof fails when the archive holds something that isn't the merchant's, is
 missing a lockfile entry, or outgrows its budget (`scripts/lib/starter-budget.mjs`). CI requires it (`--release-gate`
 runs the same npm-only frozen-lockfile proof).
 

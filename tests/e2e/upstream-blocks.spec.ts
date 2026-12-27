@@ -390,6 +390,12 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
     await expect(nativeEditor).toHaveURL(/\/_emdash\/admin\/content\/pages\/[^/?]+\?field=layout/);
     await nativeEditor.close();
 
+    // Opening Edit mode must leave the layout intact. The server can close an
+    // idle socket during the popup. Only this read may retry a connection reset.
+    const afterEdit = await admin.request.get(`/_emdash/api/content/pages/${item.id}`, { maxRetries: 1 });
+    expect(afterEdit.ok()).toBe(true);
+    expect((await afterEdit.json()).data.item.data.layout).toEqual(nativeBeforeEdit.layout);
+
     const fallbackHome = await saveAndPublish(admin, item.id, { ...original, content: legacyWithQuery, layout: [] });
     expect((fallbackHome.content as Array<Record<string, unknown>>).filter((block) => block._type === "dinkus.fact-rail")).toHaveLength(2);
     await page.goto("/");

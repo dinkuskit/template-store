@@ -3,7 +3,7 @@
 /**
  * Proves that what a merchant gets is a store of its own. It packs starter/ from the commit that is checked out, checks
  * the archive and its size, unpacks it outside every repository, and does there what a merchant does: install, open the
- * shop, a product and the cart, type-check, build, test, and try a deploy without one. There is no GitHub token, `git`
+ * shop, a product and the cart, type-check, test, build, and try a deploy without one. There is no GitHub token, `git`
  * only logs and fails, and pnpm starts with an empty store.
  *
  * Usage: node scripts/scaffold-proof.mjs [--release-gate] [--keep]
@@ -244,9 +244,7 @@ async function main() {
     const installed = JSON.parse(readFileSync(join(store, "node_modules", HOST, "package.json"), "utf8"));
     if (`^${installed.version}` !== pkg.dependencies[HOST] && installed.version !== pkg.dependencies[HOST]) throw new Error(`${HOST} ${installed.version} is installed; package.json asks for ${pkg.dependencies[HOST]}`);
     await proof.shop(scaffolded);
-    proof.run("typecheck", ["typecheck"]);
-    proof.run("build", ["build"]);
-    proof.run("test", ["test"]);
+    proof.run("verify", ["verify"]);
 
     // 3. The deploy command, up to where it would change something. Wrangler's answers are the deploy tests' own.
     const account = join(folder, "account.json");
