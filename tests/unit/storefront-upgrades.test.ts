@@ -115,6 +115,27 @@ describe("storefront upgrades a store runs on its own", () => {
     expect(await staging()).toBe("false");
   });
 
+  it("allows the new homepage sections without editing a merchant's active Query card v2", async () => {
+    const blocks = new BlockTypeRegistry(db as never);
+    const v1 = (await blocks.getBlockType("query_card"))!.versions[0]!;
+    await blocks.updateBlockType("query_card", {
+      expectedFingerprint: v1.fingerprint,
+      fields: [...v1.fields, { slug: "section_name", label: "Section name", type: "string", required: true }],
+      breaking: true,
+    });
+    const custom = await blocks.activateVersion("query_card", 2, v1.fingerprint);
+
+    expect(await upgradeStorefront(db)).toEqual(ALL);
+    expect(await recorded()).toEqual(ALL);
+    const layout = await new SchemaRegistry(db as never).getField("pages", "layout");
+    expect(layout?.validation?.allowedTypes).toEqual(
+      expect.arrayContaining(["query_card", "collapsible_section", "spec_table"]),
+    );
+    expect(await blocks.getBlockType("query_card")).toEqual(custom);
+    expect(await upgradeStorefront(db, { all: true })).toEqual(ALL);
+    expect(await blocks.getBlockType("query_card")).toEqual(custom);
+  });
+
   it("stops at a failed step without recording it, and the next run starts from that step", async () => {
     const order: string[] = [];
     let fail = true;

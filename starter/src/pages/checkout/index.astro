@@ -5,6 +5,7 @@ import { GuestCheckout } from "../../features/guest-cart/ui.ts";
 import { acquireCheckoutAdmission, continueServerCheckout, leaveReplacedCart, startServerCheckout } from "../../features/guest-cart/host-checkout.js";
 import { loadStoreSiteTitle, readStorefrontProfile } from "../../features/store-shell/index.js";
 import TestCheckoutNotice from "../../features/guest-cart/TestCheckoutNotice.astro";
+import { checkoutIsOpen } from "../../features/store-host/index.js";
 import { storeServices } from "../../features/store-host/services.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { loadGuestCheckoutSsrData, loadServerCartPage, reviewError } from "../../features/guest-cart/server-view.js";
@@ -24,10 +25,12 @@ const shipping = demoCheckout?.shipping ?? null;
 const shippingMode = shipping?.mode === "flat" || shipping?.mode === "free" ? shipping.mode : null;
 const shippingMinor = shipping?.amount?.minor ?? null;
 const cartContext = { locals: Astro.locals, request: Astro.request, url: Astro.url, cookies: Astro.cookies };
+// Bind the account before Commerce includes shipping in the cart review. Admission reuses this cached check.
+const ready = isDemoStore || await checkoutIsOpen().catch(() => false);
 const ssr = await loadGuestCheckoutSsrData({
   cartContext,
   couponsOff: COUPONS_OFF,
-  loadAdmission: () => acquireCheckoutAdmission(cartContext).catch(() => null),
+  loadAdmission: async () => ready ? acquireCheckoutAdmission(cartContext).catch(() => null) : null,
   loadCouponBox: () => couponBoxOn(isDemoStore),
 });
 const { checkoutAdmission, admitted, contactRequirements } = ssr;

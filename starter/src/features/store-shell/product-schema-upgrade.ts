@@ -221,10 +221,9 @@ export const QUERY_CARD_HEADING_FIELD = {
 } as const;
 
 /**
- * Adds `collapsible_section` and `spec_table` to an older store's `pages.layout`
- * allowed types and adds an optional `heading` field to `query_card` v1 so
- * homepage section editing matches seed/seed.json. Existing custom block types,
- * labels, and saved entries are preserved; re-running changes nothing.
+ * Allow `collapsible_section` and `spec_table` in `pages.layout`. EmDash only
+ * edits the active version, so add `heading` only while `query_card` v1 is
+ * active. Keep custom types, labels and saved entries intact on every run.
  */
 export async function ensureStorefrontHomepageSectionBlocks(db: unknown): Promise<void> {
   const kyselyDb = db as Kysely<never>;
@@ -233,7 +232,7 @@ export async function ensureStorefrontHomepageSectionBlocks(db: unknown): Promis
     await blockTypes.applySeedBlockType(blockType, "skip");
   }
   const queryCard = await blockTypes.getBlockType("query_card");
-  const queryCardV1 = queryCard?.versions.find((version) => version.version === 1);
+  const queryCardV1 = queryCard?.versions.find((version) => version.active && version.version === 1);
   if (queryCardV1 && !queryCardV1.fields.some((field) => field.slug === QUERY_CARD_HEADING_FIELD.slug)) {
     await blockTypes.updateBlockType("query_card", {
       expectedFingerprint: queryCardV1.fingerprint,

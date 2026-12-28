@@ -48,12 +48,24 @@ function input(method: string, path: string, rt: ReturnType<typeof runtime>, cal
 describe("product page publish check tells Commerce", () => {
   it("recognizes only products-page publish, unpublish and trash requests", () => {
     expect(productPageChange("POST", "/_emdash/api/content/products/01PAGE/publish")).toEqual({ entryId: "01PAGE", action: "publish" });
+    expect(productPageChange("POST", "/_emdash/api/visual-editing/content/products/01PAGE/publish")).toEqual({ entryId: "01PAGE", action: "publish" });
+    expect(productPageChange("POST", "/_emdash/api/visual-editing/content/pages/01PAGE/publish")).toBeNull();
+    expect(productPageChange("POST", "/_emdash/api/visual-editing/content/products/01PAGE/unpublish")).toBeNull();
+    expect(productPageChange("DELETE", "/_emdash/api/visual-editing/content/products/01PAGE")).toBeNull();
     expect(productPageChange("POST", "/_emdash/api/content/products/01PAGE/unpublish")).toEqual({ entryId: "01PAGE", action: "unpublish" });
     expect(productPageChange("DELETE", "/_emdash/api/content/products/01PAGE")).toEqual({ entryId: "01PAGE", action: "trash" });
     expect(productPageChange("PUT", "/_emdash/api/content/products/01PAGE")).toBeNull();
     expect(productPageChange("POST", "/_emdash/api/content/pages/01PAGE/publish")).toBeNull();
     expect(productPageChange("POST", "/_emdash/api/content/products/01PAGE/schedule")).toBeNull();
     expect(productPageChange("POST", "/_emdash/api/content/products/%E0%A4%A/publish")).toBeNull();
+  });
+
+  it("does not write to Commerce when EmDash refuses Publish in Edit mode", async () => {
+    const rt = runtime({ sells: "item-1" });
+    const denied = new Response(null, { status: 403 });
+    const route = "/_emdash/api/visual-editing/content/products/01PAGE/publish";
+    expect(await withProductOnSale(input("POST", route, rt), async () => denied)).toBe(denied);
+    expect(rt.calls).toEqual([]);
   });
 
   it("puts the product on sale after a successful publish, as the person who published", async () => {
