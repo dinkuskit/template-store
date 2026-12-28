@@ -10,6 +10,8 @@ export const pageLayoutComponents = {
   home_opener: HomeOpener,
   rich_text: RichText,
   query_card: QueryCard,
+  collapsible_section: CollapsibleSection,
+  spec_table: SpecTable,
 };
 
 /** Sections under a product's buy box (template-rich-product-page-20261027). */

@@ -34,7 +34,7 @@ describe("playground store tag", () => {
   it("puts the tag and session start in the page head", () => {
     expect(WORKER_STORE_META).toBe("dinkus-playground-store");
     expect(injectPlaygroundStoreTag('<html><head lang="en"><title>x</title></head></html>', "abc", 1792712082000))
-      .toBe('<html><head lang="en"><meta name="dinkus-playground-store" content="abc" data-started="1792712082000" /><title>x</title></head></html>');
+      .toBe('<html><head lang="en"><meta name="dinkus-playground-store" content="abc" data-started="1792712082000" data-expires="1792715682000" /><title>x</title></head></html>');
   });
 });
 

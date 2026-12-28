@@ -9,9 +9,15 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { storeCloudflareEmail, storeEmailFrom } from "../../starter/src/features/store-email/sender.mjs";
 
 const sent = [];
-globalThis.__storeEmailEnv = { EMAIL: { async send(message) { sent.push(message); return { messageId: "m-" + sent.length }; } } };
+globalThis.__storeEmailEnv = { EMAIL: { async send(message) {
+  // Workers requires both fields for an EmailAddress object. Local send_email accepts a missing name.
+  if (typeof message.from === "object" && typeof message.from.name !== "string") throw new TypeError("EmailAddress.name is required");
+  sent.push(message);
+  return { messageId: "m-" + sent.length };
+} } };
 registerHooks({
   resolve: (specifier, context, next) => {
     if (specifier === "virtual:emdash/build") return { url: "data:text/javascript,export const devServer = false;", shortCircuit: true };
@@ -36,7 +42,7 @@ test("EmDash picks the store's Cloudflare sender, sends order email through it a
   try {
     const runtime = await EmDashRuntime.create({
       config: { database: { entrypoint: `store-email-${crypto.randomUUID()}`, type: "sqlite", config: { url } } },
-      plugins: [createPlugin({ from: "orders@shop.example.test" })],
+      plugins: [createPlugin(storeCloudflareEmail(storeEmailFrom({}, "https://shop.example.test")).options)],
       createDialect: () => createDialect({ url }), createStorage: null, createScheduler: null, sandboxEnabled: false, sandboxedPluginEntries: [],
     });
     assert.equal(runtime.email.isAvailable(), true, "a sender is picked with nothing set up");
@@ -47,7 +53,7 @@ test("EmDash picks the store's Cloudflare sender, sends order email through it a
     await runtime.email.send(message("Order #1042 confirmed. View your order: https://shop.example.test/track-order"), "dinkus-email");
     await runtime.email.send(message("Your order has shipped: USPS 9400 1000 0000 0000 0000 00"), "dinkus-email");
     assert.equal(sent.length, 2);
-    assert.deepEqual(sent[0].from, { email: "orders@shop.example.test" });
+    assert.deepEqual(sent[0].from, { email: "orders@shop.example.test", name: "shop.example.test" });
 
     const cartLink = "https://shop.example.test/cart/c/cap-1?key=abc123";
     await assert.rejects(runtime.email.send(message(`Your cart is saved: ${cartLink}\n\nTo stop cart emails: ${cartLink}&stop=1`), "dinkus-email"),

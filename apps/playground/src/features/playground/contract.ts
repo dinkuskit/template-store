@@ -10,6 +10,7 @@ export function playgroundSession({ cookies }: { cookies: { get(name: string): {
 /** Matches PLAYGROUND_STORE_META in src/features/guest-cart/storage.ts. */
 export const PLAYGROUND_STORE_META = "dinkus-playground-store";
 export const PLAYGROUND_TTL_SECONDS = 60 * 60;
+export const PLAYGROUND_WARNING_SECONDS = 10 * 60;
 export const PLAYGROUND_ADMIN_ID = "playground-admin";
 export const PLAYGROUND_CREATION_LIMITER_BINDING = "PLAYGROUND_CREATION_LIMITER";
 export const PLAYGROUND_GLOBAL_LIMITER_BINDING = "PLAYGROUND_GLOBAL_LIMITER";
@@ -134,6 +135,18 @@ export function playgroundSessionExpiresAt(token: string, now = Date.now()): num
 }
 
 /**
+ * Minutes remaining in a usable ULID session when inside the early-warning
+ * window, or undefined when invalid, expired, or beyond the warning threshold.
+ */
+export function playgroundSessionWarningMinutes(token: string, now = Date.now()): number | undefined {
+  const expiresAt = playgroundSessionExpiresAt(token, now);
+  if (expiresAt === undefined) return undefined;
+  const remainingMs = expiresAt - now;
+  if (remainingMs > PLAYGROUND_WARNING_SECONDS * 1000) return undefined;
+  return Math.max(1, Math.ceil(remainingMs / 60_000));
+}
+
+/**
  * EmDash mints the session as a ULID and its Durable Object drops every table
  * when the TTL alarm fires. A token that is not a ULID, or whose store has
  * outlived the TTL, cannot point at a usable store, so it must start over.
@@ -174,11 +187,62 @@ export async function playgroundStoreTag(sessionToken: string): Promise<string> 
   return [...new Uint8Array(digest).slice(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** Tags the page with its store and when that store's session started, so the cart can tell newer from older. */
-export function injectPlaygroundStoreTag(html: string, tag: string, started: number): string {
+/** Tags the page with its store and session start/expiry, so the cart can tell newer from older. */
+export function injectPlaygroundStoreTag(
+  html: string,
+  tag: string,
+  started: number,
+  expiresAt = started + PLAYGROUND_TTL_SECONDS * 1000,
+): string {
   return html.replace(
     /<head(\s[^>]*)?>/i,
-    (head) => `${head}<meta name="${PLAYGROUND_STORE_META}" content="${tag}" data-started="${started}" />`,
+    (head) =>
+      `${head}<meta name="${PLAYGROUND_STORE_META}" content="${tag}" data-started="${started}" data-expires="${expiresAt}" />`,
+  );
+}
+
+/** Injects an accessible status notice when a guest playground session nears its TTL. */
+export function injectPlaygroundExpiryNotice(html: string, token: string, now = Date.now()): string {
+  const minutes = playgroundSessionWarningMinutes(token, now);
+  if (minutes === undefined || html.includes("data-playground-expiry-warning")) return html;
+  return html.replace(
+    /<body(\s[^>]*)?>/i,
+    (body) =>
+      `${body}<div class="ec-pg-expiry-warning" role="status" data-playground-expiry-warning="${minutes}">This guest playground resets in ${minutes} min. Save or download your work before the session ends.</div>`,
+  );
+}
+
+const EXPIRY_SCRIPT_ATTR = "data-playground-expiry-script";
+const EXPIRY_WARNING_SCRIPT = `(function(){var m=document.querySelector('meta[name="${PLAYGROUND_STORE_META}"]');var e=m?Number(m.getAttribute('data-expires')):NaN;if(!isFinite(e)||e<=0||!document.body)return;var W=${PLAYGROUND_WARNING_SECONDS * 1000},t=0;function clear(){if(t){clearTimeout(t);t=0;}}function ensure(){var el=document.querySelector('[data-playground-expiry-warning]');if(!el){el=document.createElement('div');el.className='ec-pg-expiry-warning';el.setAttribute('role','status');document.body.insertBefore(el,document.body.firstChild);}return el;}function update(){clear();var r=e-Date.now();if(r<=0){var end=ensure();if(end.getAttribute('data-playground-expiry-warning')!=='0'){end.setAttribute('data-playground-expiry-warning','0');end.textContent='This guest playground session has ended. Refresh to start a new playground.';}return;}if(r>W){t=setTimeout(update,Math.min(r-W,2147483647));return;}var min=Math.max(1,Math.ceil(r/60000));var el=ensure();if(el.getAttribute('data-playground-expiry-warning')!==String(min)){el.setAttribute('data-playground-expiry-warning',String(min));el.textContent='This guest playground resets in '+min+' min. Save or download your work before the session ends.';}var next=r-(min-1)*60000;t=setTimeout(update,Math.max(250,Math.min(next,2147483647)));}document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')update();});update();})();`;
+
+function inlineScriptAllowedByCsp(csp: string | null | undefined): boolean {
+  if (!csp) return true;
+  const directive =
+    csp.match(/(?:^|;)\s*script-src\s+([^;]*)/i)?.[1] ??
+    csp.match(/(?:^|;)\s*default-src\s+([^;]*)/i)?.[1];
+  if (!directive) return true;
+  return /'unsafe-inline'/i.test(directive) && !/'(?:nonce|sha(?:256|384|512))-/i.test(directive);
+}
+
+/**
+ * Schedules the expiry warning on already-open documents using the existing
+ * meta[data-expires] deadline so pages loaded before the 10-minute window
+ * still display and update the notice without a reload.
+ */
+export function injectPlaygroundExpiryScript(
+  html: string,
+  options: { csp?: string | null } = {},
+): string {
+  if (
+    !inlineScriptAllowedByCsp(options.csp) ||
+    html.includes(EXPIRY_SCRIPT_ATTR) ||
+    !html.includes("data-expires=")
+  ) {
+    return html;
+  }
+  return html.replace(
+    /<\/body>/i,
+    (close) => `<script ${EXPIRY_SCRIPT_ATTR}>${EXPIRY_WARNING_SCRIPT}</script>${close}`,
   );
 }
 

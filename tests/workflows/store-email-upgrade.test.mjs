@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import tls from "node:tls";
+import { storeCloudflareEmail } from "../../starter/src/features/store-email/sender.mjs";
 
 const cloudflare = [];
 globalThis.__storeEmailEnv = { EMAIL: { async send(message) { cloudflare.push(message); return { messageId: "m-" + cloudflare.length }; } } };
@@ -103,7 +104,7 @@ test("a store that already sends through SMTP keeps its sender, login and cart e
     try { await before.db.destroy(); } catch {}
 
     // After: the same database under this template, which adds the store's Cloudflare sender.
-    const after = await runtimeWith([createPlugin({ from: "orders@shop.example.test" })]);
+    const after = await runtimeWith([createPlugin(storeCloudflareEmail("orders@shop.example.test").options)]);
     const picked = after.email.pipeline.getExclusiveSelection("email:deliver");
     assert.equal(picked, "emdash-builtin-smtp", "the owner's SMTP pick is kept, not replaced by cloudflare-email");
     const shown = await settings(after, "GET");

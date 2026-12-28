@@ -98,7 +98,7 @@ test("production built server renders registered missing native and nested Porta
       data: {
         validation: {
           ...(layout?.validation ?? {}),
-          allowedTypes: ["store_hero", "home_opener", "rich_text", "query_card", missingNativeType],
+          allowedTypes: ["store_hero", "home_opener", "rich_text", "query_card", "collapsible_section", "spec_table", missingNativeType],
           maxItems: 50,
         },
       },
