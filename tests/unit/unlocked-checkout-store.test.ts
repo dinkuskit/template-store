@@ -21,8 +21,10 @@ import {
   CHECKOUT_CONFLICT_STATUS,
   CHECKOUT_ERROR_PRECEDENCE,
   cancelServerCheckout,
+  conflictJsonResponse,
   loadPayPage,
   pickCheckoutConflict,
+  resolvePayPageMode,
   startServerCheckout,
   submitAcceptUiPayment,
 } from "../../starter/src/features/guest-cart/host-checkout.js";
@@ -280,5 +282,60 @@ describe("Wave 3 unlocked checkout & AcceptUI.js (D1-D4, D7, D11-D12, D16)", () 
     const msg = cartErrorText("CHECKOUT_FROZEN");
     expect(msg).toMatch(/Finish paying/i);
     expect(msg).toMatch(/expire/i);
+  });
+
+  it("preserves Retry-After and earliestVerificationAt on conflictJsonResponse", async () => {
+    const res503 = conflictJsonResponse({
+      httpStatus: 503,
+      code: "PROVIDER_UNAVAILABLE",
+      attemptId: "att_1",
+      cartVersion: "v2",
+      retryAfterSeconds: 7,
+      earliestVerificationAt: "2026-12-28T16:17:00.000Z",
+      retryGuidance: "Wait a moment.",
+    });
+    expect(res503.status).toBe(503);
+    expect(res503.headers.get("Cache-Control")).toBe("no-store");
+    expect(res503.headers.get("Retry-After")).toBe("7");
+    expect(await res503.json()).toEqual({
+      ok: false,
+      code: "PROVIDER_UNAVAILABLE",
+      attemptId: "att_1",
+      cartVersion: "v2",
+      earliestVerificationAt: "2026-12-28T16:17:00.000Z",
+      retryGuidance: "Wait a moment.",
+    });
+
+    const res409 = conflictJsonResponse({
+      httpStatus: 409,
+      code: "PAYMENT_HELD",
+      attemptId: "att_1",
+      cartVersion: "v2",
+      retryAfterSeconds: 10,
+      earliestVerificationAt: "2026-12-28T16:17:00.000Z",
+      retryGuidance: "Held.",
+    });
+    expect(res409.status).toBe(409);
+    expect(res409.headers.get("Retry-After")).toBeNull();
+    expect(await res409.json()).toMatchObject({ earliestVerificationAt: "2026-12-28T16:17:00.000Z" });
+  });
+
+  it("keeps failed payment POSTs on the error view instead of redirecting through loadPayPage location", () => {
+    const err = { code: "PROVIDER_UNAVAILABLE" };
+    expect(resolvePayPageMode(err, null)).toEqual({ kind: "error" });
+    expect(resolvePayPageMode(err, { location: "/checkout/success" })).toEqual({ kind: "error" });
+    expect(resolvePayPageMode(err, { form: { action: "https://test.authorize.net/payment/payment", origin: "https://test.authorize.net", token: "tok" } })).toEqual({ kind: "error" });
+    expect(resolvePayPageMode(null, { location: "/checkout/success" })).toEqual({ kind: "redirect", location: "/checkout/success" });
+    expect(resolvePayPageMode(null, { form: { action: "https://test.authorize.net/payment/payment", origin: "https://test.authorize.net", token: "tok" } }).kind).toBe("form");
+    const acceptUi = {
+      attemptId: "att_1",
+      mode: "test" as const,
+      apiLoginId: "login",
+      clientKey: "key",
+      scriptUrl: ACCEPT_UI_SCRIPTS.test,
+      scriptOrigin: "https://jstest.authorize.net",
+      connectOrigin: "https://apitest.authorize.net",
+    };
+    expect(resolvePayPageMode({ code: "CARD_DECLINED" }, { acceptUi })).toEqual({ kind: "accept_ui", acceptUi });
   });
 });

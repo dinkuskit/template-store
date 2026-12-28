@@ -338,6 +338,40 @@ export type PayPage =
   | Readonly<{ form: Readonly<{ action: string; origin: string; token: string }> }>
   | Readonly<{ location: string }>;
 
+/** Shared JSON response for D12 409/503 conflicts (preserves `Retry-After` on 503 and `earliestVerificationAt`). */
+export function conflictJsonResponse(
+  conflict: Readonly<{
+    httpStatus: 409 | 503;
+    code: string;
+    attemptId: string | null;
+    cartVersion: string | null;
+    earliestVerificationAt?: string;
+    retryAfterSeconds?: number;
+    retryGuidance: string;
+  }>,
+): Response {
+  const retryAfter = conflict.httpStatus === 503 && conflict.retryAfterSeconds ? String(conflict.retryAfterSeconds) : undefined;
+  return Response.json({
+    ok: false,
+    code: conflict.code,
+    attemptId: conflict.attemptId,
+    cartVersion: conflict.cartVersion,
+    ...(conflict.earliestVerificationAt ? { earliestVerificationAt: conflict.earliestVerificationAt } : {}),
+    retryGuidance: conflict.retryGuidance,
+  }, { status: conflict.httpStatus, headers: { "Cache-Control": "no-store", ...(retryAfter ? { "Retry-After": retryAfter } : {}) } });
+}
+
+/** Keeps failed HTML payment POSTs from redirecting away and losing their status, headers, or error copy. */
+export function resolvePayPageMode(
+  submitError: Readonly<{ code: string }> | null,
+  page: PayPage | null,
+): { kind: "accept_ui"; acceptUi: AcceptUiPage } | { kind: "form"; form: Readonly<{ action: string; origin: string; token: string }> } | { kind: "error" } | { kind: "redirect"; location: string } {
+  if (page && "acceptUi" in page) return { kind: "accept_ui", acceptUi: page.acceptUi };
+  if (submitError) return { kind: "error" };
+  if (page && "form" in page) return { kind: "form", form: page.form };
+  return { kind: "redirect", location: page?.location ?? "/cart" };
+}
+
 /** Authorize.net's AcceptUI.js lightbox or legacy hosted form for the checkout under way. */
 export async function loadPayPage(ctx: ServerCartContext): Promise<PayPage> {
   const cartKey = readCartKey(ctx.cookies);

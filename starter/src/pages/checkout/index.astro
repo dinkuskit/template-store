@@ -2,7 +2,7 @@
 import StoreFooter from "../../features/store-shell/StoreFooter.astro";
 import StoreHeader from "../../features/store-shell/StoreHeader.astro";
 import { GuestCheckout } from "../../features/guest-cart/ui.ts";
-import { acquireCheckoutAdmission, cancelServerCheckout, continueServerCheckout, leaveReplacedCart, startServerCheckout, type CheckoutConflictStep } from "../../features/guest-cart/host-checkout.js";
+import { acquireCheckoutAdmission, cancelServerCheckout, conflictJsonResponse, continueServerCheckout, leaveReplacedCart, startServerCheckout, type CheckoutConflictStep } from "../../features/guest-cart/host-checkout.js";
 import { loadStoreSiteTitle, readStorefrontProfile } from "../../features/store-shell/index.js";
 import TestCheckoutNotice from "../../features/guest-cart/TestCheckoutNotice.astro";
 import { checkoutIsOpen } from "../../features/store-host/index.js";
@@ -102,15 +102,19 @@ if (Astro.request.method === "POST") {
       if (cancelled.ok) return isJson ? Response.json({ ok: true, status: "released", redirect: cancelled.location }, { status: 200, headers: { "Cache-Control": "no-store" } }) : seeOther(cancelled.location);
       const status = "httpStatus" in cancelled ? cancelled.httpStatus : 409;
       const code = "code" in cancelled ? cancelled.code : cancelled.error.code;
-      const retryAfter = "retryAfterSeconds" in cancelled && cancelled.retryAfterSeconds ? String(cancelled.retryAfterSeconds) : undefined;
+      const retryAfter = "retryAfterSeconds" in cancelled && cancelled.retryAfterSeconds ? cancelled.retryAfterSeconds : undefined;
       if (isJson) {
-        return Response.json({
-          ok: false, code, attemptId: activeAttempt, cartVersion: activeVersion,
+        return conflictJsonResponse({
+          httpStatus: status,
+          code,
+          attemptId: activeAttempt,
+          cartVersion: activeVersion,
           ...("earliestVerificationAt" in cancelled && cancelled.earliestVerificationAt ? { earliestVerificationAt: cancelled.earliestVerificationAt } : {}),
+          ...(retryAfter ? { retryAfterSeconds: retryAfter } : {}),
           retryGuidance: "retryGuidance" in cancelled ? cancelled.retryGuidance : cancelled.error.message,
-        }, { status, headers: { "Cache-Control": "no-store", ...(status === 503 && retryAfter ? { "Retry-After": retryAfter } : {}) } });
+        });
       }
-      if (status === 503 && retryAfter) Astro.response.headers.set("Retry-After", retryAfter);
+      if (status === 503 && retryAfter) Astro.response.headers.set("Retry-After", String(retryAfter));
       conflictStatus = status;
       error = { field: null, message: cancelled.error.message };
     }
@@ -128,9 +132,9 @@ if (Astro.request.method === "POST") {
     const next = await continueServerCheckout(cartContext, binding);
     if (next.ok) return isJson ? Response.json({ ok: true, redirect: next.location }, { status: 200, headers: { "Cache-Control": "no-store" } }) : seeOther(next.location);
     if ("httpStatus" in next) {
+      if (isJson) return conflictJsonResponse(next);
       conflictStatus = next.httpStatus;
       if (next.httpStatus === 503 && next.retryAfterSeconds) Astro.response.headers.set("Retry-After", String(next.retryAfterSeconds));
-      if (isJson) return Response.json({ ok: false, code: next.code, attemptId: next.attemptId, cartVersion: next.cartVersion, retryGuidance: next.retryGuidance }, { status: next.httpStatus, headers: { "Cache-Control": "no-store" } });
     }
     error = { field: null, message: next.error.message };
   } else if (form && held) {
@@ -187,20 +191,9 @@ if (Astro.request.method === "POST") {
         if (started.ok) return seeOther(started.location);
         if ("httpStatus" in started && typeof started.httpStatus === "number") {
           const conflict = started as CheckoutConflictStep;
-          const status = conflict.httpStatus;
-          const retryAfter = conflict.retryAfterSeconds ? String(conflict.retryAfterSeconds) : undefined;
-          if (isJson) {
-            return Response.json({
-              ok: false,
-              code: conflict.code,
-              attemptId: conflict.attemptId,
-              cartVersion: conflict.cartVersion,
-              ...(conflict.earliestVerificationAt ? { earliestVerificationAt: conflict.earliestVerificationAt } : {}),
-              retryGuidance: conflict.retryGuidance,
-            }, { status, headers: { "Cache-Control": "no-store", ...(status === 503 && retryAfter ? { "Retry-After": retryAfter } : {}) } });
-          }
-          if (status === 503 && retryAfter) Astro.response.headers.set("Retry-After", retryAfter);
-          conflictStatus = status;
+          if (isJson) return conflictJsonResponse(conflict);
+          if (conflict.httpStatus === 503 && conflict.retryAfterSeconds) Astro.response.headers.set("Retry-After", String(conflict.retryAfterSeconds));
+          conflictStatus = conflict.httpStatus;
         }
         values = read.values;
         error = checkoutStartError(started.error);
