@@ -1,19 +1,14 @@
 /**
  * The store's publish check, Commerce half (template-product-states-20261023).
  *
- * When a signed-in person publishes, unpublishes
- * or trashes a Content > Products page, the store tells Commerce through its
- * private `catalog-items/set-on-sale` route, as that person, so the page's
- * product goes on sale or back to Draft with the page.
+ * Publishing from Products or storefront Edit mode puts the product on sale;
+ * unpublishing or trashing returns it to Draft. The store calls Commerce's
+ * private `catalog-items/set-on-sale` as the signed-in person.
  *
- * Commerce holds which product a page sells (template-no-commerce-box-20261029):
- * the store asks its private `catalog` route for the page's product and sends
- * set-on-sale the page alone. It never reads an older store's Commerce product
- * field (template-drop-older-store-box-20261101).
- *
- * A page EmDash publishes on a schedule, with nobody signed in, is Commerce's
- * own: its `content:afterPublish` hook puts the product on sale
- * (scheduled-sale-in-commerce-20261122), so the store keeps no schedule records.
+ * Commerce's `catalog` route owns the page link (template-no-commerce-box-20261029),
+ * not a legacy product field (template-drop-older-store-box-20261101).
+ * Commerce handles scheduled publication itself through `content:afterPublish`
+ * (scheduled-sale-in-commerce-20261122).
  */
 
 import { hasPermission } from "@emdash-cms/auth";
@@ -26,12 +21,13 @@ export const CATALOG_ROUTE = "catalog";
 
 const PRODUCTS = "products";
 const CONTENT_PATH = /^\/_emdash\/api\/content\/([^/]+)\/([^/]+)(?:\/(publish|unpublish|permanent))?$/;
+const VISUAL_PUBLISH_PATH = /^\/_emdash\/api\/visual-editing\/content\/([^/]+)\/([^/]+)\/(publish)$/;
 
 export type ProductPageChange = { entryId: string; action: "publish" | "unpublish" | "trash" | "permanent" };
 
 /** Which products-page sale or deletion change this request makes, or null. */
 export function productPageChange(method: string, pathname: string): ProductPageChange | null {
-  const match = pathname.match(CONTENT_PATH);
+  const match = pathname.match(CONTENT_PATH) ?? pathname.match(VISUAL_PUBLISH_PATH);
   if (!match || match[1] !== PRODUCTS) return null;
   let entryId: string;
   try {
