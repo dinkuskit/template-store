@@ -37,6 +37,7 @@ vi.mock("../../starter/src/features/coupons/index.js", async (original) => {
   };
 });
 
+const { getEmDashCollection } = await import("emdash");
 const { checkCoupons, INCOMPLETE_COLLECTION_MEMBERSHIP, INCOMPLETE_COLLECTION_MESSAGE } = await import("../../starter/src/features/coupons/checkout.js");
 
 const ctx = {
@@ -68,11 +69,33 @@ function fiftyOneCollections(): void {
   ];
 }
 
-describe("collection membership at the Coupons wire cap", () => {
+describe("collection membership at checkout", () => {
   beforeEach(() => {
     state.refPages = [{ entries: [pub("kitchen")] }];
     state.asks = [];
     state.answer = null;
+  });
+
+  it("keeps the code for retry when EmDash returns a product page query error", async () => {
+    vi.mocked(getEmDashCollection).mockResolvedValueOnce({ entries: [], error: new Error("read failed"), cacheHint: {} });
+    state.answer = missed("KITCHEN");
+    const stopped = await checkCoupons(ctx, page, ["KITCHEN"], undefined, true);
+    expect(state.asks).toHaveLength(0);
+    expect(stopped).toMatchObject({ ok: false, answer: null, held: null, box: { codes: ["KITCHEN"], results: [] } });
+    expect(stopped.box.message).toMatch(/can't be checked/i);
+
+    state.answer = priced("KITCHEN");
+    const retry = await checkCoupons(ctx, page, stopped.box.codes, undefined, true);
+    expect(retry.ok).toBe(true);
+    expect(state.asks[0]?.lines[0]?.categories).toEqual(["kitchen"]);
+  });
+
+  it("still checks codes after a successful empty product page query", async () => {
+    vi.mocked(getEmDashCollection).mockResolvedValueOnce({ entries: [], cacheHint: {} });
+    state.answer = priced("STOREWIDE");
+    const checked = await checkCoupons(ctx, page, ["STOREWIDE"], undefined, false);
+    expect(checked.ok).toBe(true);
+    expect(state.asks[0]?.lines[0]?.categories).toEqual([]);
   });
 
   it("matches z-sale when it was on page 1 and the 51st collection is on page 2", async () => {

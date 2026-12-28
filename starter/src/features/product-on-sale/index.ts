@@ -110,8 +110,10 @@ export function commercePageLink(runtime: OnSaleRuntime, pluginId: string, url: 
           body: JSON.stringify({ op: "get", entryId }),
         }), caller());
       if (!result.success) return "failed";
-      const id = record(record(result.data)?.product)?.catalogItemId;
-      return typeof id === "string" && id && id.length <= 1024 ? id : null;
+      const product = record(result.data)?.product;
+      if (product === null) return null;
+      const id = record(product)?.catalogItemId;
+      return typeof id === "string" && id.trim() && id.length <= 1024 ? id : "failed";
     } catch {
       return "failed";
     }
@@ -120,9 +122,8 @@ export function commercePageLink(runtime: OnSaleRuntime, pluginId: string, url: 
 
 /**
  * The page's own id, the Commerce product it sells and, when published, the published title as the product's name.
- * Commerce's link comes first; a seeded demonstration page's own id counts only while Commerce links the page to
- * nothing or cannot say. Null when the page does not exist, "unlinked" when it sells nothing, "unreadable" when that
- * is unknown.
+ * Commerce's link comes first; a seeded demonstration page's own id counts only when Commerce links the page to
+ * nothing. Null when the page does not exist, "unlinked" when it sells nothing, "unreadable" when that is unknown.
  */
 async function productPage(runtime: OnSaleRuntime, link: PageLink, entryId: string, locale?: string): Promise<PageRead> {
   const found = await runtime.handleContentGet(PRODUCTS, entryId, locale, { includeDrafts: true }).catch(() => null);
@@ -140,9 +141,10 @@ async function productPage(runtime: OnSaleRuntime, link: PageLink, entryId: stri
   // A newer unpublished draft keeps the published values in liveData; only a published title names the product.
   const name = published ? productName((record(item?.liveData) ?? fields)?.title) : undefined;
   const page = { id, published, scheduled, ...(name ? { name } : {}) };
-  if (linked && linked !== "failed") return { ...page, catalogItemId: linked, seeded: false };
+  if (linked === "failed") return "unreadable";
+  if (linked) return { ...page, catalogItemId: linked, seeded: false };
   if (seeded) return { ...page, catalogItemId: seeded, seeded: true };
-  return linked === "failed" ? "unreadable" : "unlinked";
+  return "unlinked";
 }
 
 /** What set-on-sale is told: the page alone, or with a seeded demonstration page's own id. */
@@ -342,6 +344,8 @@ export async function withProductOnSale(
     return response;
   }
   if (!allowed) return refuse(403, "FORBIDDEN", "This page sells a product. Ask an editor or admin to unpublish or trash it.");
+  // Only the demonstration id remains. It lets the preview publish, but there is no Commerce product to withdraw.
+  if (page.seeded) return next();
   const failed = await tell({ onSale: false }, true);
   if (failed && withdrawn) return refuse(403, "FORBIDDEN", "This page sells a product. Ask an editor or admin to unpublish or trash it.");
   if (failed) return refuse(503, "COMMERCE_UNAVAILABLE", "Commerce could not take this page's product off sale, so nothing was changed. Try again.");
