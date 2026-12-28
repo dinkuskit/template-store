@@ -2,6 +2,7 @@ import { readCommerceCatalogSnapshots } from "../commerce-catalog/index.js";
 import { acquireGuestCheckoutAdmission, type GuestCheckoutAdmission } from "./checkout-admission.js";
 import { DEFAULT_CONTACT_REQUIREMENTS, type GuestCheckoutContactRequirements } from "./index.js";
 import { GUEST_CART_VERSION } from "./intent.js";
+import { money } from "./order-view.js";
 import {
   presentGuestCart,
   projectGuestCartCatalogSnapshots,
@@ -25,6 +26,7 @@ export type ServerCartPage = Readonly<{
   snapshots: readonly GuestCartCatalogSnapshot[] | null;
   /** The checkout attempt can still hold the cart after its payment link stops working. */
   paymentHeld: boolean;
+  paymentTotal: string | null;
   /** The shopper goes on to the open payment through /checkout, which finds its page again or learns that it ended. */
   continuePayment: boolean;
   /** A demo store's open payment: Stripe's page, when Commerce still supplies one. */
@@ -79,14 +81,16 @@ function buildServerCartPage(
   const added = ctx.url.searchParams.get("added");
   const stop = ctx.url.searchParams.get("stop");
   const unreadable = !result.ok && result.error.code !== "NO_CART";
+  const paymentHeld = paymentHoldsCart(result);
   return {
     result,
     view,
     snapshots,
     cartId: cartKeyId(readCartKey(ctx.cookies)),
     reviewToken: (result.ok && result.reviewToken) || null,
-    paymentHeld: paymentHoldsCart(result),
-    continuePayment: paymentHoldsCart(result) && !isDemoStore(ctx.locals),
+    paymentHeld,
+    paymentTotal: paymentHeld ? money(result.checkout?.total) ?? "Unavailable" : null,
+    continuePayment: paymentHeld && !isDemoStore(ctx.locals),
     openPayment: isDemoStore(ctx.locals) ? openPaymentUrl(result) : null,
     notice: added && /^\d{1,2}$/u.test(added) ? "Added to your cart."
       : ctx.url.searchParams.has("stopped") ? "Done. You won't get cart reminder emails from this store again." : null,
@@ -97,10 +101,7 @@ function buildServerCartPage(
   };
 }
 
-/**
- * Everything /cart and /checkout draw on the server: the cart from Commerce, each line's current name, photo and
- * price from Commerce's catalog, and the notes a plain form redirect leaves in the query.
- */
+/** Cart and checkout show catalog prices until a payment holds the cart, then only that payment's total. */
 export async function loadServerCartPage(ctx: ServerCartContext, checkoutAdmitted: boolean): Promise<ServerCartPage> {
   const result = await readServerCart(ctx);
   const lines = result.cart?.lines ?? [];

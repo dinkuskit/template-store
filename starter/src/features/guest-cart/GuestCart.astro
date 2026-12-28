@@ -45,10 +45,12 @@ const alertText = [page.error, view.snapshotError].filter(Boolean).join(" ");
         <div data-guest-cart-line-copy>
           <h2>{line.name}</h2>
           {line.sku && <p data-guest-cart-sku>SKU: {line.sku}</p>}
-          {line.regularText && <p class="price"><PriceDisplay regularText={line.regularText} saleText={line.saleText} /></p>}
-          {line.lineTotalText && <p data-guest-cart-line-total>Line total <strong>{line.lineTotalText}</strong></p>}
-          {line.availabilityLabel && <p data-commerce-availability>{line.availabilityLabel}</p>}
-          {line.reason && <p data-guest-cart-line-reason={line.reasonCode ?? ""}>{line.reason}</p>}
+          {!page.paymentHeld && <>
+            {line.regularText && <p class="price"><PriceDisplay regularText={line.regularText} saleText={line.saleText} /></p>}
+            {line.lineTotalText && <p data-guest-cart-line-total>Line total <strong>{line.lineTotalText}</strong></p>}
+            {line.availabilityLabel && <p data-commerce-availability>{line.availabilityLabel}</p>}
+            {line.reason && <p data-guest-cart-line-reason={line.reasonCode ?? ""}>{line.reason}</p>}
+          </>}
         </div>
         <div class="guest-cart-qty">
           <label for={`guest-cart-qty-${line.id}`}>Quantity</label>
@@ -64,7 +66,8 @@ const alertText = [page.error, view.snapshotError].filter(Boolean).join(" ");
       </article>
     ))}
   </div>
-  {view.subtotalText && <p class="guest-cart-subtotal" data-guest-cart-subtotal>Subtotal <strong data-guest-cart-subtotal-amount>{view.subtotalText}</strong></p>}
+  {page.paymentHeld ? <p class="guest-cart-subtotal">Payment total <strong>{page.paymentTotal}</strong></p>
+    : view.subtotalText && <p class="guest-cart-subtotal" data-guest-cart-subtotal>Subtotal <strong data-guest-cart-subtotal-amount>{view.subtotalText}</strong></p>}
   <div class="guest-cart-checkout">
     {page.continuePayment ? (
       <>

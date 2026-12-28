@@ -104,7 +104,7 @@ const couponStatusText = applied.length > 0
   ? `Applied discount ${applied.length === 1 ? "code" : "codes"}: ${applied.join(", ")}.`
   : "";
 const canStart = Boolean(checkoutAdmission) && view.checkoutEnabled && !page.paymentHeld;
-const manifest = presentGuestCheckoutManifest({
+const manifest = page.paymentHeld ? null : presentGuestCheckoutManifest({
   lines: view.lines,
   snapshots: page.snapshots,
   snapshotFailed: Boolean(view.snapshotError),
@@ -113,7 +113,7 @@ const manifest = presentGuestCheckoutManifest({
   discountMinor: coupons?.discountMinor ?? null,
   freeShipping: Boolean(coupons?.freeShipping),
 });
-const { breakdown } = manifest;
+const breakdown = manifest?.breakdown;
 const address = (kind: "delivery" | "billing") => [
   { field: "name", label: kind === "delivery" ? "Recipient" : "Billing name", auto: "name", required: true },
   { field: "line1", label: kind === "delivery" ? "Address line 1" : "Billing address line 1", auto: "address-line1", required: true },
@@ -131,8 +131,8 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
   data-guest-checkout-page
   data-server-checkout
   data-guest-checkout-admitted={checkoutAdmission ? "true" : "false"}
-  data-checkout-shipping-mode={manifest.shippingMode ?? undefined}
-  data-checkout-shipping-minor={breakdown.shippingMinor ?? undefined}
+  data-checkout-shipping-mode={manifest?.shippingMode ?? undefined}
+  data-checkout-shipping-minor={breakdown?.shippingMinor ?? undefined}
 >
   <div class="guest-checkout-header">
     <h1 id="guest-checkout-title">Checkout</h1>
@@ -299,13 +299,15 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
             <div data-guest-cart-line-copy>
               <h2>{line.name}</h2>
               <p data-guest-cart-line-quantity>Quantity {line.quantity}</p>
-              {line.lineTotalText && <p data-guest-cart-line-total>Line total <strong>{line.lineTotalText}</strong></p>}
-              {line.reason && <p data-guest-cart-line-reason={line.reasonCode ?? ""}>{line.reason}</p>}
+              {!page.paymentHeld && line.lineTotalText && <p data-guest-cart-line-total>Line total <strong>{line.lineTotalText}</strong></p>}
+              {!page.paymentHeld && line.reason && <p data-guest-cart-line-reason={line.reasonCode ?? ""}>{line.reason}</p>}
             </div>
           </article>
         ))}
       </div>
-      <dl
+      {!breakdown ? (
+        <p class="guest-checkout-breakdown__row guest-checkout-breakdown__total">Payment total <strong>{page.paymentTotal}</strong></p>
+      ) : <dl
         class="guest-checkout-breakdown"
         data-checkout-breakdown
         data-checkout-currency={breakdown.currency}
@@ -338,7 +340,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
           <dt>Estimated total <span class="guest-checkout-breakdown__note">before tax</span></dt>
           <dd><strong data-checkout-total-amount>{breakdown.totalText}</strong></dd>
         </div>
-      </dl>
+      </dl>}
     </aside>
   </div>
   )}

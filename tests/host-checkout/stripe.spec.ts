@@ -231,7 +231,7 @@ test("a shopper who closes the tab is still paid for, by the timer alone", async
 test("a shopper who comes back unpaid goes on to the same payment page, and a page that ran out frees the cart", async ({}, info) => {
   // With script off: every step is a plain form or link.
   const context = await store.shopper(browser, info, { javaScriptEnabled: false }), page = await context.newPage();
-  const cart = (await store.ask("GET", "/products/camp-mug")).text.match(/name="id" value="([^"]+)"/)![1]!;
+  const { catalogItemId: cart } = await store.product("river-guide", "River guide", "25");
   await store.send(context, "POST", "/cart/add", new URLSearchParams({ id: cart, quantity: "2" }));
   const start = (extra = {}) => store.checkout(context, extra);
   const cartRecord = () => store.rows("checkout_carts").at(-1)! as { news?: boolean };
@@ -243,7 +243,15 @@ test("a shopper who comes back unpaid goes on to the same payment page, and a pa
   await page.goto("/checkout/success");
   await expect(page.locator("[data-guest-checkout-return]")).toHaveAttribute("data-guest-checkout-return-state", "unpaid");
   await page.screenshot({ path: `runs/host-checkout/${info.project.name}-unpaid.png`, fullPage: true });
-  await page.goto("/cart");
+  // The sale starts after Stripe has the payment. Neither way back to it should quote the new price.
+  expect(opened.amount_total).toBe(5000);
+  await store.plugin(COMMERCE, "catalog", { op: "prices", catalogItemId: cart, regular: "25", sale: "15", stockStatus: "in-stock" });
+  for (const path of ["/checkout", "/cart"]) {
+    await page.goto(path);
+    await expect(page.locator("[data-guest-cart]")).toContainText("Payment total $50.00");
+    await expect(page.locator("[data-guest-cart]")).not.toContainText(/\$15\.00|\$30\.00|Estimated total/);
+    await expect(page.locator("[data-checkout-total-minor]")).toHaveCount(0);
+  }
   await expect(page.locator("[data-guest-cart-qty]").first()).toBeDisabled();
   await page.screenshot({ path: `runs/host-checkout/${info.project.name}-cart-held.png`, fullPage: true });
   await page.locator("[data-guest-cart-continue-payment]").click();
@@ -260,12 +268,14 @@ test("a shopper who comes back unpaid goes on to the same payment page, and a pa
 
   expect((await start({ news: "on" })).headers.get("location")).toBe(String(lastSession().url));
   expect(cartRecord().news).toBe(true);
+  expect(lastSession().amount_total).toBe(4500);
   store.stripe.expire();
   await page.goto("/checkout");
   await page.locator("[data-guest-cart-continue-payment]").click();
   await expect(page).toHaveURL(`${SITE}/checkout?cart_error=NOT_PAID`);
   await expect(page.locator("[data-checkout-validation-summary]")).toContainText("Your payment was not completed.");
   await expect(page.locator("[data-guest-cart-checkout]")).toBeEnabled();
+  await expect(page.locator("[data-guest-cart-subtotal-amount]")).toHaveText("$45.00");
   await context.close();
 });
 

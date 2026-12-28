@@ -57,7 +57,7 @@ export function formatCheckoutMoneyValue(value: { currency: string; minor: strin
   }
 }
 
-function money(value: unknown, freeShipping = false): string | null {
+export function money(value: unknown, freeShipping = false): string | null {
   if (!value || typeof value !== "object") return null;
   const { minor, currency } = value as Record<string, unknown>;
   if (typeof minor !== "string" || !/^-?\d+$/u.test(minor) || typeof currency !== "string") return null;

@@ -297,11 +297,11 @@ describe("server cart", () => {
     expect(await loadServerCartPage(context(commerce, jar), true)).toMatchObject({ paymentHeld: true, continuePayment: true, openPayment: null });
     expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: true, continuePayment: false, openPayment: pay });
     cart.attempt.redirectUrl = null;
-    expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: true, continuePayment: false, openPayment: null });
+    expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: true, paymentTotal: "Unavailable", continuePayment: false, openPayment: null });
     cart.attempt.state = "recoverable-failure";
     expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: true, openPayment: null });
     cart.attempt.state = "released-retry";
-    expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: false, openPayment: null });
+    expect(await loadServerCartPage(ctx, true)).toMatchObject({ paymentHeld: false, paymentTotal: null, openPayment: null });
     cart.attempt.state = "paid";
     expect(await loadServerCartPage(context(commerce, jar), true)).toMatchObject({ paymentHeld: false, continuePayment: false, openPayment: null });
     expect(jar.jar.get(CART_COOKIE)).toBe("cap1.secret");
