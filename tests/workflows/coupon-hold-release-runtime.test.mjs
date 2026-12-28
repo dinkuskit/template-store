@@ -144,10 +144,22 @@ test("a use Coupons held goes back when its answer never reaches the store", asy
 test("the same form sent twice at once opens one payment page", async () => {
   const ctx = await shopper(), pages = store.stripe.sessions.size;
   const sent = await Promise.all([store.pay(ctx, [CODE]), store.pay(ctx, [CODE])]);
-  assert.match(sent[0].started.location, STRIPE);
-  assert.equal(sent[1].started.location, sent[0].started.location);
-  assert.equal(store.stripe.sessions.size, pages + 1);
-  for (const { coupons } of sent) await store.giveBackAs(coupons.held);
+  try {
+    const page = store.stripe.session().url;
+    assert.match(page, STRIPE);
+    assert.ok(sent.some(({ started }) => started.location === page), "one Pay goes straight to Stripe");
+    for (const { started } of sent) {
+      // The other Pay can finish while Stripe is still opening the page. Follow Continue to payment from the return page.
+      if (started.location === "/checkout/success") {
+        assert.equal((await store.comeBack(ctx)).kind, "unpaid");
+        assert.equal((await store.continuePayment(ctx)).location, page);
+      } else assert.equal(started.location, page);
+    }
+    assert.equal(store.stripe.sessions.size, pages + 1);
+  } finally {
+    // The browser remembers only one of these two holds.
+    for (const { coupons } of sent) await store.giveBackAs(coupons.held);
+  }
 
   // A code's last use is the first one's. The next form this shopper sends finds that payment open.
   const last = await shopper();
