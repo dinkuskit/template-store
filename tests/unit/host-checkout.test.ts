@@ -12,6 +12,7 @@ import {
   acquireCheckoutAdmission, continueServerCheckout, leaveReplacedCart, loadPayPage, startServerCheckout,
 } from "../../starter/src/features/guest-cart/host-checkout.js";
 import { CART_COOKIE, HOLD_COOKIE, releaseUnpaidCoupons, type ServerCartContext } from "../../starter/src/features/guest-cart/server-cart.js";
+import { paymentStatusUrl, paymentTag } from "../../starter/src/features/guest-cart/server-view.js";
 import { loadCheckoutReturn } from "../../starter/src/features/guest-cart/server-return.js";
 import { providePlaygroundStore } from "../../apps/playground/src/features/playground/store-services.js";
 import { providerOfWebhook } from "../../starter/src/features/store-host/webhook-paths.js";
@@ -90,7 +91,8 @@ describe("starting a checkout", () => {
   });
 });
 
-describe("the discount uses a Pay holds (template-store#282)", () => {
+describe("checkout with a saved cart", () => {
+  // The discount uses a Pay holds (template-store#282).
   const HOLD = "cart1.this-pay", EARLIER = "cart1.earlier";
   /** Commerce, answering a cart read, and the hold this browser remembers. */
   function commerce(data: unknown, remembered?: string) {
@@ -141,6 +143,41 @@ describe("the discount uses a Pay holds (template-store#282)", () => {
     host.startCheckout.mockResolvedValue({ status: "refused", code: "REVIEWED_CART_MISMATCH", message: "changed" });
     await pay(ctx());
     expect(given()).toEqual(outcome === "kept" ? [] : [HOLD]);
+  });
+
+  it("a status link cannot settle a newer checkout or show its receipt", async () => {
+    const tag = await paymentTag("a1");
+    const link = paymentStatusUrl(tag);
+    expect(paymentStatusUrl(tag, "/checkout/success?check=2")).toBe(`/checkout/success?check=2&for_payment=${tag}`);
+    for (const state of ["pending", "paid"]) {
+      const { ctx } = cart(state, "a2");
+      ctx.url.search = new URL(link, ctx.url).search;
+      expect(await loadCheckoutReturn(ctx)).toEqual(state === "paid"
+        ? { kind: "no-cart" } : { kind: "not-paid", redirect: "/checkout?cart_error=ATTEMPT_MISMATCH" });
+    }
+    expect(host.settleCheckout).not.toHaveBeenCalled();
+  });
+
+  it("keeps a failed status read distinct from a different payment", async () => {
+    const { ctx, read } = cart("pending", "a1");
+    ctx.url.searchParams.set("for_payment", (await paymentTag("a1"))!);
+    host.settleCheckout.mockImplementation(async () => {
+      read.mockRejectedValue(new Error("unavailable"));
+      return { status: "unpaid", orderId: "order:a1" };
+    });
+    expect(await loadCheckoutReturn(ctx)).toEqual({ kind: "unavailable" });
+    expect(host.settleCheckout).toHaveBeenCalledOnce();
+  });
+
+  it("checks again when another payment took over during settlement", async () => {
+    const { ctx, read } = cart("pending", "a1");
+    ctx.url.searchParams.set("for_payment", (await paymentTag("a1"))!);
+    host.settleCheckout.mockImplementation(async () => {
+      read.mockImplementation(cart("pending", "a2").read);
+      return { status: "unpaid", orderId: "order:a2" };
+    });
+    expect(await loadCheckoutReturn(ctx)).toEqual({ kind: "not-paid", redirect: "/checkout?cart_error=ATTEMPT_MISMATCH" });
+    expect(host.settleCheckout).toHaveBeenCalledOnce();
   });
 
   const visits: Array<[string, (ctx: ServerCartContext) => Promise<unknown>]> = [

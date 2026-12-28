@@ -8,6 +8,7 @@ import {
 import type { GuestCheckoutAdmission, GuestCheckoutPhoneMode } from "./index.js";
 import {
   ENABLED_SHIPPING_COUNTRIES,
+  paymentStatusUrl,
   resolveDeliveryCountry,
   resolvePostalInputMode,
   type ServerCartPage,
@@ -61,6 +62,7 @@ const { kept, refused, applied, discounted } = couponSavings(results);
 // Even unchecked codes need Remove buttons.
 const unchecked = coupons?.codes.filter(code => !results.some(r => r.code === code)) ?? [];
 const { view } = page;
+const statusUrl = paymentStatusUrl(page.continuePayment ? page.paymentTag : null);
 // Shown disabled until Commerce publishes the store's allowed shipping countries.
 const deliveryCountry = resolveDeliveryCountry(values);
 const deliveryPostalInputMode = resolvePostalInputMode("delivery");
@@ -148,7 +150,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
           <>
             <div class="guest-checkout-vault__header"><h2>Payment status</h2></div>
             <p data-guest-cart-checkout-reason>{page.offer.frozenText ? `Payment of ${page.offer.frozenText} is being checked. Do not pay again.` : "Your payment is being checked. Do not pay again."}</p>
-            <a data-guest-cart-payment-status href="/checkout/success">Check payment status</a>
+            <a data-guest-cart-payment-status href={statusUrl}>Check payment status</a>
           </>
         ) : (
           <>
@@ -171,7 +173,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
                 <p data-guest-cart-cancel-copy>Cancels payment; current prices will be checked again.</p>
               </form>
             )}
-            <a data-guest-cart-payment-status href="/checkout/success">Check payment status</a>
+            <a data-guest-cart-payment-status href={statusUrl}>Check payment status</a>
           </>
         )}
       </div>
@@ -179,7 +181,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
       <div class="guest-checkout-vault guest-checkout-actions">
         <div class="guest-checkout-vault__header"><h2>Payment status</h2></div>
         <p data-guest-cart-checkout-reason>The payment link is no longer available. We'll hold your cart until we know whether the payment went through.</p>
-        <a data-guest-cart-payment-status href="/checkout/success">Check payment status</a>
+        <a data-guest-cart-payment-status href={statusUrl}>Check payment status</a>
       </div>
     ) : (
     <form class="guest-checkout-vault" method="post" action="/checkout" data-checkout-vault data-checkout-form novalidate>

@@ -149,13 +149,19 @@ test("Continue in an old tab never opens a newer payment, even for the same cart
   await store.send(context, "POST", "/cart/add", new URLSearchParams({ id, quantity: "1" }));
   expect((await store.checkout(context)).status).toBe(303);
   expect(lastSession().amount_total).toBe(2500);
-  const tabs = [];
+  const tabs = [], checks = [];
+  const status = "[data-guest-cart-payment-status], [data-guest-checkout-status-retry]";
   for (const path of ["/cart", "/checkout", "/checkout/success"]) {
     const tab = await context.newPage();
     await tab.goto(path);
     await expect(tab.locator("[data-guest-cart-continue-payment]")).toBeVisible();
     tabs.push(tab);
+    checks.push((await tab.locator(status).getAttribute("href"))!);
   }
+  const check = await context.newPage();
+  await check.goto(checks[0]!);
+  await expect(check.locator("[data-guest-cart-continue-payment]")).toBeVisible();
+  checks.push((await check.locator(status).getAttribute("href"))!);
   store.stripe.expire();
   const change = await store.send(context, "POST", "/cart/change.js", new URLSearchParams({ id, quantity: "2" }));
   expect(change.json.cart.itemCount).toBe(2);
@@ -166,6 +172,12 @@ test("Continue in an old tab never opens a newer payment, even for the same cart
     await tab.locator("[data-guest-cart-continue-payment]").click();
     expect(tab.url()).toBe(`${SITE}/checkout`);
     await expect(tab.locator("[data-checkout-validation-summary]")).toContainText("Your cart changed in another tab.");
+  }
+  // Checking first must not quietly replace the old Continue button with one for $50.
+  for (const href of checks) {
+    await check.goto(href);
+    await expect(check.locator("[data-checkout-validation-summary]")).toContainText("Your cart changed in another tab.");
+    await expect(check.locator("[data-guest-cart-subtotal-amount]")).toHaveText("$50.00");
   }
   // A tab opened before the upgrade has no payment tag. It must also fail closed with 409 ATTEMPT_MISMATCH.
   expect((await store.send(context, "POST", "/checkout", new URLSearchParams({ intent: "continue" }))).status).toBe(409);

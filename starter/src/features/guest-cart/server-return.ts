@@ -45,6 +45,7 @@ function confirming(url: URL): CheckoutReturn {
 /** Checking again keeps naming the checkout, so the page goes on saying why its button would not work. */
 const formEnded = (orderId: string): CheckoutReturn =>
   ({ kind: "form-ended", statusUrl: `/checkout/success?${new URLSearchParams({ [FORM_ENDED]: orderId })}` });
+const CHANGED: CheckoutReturn = { kind: "not-paid", redirect: "/checkout?cart_error=ATTEMPT_MISMATCH" };
 const NOT_PAID: CheckoutReturn = { kind: "not-paid", redirect: "/checkout?cart_error=NOT_PAID" };
 
 /**
@@ -59,6 +60,8 @@ async function settle(ctx: ServerCartContext): Promise<CheckoutReturn | null> {
     case "unpaid": {
       if (ctx.url.searchParams.get(FORM_ENDED) === settled.orderId) return formEnded(settled.orderId);
       const read = await readServerCart(ctx, { readOnly: true }).catch(() => null);
+      // A failed second read cannot distinguish a changed payment from this one.
+      if (!read?.ok && ctx.url.searchParams.has("for_payment")) return { kind: "unavailable" };
       const attemptId = read?.checkout?.attemptId ?? settled.orderId;
       return {
         kind: "unpaid",
@@ -85,12 +88,25 @@ async function settle(ctx: ServerCartContext): Promise<CheckoutReturn | null> {
  * reading the cart runs Commerce's own payment check.
  */
 export async function loadCheckoutReturn(ctx: ServerCartContext): Promise<CheckoutReturn> {
-  const settled = isDemoStore(ctx.locals) ? null : await settle(ctx);
+  const demo = isDemoStore(ctx.locals);
+  const expected = demo ? null : ctx.url.searchParams.get("for_payment");
+  // A status link from a held cart must not silently offer Continue for another one.
+  // The cookie alone selects the cart. Check before settlement and again on the answer.
+  if (expected !== null) {
+    const current = await readServerCart(ctx, { readOnly: true });
+    if (!current.ok) return current.error.code === "NO_CART" ? { kind: "no-cart" } : { kind: "unavailable" };
+    if (expected !== await paymentTag(current.checkout.attemptId)) {
+      return current.checkout.state === "paid" ? { kind: "no-cart" } : CHANGED;
+    }
+  }
+  const settled = demo ? null : await settle(ctx);
+  if (settled?.kind === "unpaid" && expected !== null && expected !== settled.paymentTag) return CHANGED;
   if (settled) return settled;
   const read = await readServerCart(ctx);
   if (!read.ok) return read.error.code === "NO_CART" ? { kind: "no-cart" } : { kind: "unavailable" };
   const checkout = read.checkout;
   if (checkout.state === "paid") {
+    if (expected !== null && expected !== await paymentTag(checkout.attemptId)) return { kind: "no-cart" };
     const order = confirmedOrderView(checkout);
     if (!order) return { kind: "unavailable" };
     // Commerce reads a paid cart as empty; the next add starts a fresh cart. The key stays so a reload

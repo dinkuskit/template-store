@@ -1,4 +1,5 @@
 ---
+import { paymentStatusUrl } from "./server-view.js";
 import type { CheckoutReturn } from "./server-return.js";
 import { receiptBarcodeSvg } from "./receipt-barcode.js";
 
@@ -10,6 +11,9 @@ interface Props {
 // Drawn on the server from Commerce's paid order (template-thank-you-server-20261113); confirming
 // state enhances the Check now link with user-controlled polling without reloading the tab.
 const { result, contactHref } = Astro.props;
+const tag = result.kind === "unpaid" ? result.paymentTag : Astro.url.searchParams.get("for_payment");
+const statusUrl = paymentStatusUrl(tag, result.kind === "form-ended" ? result.statusUrl : undefined);
+const refreshUrl = result.kind === "confirming" ? paymentStatusUrl(tag, result.refreshUrl) : undefined;
 const order = result.kind === "paid" ? result.order : null;
 const title = order ? "Order confirmation"
   : result.kind === "confirming" ? "Confirming your payment"
@@ -37,7 +41,7 @@ const hasDestination = Boolean(order && (order.email || order.recipient || order
   class="guest-checkout-return"
   data-guest-checkout-return
   data-guest-checkout-return-state={result.kind}
-  data-guest-checkout-refresh-url={result.kind === "confirming" ? result.refreshUrl : undefined}
+  data-guest-checkout-refresh-url={refreshUrl}
   data-guest-checkout-refresh-seconds={result.kind === "confirming" ? String(result.refreshSeconds) : undefined}
   aria-labelledby="guest-checkout-return-title"
 >
@@ -140,13 +144,13 @@ const hasDestination = Boolean(order && (order.email || order.recipient || order
   )}
   {result.kind === "confirming" && (
     <div class="guest-checkout-confirm-controls" data-guest-checkout-confirm-controls>
-      <a class="guest-checkout-check-now" data-guest-checkout-status-retry href={result.refreshUrl}>Check now</a>
+      <a class="guest-checkout-check-now" data-guest-checkout-status-retry href={refreshUrl}>Check now</a>
       <button type="button" class="guest-checkout-poll-toggle" data-guest-checkout-poll-toggle aria-pressed="false" hidden>Pause auto-check</button>
     </div>
   )}
   <p class="guest-checkout-poll-live" data-guest-checkout-poll-live role="status" aria-live="polite" aria-atomic="true"></p>
   {(result.kind === "slow" || result.kind === "unavailable") && (
-    <a data-guest-checkout-status-retry href="/checkout/success">Check status again</a>
+    <a data-guest-checkout-status-retry href={statusUrl}>Check status again</a>
   )}
   {result.kind === "slow" && <a data-guest-checkout-back-to-cart href="/cart">Back to your cart</a>}
   <div class="guest-checkout-actions" data-guest-checkout-actions>
@@ -159,7 +163,7 @@ const hasDestination = Boolean(order && (order.email || order.recipient || order
           {result.displayedTotal && <input type="hidden" name="displayedTotal" value={result.displayedTotal} />}
           <button type="submit" name="intent" value="continue" class="guest-checkout-continue" data-guest-cart-continue-payment>Continue to payment</button>
         </form>
-        <a class="guest-checkout-account" data-guest-checkout-status-retry href="/checkout/success">Check status again</a>
+        <a class="guest-checkout-account" data-guest-checkout-status-retry href={statusUrl}>Check status again</a>
         <a class="guest-checkout-account" data-guest-checkout-back-to-cart href="/cart">Back to your cart</a>
       </>
     ) : result.kind === "account-changed" ? (
@@ -169,7 +173,7 @@ const hasDestination = Boolean(order && (order.email || order.recipient || order
       </form>
     ) : result.kind === "held" || result.kind === "form-ended" ? (
       <>
-        <a class="guest-checkout-continue" data-guest-checkout-status-retry href={result.kind === "form-ended" ? result.statusUrl : "/checkout/success"}>Check status again</a>
+        <a class="guest-checkout-continue" data-guest-checkout-status-retry href={statusUrl}>Check status again</a>
         <a class="guest-checkout-account" data-guest-checkout-back-to-cart href="/cart">Back to your cart</a>
       </>
     ) : (

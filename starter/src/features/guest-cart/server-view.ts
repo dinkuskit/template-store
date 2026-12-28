@@ -64,6 +64,11 @@ export async function paymentTag(attemptId: string | null | undefined): Promise<
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** A status check can rule out a different payment, never select one. */
+export function paymentStatusUrl(tag: string | null, path = "/checkout/success"): string {
+  return tag && /^[a-f0-9]{64}$/u.test(tag) ? `${path}${path.includes("?") ? "&" : "?"}for_payment=${tag}` : path;
+}
+
 const fmtMoney = (m: Readonly<{ currency: string; minor: string }> | null | undefined) =>
   m && m.currency === "USD" && /^\d+$/u.test(m.minor) ? formatUsdMinor(m.minor) : null;
 

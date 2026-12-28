@@ -1,7 +1,7 @@
 ---
 import { GUEST_CHECKOUT_LABEL, GUEST_CHECKOUT_REASON } from "./index.js";
 import type { GuestCheckoutAdmission } from "./index.js";
-import type { loadServerCartPage } from "./server-view.js";
+import { paymentStatusUrl, type loadServerCartPage } from "./server-view.js";
 import { GUEST_CART_MAX_QUANTITY } from "./intent.js";
 import PriceDisplay from "../store-shell/PriceDisplay.astro";
 
@@ -15,6 +15,7 @@ const { checkoutAdmission = null, page } = Astro.props;
 // Drawn on the server from Commerce's cart (template-cart-real-form-20261113): it works with script off, and the
 // page script only swaps in a fresh copy of this section after a change.
 const { view } = page;
+const statusUrl = paymentStatusUrl(page.continuePayment ? page.paymentTag : null);
 const canCheckout = view.checkoutEnabled && !page.paymentHeld;
 // Commerce checks every remaining line, so several unavailable items have to come out in one update.
 const removeTogether = !page.paymentHeld && view.lines.filter((line) => !line.sellable && line.reasonCode !== "snapshot-pending").length > 1;
@@ -76,7 +77,7 @@ const alertText = [page.error, view.snapshotError].filter(Boolean).join(" ");
         {page.offer.checking ? (
           <>
             <p data-guest-cart-checkout-reason>{page.offer.frozenText ? `Payment of ${page.offer.frozenText} is being checked. Do not pay again.` : "Your payment is being checked. Do not pay again."}</p>
-            <a data-guest-cart-payment-status href="/checkout/success">Check payment status</a>
+            <a data-guest-cart-payment-status href={statusUrl}>Check payment status</a>
           </>
         ) : (
           <>
@@ -97,7 +98,7 @@ const alertText = [page.error, view.snapshotError].filter(Boolean).join(" ");
                 <p data-guest-cart-cancel-copy>Cancels payment; current prices will be checked again.</p>
               </form>
             )}
-            <a data-guest-cart-payment-status href="/checkout/success">Check payment status</a>
+            <a data-guest-cart-payment-status href={statusUrl}>Check payment status</a>
             <p data-guest-cart-checkout-reason>Your payment is open, so this cart is held. Finish paying, or wait for the payment to expire.</p>
           </>
         )}
@@ -109,7 +110,7 @@ const alertText = [page.error, view.snapshotError].filter(Boolean).join(" ");
       </>
     ) : page.paymentHeld ? (
       <>
-        <a data-guest-cart-payment-status href="/checkout/success">Check payment status</a>
+        <a data-guest-cart-payment-status href={statusUrl}>Check payment status</a>
         <p data-guest-cart-checkout-reason>The payment link is no longer available. We'll hold your cart until we know whether the payment went through.</p>
       </>
     ) : canCheckout ? (
