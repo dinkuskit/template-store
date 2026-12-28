@@ -13,7 +13,7 @@ import {
   type ServerCartPage,
 } from "./server-view.js";
 import { resolveCheckoutPhoneField, type ContactFieldError, type ContactFormValues } from "./server-cart.js";
-import { billingCountries } from "./billing-countries.js";
+import { billingCountries } from "./checkout-address.js";
 import { formatUsdMinor } from "../store-shell/price.js";
 import { couponSavings, type CouponBox } from "../coupons/checkout.js";
 
@@ -191,7 +191,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
             <p>Complete these fields for a physical order.</p>
             {address("delivery").map(({ field, label, auto, required }) => (
               <>
-                <label for={`guest-cart-delivery-${dataName(field)}`}>{label}{!required && <span> (optional)</span>}{field === "region" && <span> (required for United States delivery)</span>}</label>
+                <label for={`guest-cart-delivery-${dataName(field)}`}>{label}{!required && <span>{field === "region" ? " (required for United States delivery)" : " (optional)"}</span>}</label>
                 <input id={`guest-cart-delivery-${dataName(field)}`} name={`delivery[${field}]`} {...{ [`data-guest-cart-delivery-${dataName(field)}`]: "" }} maxlength="200" autocomplete={`shipping ${auto}`} inputmode={field === "postalCode" ? deliveryPostalInputMode : undefined} required={required} value={value(`delivery[${field}]`)} {...invalidAttrs(`delivery[${field}]`)} />
                 {fieldError(`delivery[${field}]`) && <p id={errorId(`delivery[${field}]`)} data-guest-cart-contact-error={`delivery-${dataName(field)}`} role="alert">{fieldError(`delivery[${field}]`)}</p>}
               </>

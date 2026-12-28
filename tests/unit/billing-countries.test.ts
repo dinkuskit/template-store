@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { billingCountries, OBSOLETE_REGION_CODES } from "../../starter/src/features/guest-cart/billing-countries.js";
+import { billingCountries, OBSOLETE_REGION_CODES } from "../../starter/src/features/guest-cart/checkout-address.js";
 
 const CURRENT = {
   GB: "United Kingdom",

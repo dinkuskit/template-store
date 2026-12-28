@@ -20,6 +20,7 @@ import { storeServices } from "../store-host/services.js";
 import type { TaxAnswer } from "../tax/index.js";
 import { GUEST_CART_MAX_LINES, GUEST_CART_MAX_QUANTITY } from "./intent.js";
 import { lineBlockReason } from "./present.js";
+import { usDeliveryError } from "./checkout-address.js";
 
 /**
  * The shopper's cart lives in Commerce (commerce-server-cart-20261113). The store site holds the cart's key in
@@ -814,10 +815,8 @@ function missingField(fields: Record<AddressField, string>): AddressField | null
 }
 
 /**
- * The checkout form, as posted: email, a delivery address when the cart holds something physical, and a billing
- * address that defaults to "same as delivery" (billing-address-v1). Commerce checks it all again. When Commerce
- * requires a phone number (`"required"` or `true`), the form requires a non-empty phone; `"optional"` allows
- * blank and forwards a typed phone.
+ * Check US state and ZIP only for delivery, not separate billing (billing-address-v1).
+ * Phone is required for `"required"` or `true`. Commerce rechecks the contact.
  */
 export function readContactForm(
   form: FormData,
@@ -851,8 +850,9 @@ export function readContactForm(
     const missing = missingField(delivery);
     if (missing) return fail(`delivery[${missing}]`, "Complete the recipient, address, city, postal code, and country fields.");
     if (!/^[A-Za-z]{2}$/u.test(delivery.country)) return fail("delivery[country]", "Choose a country this store ships to.");
-    if (delivery.country.toUpperCase() === "US" && !delivery.region) {
-      return fail("delivery[region]", "Enter a state for United States delivery.");
+    if (delivery.country.toUpperCase() === "US") {
+      const issue = usDeliveryError(delivery.region, delivery.postalCode);
+      if (issue) return fail(...issue);
     }
     shipTo = completeAddress(delivery);
   }
