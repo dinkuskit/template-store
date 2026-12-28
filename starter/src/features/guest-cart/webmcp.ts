@@ -356,6 +356,11 @@ export function createStorefrontActions(env: StorefrontWebMcpEnvironment = {}): 
     if (!url) {
       return fail(found?.error?.code ?? "UNAVAILABLE", found?.error?.message ?? "The product page could not be found right now.");
     }
+    // The first variant can share the product id. Its link still resolves to the family after
+    // its price is cleared, but opening that page would select a different variant.
+    if (variantId && new URL(url, "https://store.invalid").searchParams.get("variant") !== variantId) {
+      return fail("NOT_FOUND", "No published product page sells that item.");
+    }
     navigate(url);
     return { ok: true, url };
   };

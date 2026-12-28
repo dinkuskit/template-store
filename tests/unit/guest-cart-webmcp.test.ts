@@ -128,6 +128,23 @@ describe("browser agent tools on the server cart", () => {
     expect(navigated).toEqual(["/products/sized-tee?variant=var_m"]);
   });
 
+  it("does not open the default size when the requested size shares the product id and loses its price", async () => {
+    const navigated: string[] = [];
+    // /variants/prod_tee still resolves the product even after Small leaves its public members.
+    let url = "/products/sized-tee";
+    const actions = createStorefrontActions({
+      fetch: async () => Response.json({ ok: true, url }),
+      navigate: (path) => navigated.push(path),
+    });
+    const show = buildStorefrontWebMcpTools(actions).find((tool) => tool.name === "show_variant")!;
+    expect(await show.execute({ productId: "prod_tee", variantId: "prod_tee" })).toMatchObject({ ok: false, code: "NOT_FOUND" });
+    expect(navigated).toEqual([]);
+    expect(await show.execute({ productId: "prod_tee" })).toEqual({ ok: true, url: "/products/sized-tee" });
+    url = "/products/sized-tee?variant=var_l";
+    expect(await show.execute({ productId: "prod_tee", variantId: "prod_tee" })).toMatchObject({ ok: false, code: "NOT_FOUND" });
+    expect(navigated).toEqual(["/products/sized-tee"]);
+  });
+
   it("asks for the shopper's review before opening checkout, and a cart change resets it", async () => {
     const store = fakeStore([{ catalogItemId: "prod_cap", quantity: 1 }]);
     const navigated: string[] = [];
