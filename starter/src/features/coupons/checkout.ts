@@ -66,15 +66,14 @@ export function blockCouponPay(
   return { ...COUPONS_OFF, on: true, codes: [...parsed.codes], message: UNAVAILABLE };
 }
 
+/** For comparison only: Commerce prices the order from the fresh answer, never this field. */
+export function shownSavings(discount: string | null, freeShipping: boolean, delivery: boolean) {
+  return `${discount}:${delivery && freeShipping}`;
+}
+
 /**
- * Asks Coupons about the codes for this cart. With `hold`, as checkout starts, each code that applies holds a use
- * and the answer goes to Commerce; `ok` is false when a code was refused, a collection check was incomplete, or
- * Coupons did not answer, so checkout waits for the shopper and nothing stays held. A positive match is kept even when a
- * line's collections were cut to the wire cap, because the collection that matched was among the slugs sent.
- *
- * `held` is the name the uses are held under. Coupons can release only everything held for one `cart` value, so every
- * Pay gets a value of its own, even the same form sent twice: what one gives back is never what another pays with
- * (template-store#282).
+ * Pay needs every code and a priced answer. A positive collection match stands even on a truncated list.
+ * Each Pay holds under its own name so a stopped Pay gives back only its own uses (template-store#282).
  */
 export async function checkCoupons(
   ctx: ServerCartContext,
@@ -82,7 +81,8 @@ export async function checkCoupons(
   codes: readonly string[],
   email: string | undefined,
   hold: boolean,
-): Promise<Readonly<{ box: CouponBox; answer: AddonAnswer | null; ok: boolean; held: string | null }>> {
+  form?: FormData | null,
+): Promise<Readonly<{ box: CouponBox; answer: AddonAnswer | null; ok: boolean; held: string | null; changed?: boolean }>> {
   const origin = trustedStoreOrigin(ctx);
   // Only a cart key Commerce just accepted names a cart here, so a foreign or revoked key cannot hold uses.
   const cart = page.result.ok ? cartKeyId(readCartKey(ctx.cookies)) : null;
@@ -111,23 +111,28 @@ export async function checkCoupons(
   const results = resultsForShopper(asked.codes, truncated.length > 0);
   const { kept, refused, applied } = couponSavings(results);
   const incomplete = refused.length > 0 && refused.every(r => r.reason === INCOMPLETE_COLLECTION_MEMBERSHIP);
-  const discount = kept.reduce((sum, r) => sum + BigInt(r.off), 0n);
-  // Pay requires every requested code and the answer Commerce prices, even when all codes saved nothing.
+  const discountMinor = kept.length ? String(kept.reduce((sum, r) => sum + BigInt(r.off), 0n)) : null;
+  const freeShipping = kept.some(r => r.freeShipping);
   const allAccepted = !refused.length && kept.length === codes.length;
-  const ok = allAccepted && asked.answer !== null;
-  const noSavings = allAccepted && !ok && !applied.length;
+  const priced = allAccepted && asked.answer !== null;
+  // A sale flag or coupon edit can change savings without changing Commerce's cart review token.
+  const changed = Boolean(priced && hold && form?.has("coupon") &&
+    form.get("savings") !== shownSavings(discountMinor, freeShipping, page.view.needsDelivery));
+  const ok = priced && !changed;
+  const noSavings = allAccepted && !priced && !applied.length;
   if (name && !ok && asked.answer) await releaseCoupons(origin, name);
   return {
     box: {
       on: true,
       results,
       codes: kept.map(r => r.code),
-      discountMinor: kept.length ? discount.toString() : null,
-      freeShipping: kept.some(r => r.freeShipping),
+      discountMinor,
+      freeShipping,
       message: noSavings ? `Remove ${codes.length === 1 ? "this code" : "these codes"} or try another discount to continue.`
         : incomplete ? INCOMPLETE_COLLECTION_MESSAGE : null,
     },
-    answer: asked.answer,
+    answer: changed ? null : asked.answer,
+    changed,
     ok,
     held: ok ? name : null,
   };

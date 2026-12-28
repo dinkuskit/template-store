@@ -8,7 +8,7 @@ The discount box sits in the checkout page's order summary. It takes codes only 
 
 - **Apply** sends the whole checkout form with `intent=apply`. The page redraws with what was typed kept, each code's result, a Discount row, and "Free" shipping when a code gives free shipping. Nothing starts.
 - **Remove** next to an applied code sends `couponRemove=<code>` and redraws the same way. A different code typed in the input stays there without being checked.
-- **Pay** checks the codes again. A refused code stops checkout and shows why. Otherwise checkout starts with the discount.
+- **Pay** checks the codes again. A refused code stops checkout and shows why. If the form carries applied codes, the store compares the discount and, for a delivery, free shipping with what the shopper saw. A change (or an older form without that comparison) gives this Pay's holds back and shows the new figures before checkout can start. A first code typed straight into Pay still works without Apply. The hidden `savings` field never sets a price.
 
 Pay goes ahead only when Coupons answered every code, every code applies, and the answer for Commerce came with them; anything less keeps checkout waiting. If the catalog or a product page can't be read, the codes aren't checked at all and the box says "Discount codes can't be checked right now".
 
