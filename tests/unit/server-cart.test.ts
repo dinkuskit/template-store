@@ -366,6 +366,29 @@ describe("store forms", () => {
     expect(readAddForm(new FormData())).toBeNull();
   });
 
+  it("keeps the whole option when its first 120 characters name another variant", () => {
+    const form = new FormData();
+    form.set("productId", "prod_map");
+    const basic = "Trail map".padEnd(120, "山");
+    const withTracks = `${basic} + GPX`;
+    form.set("options[Edition]", withTracks);
+    expect(readAddForm(form)).toEqual({ productId: "prod_map", options: { Edition: withTracks }, quantity: 1 });
+  });
+
+  it("accepts Commerce's 160-character option names and values but refuses longer ones whole", () => {
+    const form = new FormData();
+    form.set("productId", "prod_map");
+    form.set("options[Format]", "PDF");
+    const name = "Region".padEnd(160, "山"), choice = "East".padEnd(160, "山");
+    form.set(`options[${name}]`, choice);
+    expect(readAddForm(form)).toEqual({ productId: "prod_map", options: { Format: "PDF", [name]: choice }, quantity: 1 });
+    form.set(`options[${name}]`, `${choice}!`);
+    expect(readAddForm(form)).toBeNull();
+    form.delete(`options[${name}]`);
+    form.set(`options[${name}!]`, choice);
+    expect(readAddForm(form)).toBeNull();
+  });
+
   it("defaults an omitted add quantity but does not treat blank or truncated values as an add", () => {
     const form = new FormData();
     form.set("id", "item_hat");

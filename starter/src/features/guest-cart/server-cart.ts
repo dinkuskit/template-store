@@ -891,8 +891,12 @@ export function readAddForm(form: FormData): ServerCartLineInput | null {
   const productId = formText(form, "productId", 128);
   const options: Record<string, string> = {};
   for (const [name, value] of form.entries()) {
-    const match = /^options\[(.{1,80})\]$/u.exec(name);
-    if (match && typeof value === "string" && value.trim()) options[match[1]!] = value.trim().slice(0, 120);
+    const label = /^options\[(.+)\]$/u.exec(name)?.[1];
+    if (!label || typeof value !== "string") continue;
+    const choice = value.trim();
+    // Commerce matches both labels exactly. A shorter prefix can name a different variant.
+    if (label.length > 160 || choice.length > 160) return null;
+    if (choice) options[label] = choice;
   }
   return productId && Object.keys(options).length ? { productId, options, quantity } : null;
 }
