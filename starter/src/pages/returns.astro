@@ -61,10 +61,10 @@ if (entry) offerSharedPage(Astro.locals);
 
         <section class="policy-card" aria-labelledby="return-policy-heading">
           <p class="policy-card__kicker">Store policy</p>
-          <h1 id="return-policy-heading">{entry?.data?.title ?? "Returns"}</h1>
-          {intro && <p class="policy-card__intro">{intro}</p>}
+          <h1 id="return-policy-heading" {...entry?.data.title != null ? entry.edit.title : {}}>{entry?.data?.title ?? "Returns"}</h1>
+          {intro && <p class="policy-card__intro" {...entry?.edit.intro}>{intro}</p>}
           {hasBody ? (
-            <div class="policy-page__body prose" data-policy-body data-return-policy-body>
+            <div class="policy-page__body prose" data-policy-body data-return-policy-body {...entry?.edit.content}>
               <PortableText value={content} components={legacyPortableTextComponents} />
             </div>
           ) : <p class="policy-card__unset" role="status" data-return-policy-unset>This store has not published its returns policy yet.</p>}

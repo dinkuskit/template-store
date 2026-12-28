@@ -9,7 +9,6 @@ import { buildOfflineE2EEnvironment, disposableDirectory } from "../../scripts/l
 import {
   DEFAULT_SPEC_DURATION,
   SHARDS,
-  SHIPPING_SERVER_SPECS,
   SPEC_DURATIONS,
   discoverSpecs,
   getShardFilters,
@@ -35,9 +34,9 @@ test("LPT shard plan is non-empty, co-locates shipping specs, drops retired spec
   assert.ok(plan.maxToMeanRatio <= 1.15, `expected max/mean <= 1.15, got ${plan.maxToMeanRatio.toFixed(3)}`);
   assert.ok(plan.specOnlyRatio <= 1.15, `expected spec-only max/mean <= 1.15, got ${plan.specOnlyRatio.toFixed(3)}`);
 
-  // Both shipping-server specs land in the same shard so 3 of 4 shards skip booting the shipping server.
+  // All shipping-server specs land in the same shard so 3 of 4 shards skip booting the shipping server.
   const shippingShards = plan.shards.filter((bucket) =>
-    bucket.specs.some((spec) => SHIPPING_SERVER_SPECS.has(spec)),
+    planE2EServers(getShardFilters(plan, bucket.shard)).shipping,
   );
   assert.equal(shippingShards.length, 1, "all shipping-server specs should be co-located in one shard");
 

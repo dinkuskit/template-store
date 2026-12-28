@@ -76,7 +76,7 @@ if (!catalogUnavailable && checkoutAvailable && !pageError && !productCollection
             />
           </div>
         ) : content?.length ? (
-          <div class="cms-composition" data-cms-composition data-layout="portable-text">
+          <div class="cms-composition" data-cms-composition data-layout="portable-text" {...page?.edit.content}>
             <PortableText value={content} components={legacyPortableTextComponents} />
           </div>
         ) : (

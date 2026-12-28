@@ -9,7 +9,7 @@ import { armWelcomeObserver, dismissWelcome } from "./helpers/welcome";
 const proofRoot = resolve("runs/upstream-blocks-20260926/browser");
 const headers = { "X-EmDash-Request": "1" };
 const missingNativeType = "missing_local_renderer";
-const originalAllowedTypes = ["store_hero", "home_opener", "rich_text", "query_card"];
+const originalAllowedTypes = ["store_hero", "home_opener", "rich_text", "query_card", "collapsible_section", "spec_table"];
 
 async function welcome(admin: Page): Promise<void> {
   // Same home document as home-opener. The title input is entry data, not the
@@ -389,6 +389,12 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
     const nativeEditor = await popup;
     await expect(nativeEditor).toHaveURL(/\/_emdash\/admin\/content\/pages\/[^/?]+\?field=layout/);
     await nativeEditor.close();
+
+    // Opening Edit mode must leave the layout intact. The server can close an
+    // idle socket during the popup. Only this read may retry a connection reset.
+    const afterEdit = await admin.request.get(`/_emdash/api/content/pages/${item.id}`, { maxRetries: 1 });
+    expect(afterEdit.ok()).toBe(true);
+    expect((await afterEdit.json()).data.item.data.layout).toEqual(nativeBeforeEdit.layout);
 
     const fallbackHome = await saveAndPublish(admin, item.id, { ...original, content: legacyWithQuery, layout: [] });
     expect((fallbackHome.content as Array<Record<string, unknown>>).filter((block) => block._type === "dinkus.fact-rail")).toHaveLength(2);

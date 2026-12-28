@@ -61,27 +61,22 @@ if (process.env.DINKUS_CATALOG_PROFILE === "native-development") {
     "(the npm release package.json pins, or DINKUS_PAIRED_COMMERCE_DIR for a Commerce checkout you are building). Unset it.",
   );
 }
-// Commerce, Payments and Email run from this config, on Node and Cloudflare alike: the npm releases package.json pins,
-// under their Registry ids (scripts/lib/store-plugins.mjs), or a build a developer names. A Registry store build
-// (scripts/build-registry.mjs) sets DINKUS_PAIRED_COMMERCE_DIR empty and mounts none: its owner installs them there.
+// Node and Cloudflare mount pinned npm plugins or named builds. Registry installs opt out via an empty DINKUS_PAIRED_COMMERCE_DIR.
 const pairedCommerceDir = resolvePairedCommerceDir(process.env);
 const pairedCommerce = pairedCommerceDir
   ? await pairedCommerceDescriptor(pairedCommerceDir, pairedCommerceRuntimeId(process.env))
   : undefined;
-// DinkusKit Reviews runs only where DINKUS_PAIRED_REVIEWS_DIR names its build (scripts/lib/paired-reviews.mjs). Local
-// dev and every store build mount none: a store's owner installs Reviews from the Registry.
+// Reviews normally installs from the Registry. Local proofs can name a paired build.
 const pairedReviewsDir = pairedCommerce && !isCloudflare && process.env[PAIRED_REVIEWS_DIR_ENV]?.trim()
   ? resolvePairedReviewsDir(process.env)
   : null;
 const pairedReviews = pairedReviewsDir ? await pairedReviewsDescriptor(pairedReviewsDir) : undefined;
-// DinkusKit Coupons runs only where DINKUS_PAIRED_COUPONS_DIR names a built checkout (scripts/lib/paired-coupons.mjs).
+// Local proofs may also supply paired Coupons and Tax builds.
 const pairedCouponsDir = pairedCommerce && !isCloudflare ? resolvePairedCouponsDir(process.env) : null;
 const pairedCoupons = pairedCouponsDir ? await pairedCouponsDescriptor(pairedCouponsDir) : undefined;
-// DinkusKit Tax the same way, where DINKUS_PAIRED_TAX_DIR names a built checkout (scripts/lib/paired-tax.mjs).
 const pairedTaxDir = pairedCommerce && !isCloudflare ? resolvePairedTaxDir(process.env) : null;
 const pairedTax = pairedTaxDir ? await pairedTaxDescriptor(pairedTaxDir) : undefined;
-// Payments and Email always beside Commerce, and Ship where DINKUS_PAIRED_SHIP_DIR names a built plugin
-// (scripts/lib/paired-host-plugins.mjs).
+// Commerce includes Payments and Email, plus Ship when paired.
 const pairedHost = pairedCommerce ? await pairedHostPlugins(process.env) : [];
 const accessOptions = selectedRegistryAccessOptions(process.env);
 
@@ -168,6 +163,12 @@ export default defineConfig({
         "react-dom/client",
         "react/jsx-runtime",
         "react/jsx-dev-runtime",
+        // Prebundle EmDash's inline editor imports together so ProseMirror has one plugin registry.
+        ...[
+          "core", "extension-code-block-lowlight", "extension-placeholder", "extension-typography",
+          "pm/commands", "pm/model", "pm/schema-list", "pm/state", "pm/transform",
+          "react", "react/menus", "suggestion",
+        ].map(name => `emdash > @tiptap/${name}`),
       ],
     },
     server: {

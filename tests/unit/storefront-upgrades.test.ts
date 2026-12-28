@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Kysely, sql } from "kysely";
-import { OptionsRepository, SchemaRegistry } from "emdash";
+import { BlockTypeRegistry, OptionsRepository, SchemaRegistry } from "emdash";
 import { runMigrations } from "emdash/db";
 import { createDialect } from "emdash/db/sqlite";
 import { applySeed } from "emdash/seed";
@@ -48,7 +48,7 @@ describe("storefront upgrades a store runs on its own", () => {
     expect(await recorded()).toBeNull();
     expect((await products()).visual_label?.required).toBe(1);
 
-    expect(await upgradeStorefront(db)).toEqual(["001_storefront_search", "002_product_fields", "003_page_addresses", "004_category_products", "005_commerce_box_off", "006_store_folder", "007_start_in_staging", "008_product_category", "009_collection_seo"]);
+    expect(await upgradeStorefront(db)).toEqual(["001_storefront_search", "002_product_fields", "003_page_addresses", "004_category_products", "005_commerce_box_off", "006_store_folder", "007_start_in_staging", "008_product_category", "009_collection_seo", "010_homepage_section_blocks"]);
     expect(await recorded()).toEqual(ALL);
     // template-site-visibility-20261122: an upgraded store that never chose starts in staging.
     expect((await sql<{ value: string }>`select value from options where name = 'site:staging'`.execute(db)).rows[0]?.value).toBe("true");
@@ -216,7 +216,7 @@ describe("a fresh store from the current seed", () => {
       try {
         await runMigrations(beforeDb as never);
         await applySeed(beforeDb as never, JSON.parse(readFileSync("tests/fixtures/seed-before-product-categories.json", "utf8")), options);
-        await upgradeStorefront(beforeDb, { upgrades: STOREFRONT_UPGRADES.slice(0, -1) });
+        await upgradeStorefront(beforeDb, { upgrades: STOREFRONT_UPGRADES.slice(0, -2) });
         const opts = new OptionsRepository(beforeDb as never);
         await opts.set("emdash:setup_complete", true);
         await opts.set("site:staging", false);
@@ -236,7 +236,7 @@ describe("a fresh store from the current seed", () => {
       try {
         productSlugsBefore = (await sql<{ slug: string }>`select slug from ec_products where status = 'published' order by slug`.execute(startup1)).rows.map((r) => r.slug);
         expect(productSlugsBefore.length).toBeGreaterThan(0);
-        expect(await upgradeStorefront(startup1)).toEqual(["009_collection_seo"]);
+        expect(await upgradeStorefront(startup1)).toEqual(["009_collection_seo", "010_homepage_section_blocks"]);
         const afterSeo = (await sql<{ slug: string; has_seo: number; routable: number }>`
           select slug, has_seo, routable from _emdash_collections where slug in ('products', 'categories') order by slug`.execute(startup1)).rows;
         expect(afterSeo).toEqual([
@@ -257,6 +257,99 @@ describe("a fresh store from the current seed", () => {
         const productSlugsReopen = (await sql<{ slug: string }>`select slug from ec_products where status = 'published' order by slug`.execute(startup2)).rows.map((r) => r.slug);
         expect(productSlugsReopen).toEqual(productSlugsBefore);
         expect(await new OptionsRepository(startup2 as never).get("site:staging")).toBe(false);
+      } finally {
+        await startup2.destroy();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("adds homepage section block types and query_card heading while preserving custom allowedTypes and saved page layouts", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "dinkus-upgrade-010-"));
+    const url = `file:${join(dir, "content.db")}`;
+    const legacyLayout = [
+      { _type: "home_opener", _version: 1, _key: "legacy-opener", headline: "Original opener" },
+      { _type: "query_card", _version: 1, _key: "legacy-query", source: "pages", limit: 2 },
+    ];
+    try {
+      const beforeDb = new Kysely<never>({ dialect: createDialect({ url }) });
+      try {
+        await runMigrations(beforeDb as never);
+        await applySeed(beforeDb as never, JSON.parse(readFileSync("tests/fixtures/seed-before-product-categories.json", "utf8")), options);
+        await new BlockTypeRegistry(beforeDb as never).createBlockType({
+          slug: "merchant_custom",
+          label: "Merchant custom",
+          category: "Content",
+          fields: [{ slug: "title", label: "Title", type: "string" }],
+        });
+        const registry = new SchemaRegistry(beforeDb as never);
+        const beforeLayout = await registry.getField("pages", "layout");
+        await registry.updateField("pages", "layout", {
+          validation: {
+            ...beforeLayout!.validation,
+            allowedTypes: [...(beforeLayout!.validation!.allowedTypes as string[]), "merchant_custom"],
+            maxItems: 42,
+          },
+        });
+        await sql`
+          insert into ec_pages (id, slug, status, title, layout, locale)
+          values ('legacy-home-010', 'legacy-home-010', 'published', 'Legacy Home', ${JSON.stringify(legacyLayout)}, 'en')
+        `.execute(beforeDb);
+      } finally {
+        await beforeDb.destroy();
+      }
+
+      const startup1 = new Kysely<never>({ dialect: createDialect({ url }) });
+      const extendedLayout = [
+        ...legacyLayout,
+        { _type: "query_card", _version: 1, _key: "headed-query", heading: "Featured notes", source: "pages", limit: 1 },
+        { _type: "collapsible_section", _version: 1, _key: "faq-010", heading: "Care instructions", open_by_default: false },
+        { _type: "spec_table", _version: 1, _key: "specs-010", heading: "Materials", rows: [{ label: "Weight", value: "240g" }] },
+      ];
+      try {
+        expect(await upgradeStorefront(startup1)).toEqual(ALL);
+        const registry = new SchemaRegistry(startup1 as never);
+        const afterLayout = await registry.getField("pages", "layout");
+        expect(afterLayout?.validation?.allowedTypes).toEqual(
+          expect.arrayContaining(["home_opener", "rich_text", "query_card", "merchant_custom", "collapsible_section", "spec_table"]),
+        );
+        expect(afterLayout?.validation?.maxItems).toBe(42);
+        const qRow = (await sql<{ current_version: number; fields: string }>`
+          select t.current_version, v.fields
+          from _emdash_block_types t
+          join _emdash_block_type_versions v on v.block_type_id = t.id and v.version = t.current_version
+          where t.slug = 'query_card'
+        `.execute(startup1)).rows[0]!;
+        expect(qRow.current_version).toBe(1);
+        const qFields = JSON.parse(qRow.fields) as Array<{ slug: string; type: string; required?: boolean }>;
+        expect(qFields.find((f) => f.slug === "heading")).toMatchObject({ slug: "heading", type: "string" });
+
+        // Existing saved page layout (including heading-less query_card v1) survives verbatim.
+        const savedBefore = (await sql<{ layout: string }>`select layout from ec_pages where id = 'legacy-home-010'`.execute(startup1)).rows[0]!;
+        expect(JSON.parse(savedBefore.layout)).toEqual(legacyLayout);
+
+        // Updated layout using heading-less legacy query_card, headed query_card, collapsible_section, and spec_table persists cleanly.
+        const allowed = new Set(afterLayout!.validation!.allowedTypes as string[]);
+        expect(extendedLayout.every((block) => allowed.has(block._type))).toBe(true);
+        await sql`update ec_pages set layout = ${JSON.stringify(extendedLayout)} where id = 'legacy-home-010'`.execute(startup1);
+        expect(await upgradeStorefront(startup1, { all: true })).toEqual(ALL);
+        const qRowAgain = (await sql<{ fields: string }>`
+          select v.fields
+          from _emdash_block_types t
+          join _emdash_block_type_versions v on v.block_type_id = t.id and v.version = 1
+          where t.slug = 'query_card'
+        `.execute(startup1)).rows[0]!;
+        expect((JSON.parse(qRowAgain.fields) as Array<{ slug: string }>).filter((f) => f.slug === "heading")).toHaveLength(1);
+      } finally {
+        await startup1.destroy();
+      }
+
+      const startup2 = new Kysely<never>({ dialect: createDialect({ url }) });
+      try {
+        expect(await upgradeStorefront(startup2)).toEqual([]);
+        const savedAfter = (await sql<{ layout: string }>`select layout from ec_pages where id = 'legacy-home-010'`.execute(startup2)).rows[0]!;
+        expect(JSON.parse(savedAfter.layout)).toEqual(extendedLayout);
       } finally {
         await startup2.destroy();
       }
