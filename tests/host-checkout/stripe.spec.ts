@@ -195,6 +195,35 @@ test("a checkout form left open buys nothing the shopper wasn't shown, not even 
   }
 });
 
+test("one Update can remove two items that sold out and keep the rest of the cart", async ({}, info) => {
+  const keep = (await store.product("trail-guide", "Trail guide", "12")).catalogItemId;
+  const maps = [(await store.product("hill-map", "Hill map", "5")).catalogItemId, (await store.product("lake-map", "Lake map", "5")).catalogItemId];
+  const stock = async (stockStatus: string) => {
+    for (const catalogItemId of maps) await store.plugin(COMMERCE, "catalog", { op: "prices", catalogItemId, regular: "5", sale: "", stockStatus });
+  };
+  const pages = sessionCalls();
+  for (const javaScriptEnabled of [false, true]) {
+    const context = await store.shopper(browser, info, { javaScriptEnabled }), page = await context.newPage();
+    await stock("in-stock");
+    for (const id of [keep, ...maps]) await store.send(context, "POST", "/cart/add", new URLSearchParams({ id, quantity: "1" }));
+    await stock("out-of-stock");
+    await page.goto("/cart");
+    await expect(page.locator("[data-guest-cart-proceed]")).toBeDisabled();
+    for (const id of maps) {
+      const quantity = page.locator(`[data-guest-cart-qty="${id}"]`);
+      await expect(quantity).toHaveAccessibleDescription(/quantity to 0.+Update/);
+      await quantity.fill("0");
+    }
+    await page.locator(`[data-guest-cart-update="${maps[0]}"]`).press("Enter");
+    await expect(page.locator("[data-guest-cart-line] h2")).toHaveText(["Trail guide"]);
+    await page.reload();
+    await expect(page.locator("[data-guest-cart-subtotal-amount]")).toHaveText("$12.00");
+    await expect(page.locator("[data-guest-cart-proceed]")).toBeEnabled();
+    await context.close();
+  }
+  expect(sessionCalls()).toBe(pages);
+});
+
 test("a cart that costs more by now is shown again before Stripe is asked", async ({}, info) => {
   const context = await store.shopper(browser, info), page = await context.newPage(), other = await context.newPage();
   const pay = await fillCheckout(page, "camp-mug"), pages = sessionCalls();
