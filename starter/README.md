@@ -1,90 +1,81 @@
 # DinkusKit store
 
-An [EmDash](https://docs.emdashcms.com/) store with DinkusKit Commerce, Payments and Email built in. It is an ordinary
-Astro project: the pages, styles and settings in this folder are yours to change.
+[EmDash](https://docs.emdashcms.com/) on Astro with DinkusKit Commerce, Payments and Email.
 
 ## Start
 
-You need Node 24 (`.nvmrc` names the tested release) and pnpm 11.
+Use Node 24 (`.nvmrc`) and pnpm 11 (`packageManager`).
 
 ```bash
-pnpm install
-pnpm exec emdash secrets generate --write .env   # only if there is no .env yet
+pnpm install --frozen-lockfile
+pnpm exec emdash secrets generate --write .env   # new store only, if .env is absent
 pnpm dev
 ```
 
-`.env` then holds `EMDASH_ENCRYPTION_KEY`, which opens your saved payment keys and logins. Keep a backup, never commit it
-and never replace it on a store that has saved settings.
+Back up `EMDASH_ENCRYPTION_KEY` privately. It unlocks saved payment keys and logins. Never replace it or commit `.env`.
 
-Open the `localhost` address Astro prints for the shop and `/_emdash/admin` for the admin. Browsers refuse to make
-the first admin passkey on `127.0.0.1`. The store lives in `.artifacts/dev` and stays there between runs; only
-`pnpm dev:reset` deletes it.
+Open Astro's `localhost` URL and visit `/_emdash/admin`. Passkeys need `localhost`.
+For sample products, use `pnpm dev:fresh` on a new store and open admin once.
+**`pnpm dev:reset` deletes your local store in `.artifacts/dev`.**
 
-To look around with products already in the shop, run a demo store instead:
+## Verify
 
-```bash
-pnpm dev:reset   # only for a new one: deletes .artifacts/dev
-pnpm dev:fresh
+`pnpm verify` runs `pnpm typecheck`, `pnpm test` and `pnpm build`, stopping at the first failure.
+Tests check product listings, separate carts and checkout in a temporary shop. No payments or deployment.
+
+For GitHub pull request checks, optionally save `.github/workflows/verify.yml`. No store secrets required.
+
+```yaml
+name: Verify store
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm verify
 ```
 
-Open `/_emdash/admin` once and the shop fills.
+## Sell a product
 
-## Add a product
+In **Products**, name the item and **Save draft** to reveal SKU and **Regular** price in Dinkus Commerce.
+Set a Regular price and publish to list it at `/products/<slug>`. A lower **Sale** price shows a discount.
+Drafts and unpriced items stay off the Shop.
 
-In the admin, open **Products**, add a name, and **Save draft** first: SKU and **Regular** price appear in the Dinkus
-Commerce panel only after that save. Then set the Regular price and publish the product page. A new page starts as a
-draft and stays off the Shop until you publish it. A lower **Sale** price shows a discount. Without a Regular price the
-product stays in the admin and off the Shop, and an empty Shop says so. Its page is `/products/<slug>`.
+Site Settings names the header, footer and tab. Edit pages in `src/pages` and shared
+parts in `src/features`. Override fonts and colours in `src/styles/theme.css`, loaded after `src/styles/tokens.css`
+and its aizome, forest and cobalt palettes.
 
-## Put the store live
+## Go live
 
-```bash
-pnpm run deploy
-```
+Preview with `pnpm run deploy --dry-run`, then use `pnpm run deploy` on Cloudflare Workers Paid. Keep the `run`.
+Commit `wrangler.jsonc` with resource IDs. Use the private one-time terminal link for the first admin.
+See [deployment](docs/DEPLOY.md).
 
-Write `run`: plain `pnpm deploy` is another pnpm command. This puts the store on your own Cloudflare account (Workers
-Paid), saves what it creates in `wrangler.jsonc`, which you commit, and shows you, only in your terminal, a one-time link
-that makes the first admin account. `pnpm run deploy --dry-run` only says what it would do. See
-[deployment](docs/DEPLOY.md).
+Add Stripe or Authorize.net keys under **Store > Payment settings** to open checkout.
+Check `/_emdash/api/dinkus/health` for blockers. Your store [handles payments directly](docs/self-hosting.md).
+Cloudflare caches shared pages for up to two minutes. Price and publication changes clear them.
+Carts, checkout and signed-in pages stay private.
 
-Shoppers pay with your own Stripe or Authorize.net account: paste its keys on **Store > Payment settings**. Checkout
-stays closed until they are saved; `/_emdash/api/dinkus/health` says why. No order, payment or refund goes through a
-`dinkuskit.com` address ([self-hosting](docs/self-hosting.md)).
+## Maintenance
 
-Once the store is live, Cloudflare keeps the pages that are the same for every shopper for up to two minutes. A new price
-or a published page clears them. The cart, checkout and anyone signed in always get a page of their own.
-
-## Make it look like yours
-
-Put your colours and fonts in `src/styles/theme.css`. It loads after `src/styles/tokens.css`, which has every design
-token and three palettes (`aizome`, `forest` and `cobalt`), so your values win without `!important`. The header, footer
-and browser tab use the name in EmDash's Site Settings.
-
-Pages are in `src/pages`, and the parts they share in `src/features`.
-
-## Commands
-
-| Command | What it does |
-| --- | --- |
-| `pnpm dev` | Runs the store on this computer |
-| `pnpm dev:fresh` | Runs it as a demo store, with products, on `localhost` |
-| `pnpm dev:reset` | Deletes this computer's store in `.artifacts/dev` |
-| `pnpm typecheck` | Checks the code |
-| `pnpm test` | Starts a store of its own and shops in it: home, product, cart |
-| `pnpm build` | Builds the store |
-| `pnpm preview` | Serves the built store, reading `.env` when it is there. Set `EMDASH_SITE_URL` for a non-local address; a local preview uses `http://localhost` when that setting is empty |
-| `pnpm run deploy` | Puts it live |
-| `pnpm search:upgrade --database=<file>` | Reruns the storefront's database upgrades on a local store. A running store does this itself |
-| `pnpm run build:registry` | Builds for a Worker whose resources you made yourself ([when you need it](docs/registry-git-build.md)) |
-
-`.env` may hold `EMDASH_ENCRYPTION_KEY`, `DINKUS_STOREFRONT_PROFILE`, `EMDASH_SITE_URL` and `DINKUS_EMAIL_FROM`. A value
-already set in the shell wins, and `pnpm run deploy` takes all but the key from `wrangler.jsonc`.
-
-## Update Commerce, Payments or Email
-
-They are exact npm versions in `package.json`. Change the version, run `pnpm install` and deploy again; don't use the
-Registry button in the admin for a plugin that is built in. To work on one yourself, build it in its own checkout and
-name it: `DINKUS_PAIRED_COMMERCE_DIR=../commerce pnpm dev` (`DINKUS_PAIRED_PAYMENTS_DIR` and `DINKUS_PAIRED_SHIP_DIR` do
-the same for those).
+- `pnpm preview` serves the build with `.env`. Set `EMDASH_SITE_URL` outside localhost.
+- `pnpm search:upgrade --database=<file>` reruns automatic upgrades.
+- `pnpm run build:registry` targets [existing Worker resources](docs/registry-git-build.md).
+- Shell values override `.env`. Deployment reads `DINKUS_STOREFRONT_PROFILE`, `EMDASH_SITE_URL` and
+  `DINKUS_EMAIL_FROM` from `wrangler.jsonc`.
+- Update built-in plugins in `package.json` instead of Registry. Run `pnpm install`, verify and redeploy.
+  Try local builds via `DINKUS_PAIRED_COMMERCE_DIR=../commerce pnpm dev`, `DINKUS_PAIRED_PAYMENTS_DIR`
+  or `DINKUS_PAIRED_SHIP_DIR`.
 
 MIT.

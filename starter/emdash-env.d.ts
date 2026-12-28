@@ -19,6 +19,31 @@ export interface Category {
   terms?: Record<string, TaxonomyTerm[]>;
 }
 
+export interface PageLayoutStoreHeroV1Block {
+  _type: "store_hero";
+  _version: 1;
+  _key: string;
+  "layout"?: "split" | "full_bleed" | "compact" | null;
+  "overlay_strength"?: "none" | "light" | "medium" | "dark" | null;
+  "image_fit"?: "contain" | "cover" | null;
+  "image_focal"?: "center" | "top" | "bottom" | null;
+  "image"?: { id: string; src?: string; alt?: string; caption?: string; width?: number; height?: number; filename?: string; mimeType?: string; blurhash?: string; dominantColor?: string; focalX?: number; focalY?: number; provider?: string; previewUrl?: string; meta?: Record<string, unknown>; darkVariant?: { id: string; src?: string; alt?: string; caption?: string; width?: number; height?: number; filename?: string; mimeType?: string; blurhash?: string; dominantColor?: string; focalX?: number; focalY?: number; provider?: string; previewUrl?: string; meta?: Record<string, unknown> } } | null;
+  "image_alt"?: string | null;
+  "eyebrow"?: string | null;
+  "headline": string;
+  "deck"?: string | null;
+  "primary_label"?: string | null;
+  "primary_href"?: string | null;
+  "secondary_label"?: string | null;
+  "secondary_href"?: string | null;
+  "tertiary_label"?: string | null;
+  "tertiary_href"?: string | null;
+  "facts"?: { "label": string; "value": string }[] | null;
+  "featured_caption"?: string | null;
+}
+
+export type PageLayoutStoreHeroBlock = PageLayoutStoreHeroV1Block;
+
 export interface PageLayoutHomeOpenerV1Block {
   _type: "home_opener";
   _version: 1;
@@ -48,13 +73,14 @@ export interface PageLayoutQueryCardV1Block {
   _type: "query_card";
   _version: 1;
   _key: string;
+  "heading"?: string | null;
   "source": string;
   "limit": number;
 }
 
 export type PageLayoutQueryCardBlock = PageLayoutQueryCardV1Block;
 
-export type PageLayoutBlock = PageLayoutHomeOpenerBlock | PageLayoutRichTextBlock | PageLayoutQueryCardBlock;
+export type PageLayoutBlock = PageLayoutStoreHeroBlock | PageLayoutHomeOpenerBlock | PageLayoutRichTextBlock | PageLayoutQueryCardBlock | ProductDetailsCollapsibleSectionBlock | ProductDetailsSpecTableBlock;
 
 export interface Page {
   id: string;

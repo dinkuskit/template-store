@@ -7,6 +7,7 @@
  */
 export const BUDGETS = Object.freeze([
   { fileCount: 200, unpackedBytes: 1_975_000, why: "The first archive of starter/ on its own, with about one percent to spare." },
+  { fileCount: 200, unpackedBytes: 1_980_000, why: "Adds keyed homepage section blocks, query_card headings, and schema upgrade 010." },
 ]);
 
 /** What a new store was before starter/: the scaffold of commit 5dc3b45. */

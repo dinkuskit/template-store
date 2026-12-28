@@ -10,7 +10,8 @@ const link = "https://shop.example.test/cart/c/cap-1?key=abc123";
 const sent: unknown[] = [];
 const binding = { async send(message: unknown) { sent.push(message); return { messageId: "m-" + sent.length }; } };
 const ctx = { log: { info() {} } } as never;
-const deliver = guardedDeliver(createCloudflareEmailDeliver({ from: "orders@shop.example.test" }, async () => ({ EMAIL: binding })));
+const sender = storeCloudflareEmail(storeEmailFrom({ DINKUS_EMAIL_FROM: " hello@mail.example.test " }, "https://shop.example.test"));
+const deliver = guardedDeliver(createCloudflareEmailDeliver(sender.options, async () => ({ EMAIL: binding })));
 const email = (text: string, html?: string) => ({ message: { to: "pat@example.test", subject: "Hello", text, ...(html ? { html } : {}) }, source: "dinkus-email" });
 
 describe("the store's Cloudflare sender", () => {
@@ -24,7 +25,7 @@ describe("the store's Cloudflare sender", () => {
       `Your cart: ${link}`,
     ]) await deliver(email(text) as never, ctx);
     expect(sent).toHaveLength(4);
-    expect(sent[0]).toMatchObject({ from: { email: "orders@shop.example.test" }, to: "pat@example.test", subject: "Hello" });
+    expect(sent[0]).toMatchObject({ from: { email: "hello@mail.example.test", name: "mail.example.test" }, to: "pat@example.test", subject: "Hello" });
   });
 
   it("refuses the abandoned cart email, in text or HTML, with MARKETING_BLOCKED and sends nothing", async () => {
@@ -48,11 +49,11 @@ describe("the store's Cloudflare sender", () => {
   });
 
   it("is EmDash's exclusive email provider under Cloudflare's own id, so Settings > Email shows cloudflare-email", () => {
-    const plugin = createPlugin({ from: "orders@shop.example.test" });
+    const plugin = createPlugin(sender.options);
     expect(plugin.id).toBe(CLOUDFLARE_EMAIL_PLUGIN_ID);
     expect(plugin.capabilities).toEqual(["hooks.email-transport:register"]);
     expect(plugin.hooks?.["email:deliver"]).toMatchObject({ exclusive: true });
-    expect(storeCloudflareEmail("orders@shop.example.test")).toMatchObject({ id: "cloudflare-email", format: "native", options: { from: "orders@shop.example.test" } });
+    expect(sender).toMatchObject({ id: "cloudflare-email", format: "native" });
   });
 
   it("sends from orders@ the store's host unless DINKUS_EMAIL_FROM names another address", () => {

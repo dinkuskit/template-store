@@ -113,6 +113,24 @@ test("shipping profile uses installed catalog and fail-closes without an install
     "preview",
   );
   await expect(page.locator("[data-product-status]")).toHaveText("Preview only · not purchasable");
+  await expect(page.locator("[data-emdash-ref], #emdash-toolbar, .emdash-inline-editor")).toHaveCount(0);
+  // With no Commerce name, the preview renders the actual Products title.
+  const preview = await context.request.get("/_emdash/api/content/products/boxy-tee-preview");
+  expect(preview.ok()).toBe(true);
+  const entry = (await preview.json()).data.item;
+  await context.addCookies([{ name: "emdash-edit-mode", value: "true", url: page.url() }]);
+  await admin.goto("/products/boxy-tee-preview");
+  await expect(admin.getByRole("checkbox", { name: "Edit mode" })).toBeChecked();
+  const title = admin.locator("main h1");
+  await expect(title).toHaveText(entry.data.title);
+  expect(JSON.parse(await title.getAttribute("data-emdash-ref") ?? "null")).toMatchObject({
+    collection: "products", id: entry.id, field: "title",
+  });
+  await title.click();
+  await expect(title).toHaveAttribute("data-emdash-editing", "");
+  await expect(title).toBeFocused();
+  await admin.screenshot({ path: resolve(root, "editor-preview-title.png"), animations: "disabled" });
+  await title.press("Escape");
   await expect(page.locator("[data-stock-value]")).toHaveCount(0);
   await expect(page.locator("[data-product-sku]")).toHaveCount(0);
   await expect(page.locator("[data-product-gtin]")).toHaveCount(0);

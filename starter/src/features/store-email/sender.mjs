@@ -20,7 +20,8 @@ export function storeCloudflareEmail(from) {
     version: "1.0.0",
     entrypoint: fileURLToPath(new URL("./cloudflare-email.ts", import.meta.url)),
     format: "native",
-    options: { from },
+    // EmDash 1.8 turns a plain address into { email }, but Workers requires a name on address objects.
+    options: { from: { email: from, name: from.slice(from.lastIndexOf("@") + 1) } },
     capabilities: ["hooks.email-transport:register"],
   };
 }

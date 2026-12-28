@@ -9,7 +9,7 @@ import { armWelcomeObserver, dismissWelcome } from "./helpers/welcome";
 const proofRoot = resolve("runs/upstream-blocks-20260926/browser");
 const headers = { "X-EmDash-Request": "1" };
 const missingNativeType = "missing_local_renderer";
-const originalAllowedTypes = ["home_opener", "rich_text", "query_card"];
+const originalAllowedTypes = ["store_hero", "home_opener", "rich_text", "query_card", "collapsible_section", "spec_table"];
 
 async function welcome(admin: Page): Promise<void> {
   // Same home document as home-opener. The title input is entry data, not the
@@ -156,7 +156,7 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
   expect(Array.isArray(originalContent)).toBe(true);
   const legacyHero = (originalContent as Array<Record<string, unknown>>).find((block) => block._type === "dinkus.page-hero");
   expect(legacyHero).toMatchObject({ primaryLabel: "Shop the collection", primaryHref: "#commerce-catalog", secondaryLabel: "View products", secondaryHref: "#commerce-catalog" });
-  expect(originalLayout[0]?._type).toBe("home_opener");
+  expect(originalLayout[0]).toMatchObject({ _type: "store_hero", _version: 1, _key: "starter-store-hero" });
   const originalFactRails = (originalContent as Array<Record<string, unknown>>).filter((block) => block._type === "dinkus.fact-rail");
   expect(originalFactRails).toHaveLength(1);
 
@@ -167,7 +167,7 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
   await admin.getByRole("menuitem", { name: "Duplicate", exact: true }).click();
   const copiedBlock = admin.locator("[data-block-key]").nth(1);
   // 1.5 shows blocks collapsed; open the copy to edit it.
-  const copiedToggle = copiedBlock.getByRole("button", { name: "Home opener", exact: true });
+  const copiedToggle = copiedBlock.getByRole("button", { name: "Store hero", exact: true });
   if ((await copiedToggle.getAttribute("aria-expanded")) !== "true") await copiedToggle.click();
   const copiedHeadline = copiedBlock.getByRole("textbox", { name: "Headline" });
   await expect(copiedHeadline).toHaveValue("Everyday essentials, clearly presented");
@@ -182,13 +182,15 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
   expect((await publishResponse).ok()).toBe(true);
   const copied = (await (await admin.request.get(`/_emdash/api/content/pages/${item.id}`)).json()).data.item.data as Record<string, unknown>;
   const copiedLayout = copied.layout as Array<Record<string, unknown>>;
+  expect(copied.title).toEqual(original.title);
   expect(copiedLayout).toHaveLength(2);
   expect(copiedLayout[0].headline).toBe("Everyday essentials, clearly presented");
   expect(copiedLayout[1].headline).toBe("A separately edited opener copy");
   expect(copiedLayout[0]._key).not.toBe(copiedLayout[1]._key);
   await page.goto("/");
-  await expect(page.locator('[data-layout="blocks"] [data-home-opener] h1')).toHaveText("Everyday essentials, clearly presented");
-  await expect(page.locator('[data-layout="blocks"] [data-home-opener] h2')).toHaveText("A separately edited opener copy");
+  await expect(page.locator('[data-canvas-block="starter-store-hero"] h1[data-canvas-field="headline"]')).toHaveText("Everyday essentials, clearly presented");
+  await expect(page.locator('[data-store-hero]').nth(1)).toHaveAttribute("data-canvas-block", String(copiedLayout[1]._key));
+  await expect(page.locator('[data-layout="blocks"] [data-store-hero] h2')).toHaveText("A separately edited opener copy");
   await page.screenshot({ path: resolve(evidence, "public-seeded-blocks.png"), fullPage: true, animations: "disabled" });
 
   const collection = `block_notices_${testInfo.project.name === "chromium-mobile" ? "m" : "d"}`;
@@ -342,15 +344,57 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
     await expect(page.locator('[data-layout="portable-text"] [data-dinkus-block="query-card"]')).toHaveCount(0);
     await expect(page.locator('[data-layout="portable-text"] .dinkus-page-hero')).toHaveCount(1);
 
+    // EmDash's media picker can persist only an id. Resolve that id after a real save.
+    const buffer = await page.locator(".dinkus-page-hero").first().screenshot({ animations: "disabled" });
+    const upload = await admin.request.post("/_emdash/api/media", {
+      headers, multipart: { file: { name: "hero.png", mimeType: "image/png", buffer } },
+    });
+    expect(upload.ok(), await upload.text()).toBe(true);
+    const media = (await upload.json()).data.item;
+    const withPhoto = {
+      ...originalLayout[0], image: { id: media.id, provider: "local" }, image_alt: "Shop introduction",
+      image_fit: "cover", image_focal: "bottom", featured_caption: "Featured image",
+      tertiary_label: "Our story", tertiary_href: "/about",
+    };
+    await saveAndPublish(admin, item.id, { ...original, layout: [
+      withPhoto, { ...withPhoto, _key: "alternate-hero", layout: "full_bleed", overlay_strength: "dark" },
+      { ...withPhoto, _key: "compact-hero", layout: "compact" },
+    ] });
+    await page.goto("/");
+    const firstHero = page.locator('[data-hero-layout="split"]');
+    const photo = firstHero.getByRole("img", { name: "Shop introduction" });
+    await expect.poll(() => photo.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+    await expect(photo).toHaveCSS("object-fit", "cover");
+    await expect(photo).toHaveCSS("object-position", "50% 100%");
+    await expect(firstHero.locator("figcaption")).toHaveText("Featured image");
+    await expect(firstHero.getByRole("link", { name: "Our story" })).toHaveAttribute("href", "/about");
+    await expect(page.locator('[data-hero-layout="full_bleed"] img')).toHaveCSS("opacity", "0.3");
+    await expect(page.locator('[data-hero-layout="compact"] img')).toBeVisible();
+
     const nativeBeforeEdit = await saveAndPublish(admin, item.id, { ...original, layout: copiedLayout });
     expect(nativeBeforeEdit.content).toEqual(originalContent);
-    expect((nativeBeforeEdit.layout as Array<Record<string, unknown>>)[0]?._type).toBe("home_opener");
+    expect((nativeBeforeEdit.layout as Array<Record<string, unknown>>)[0]?._type).toBe("store_hero");
     await context.addCookies([{ name: "emdash-edit-mode", value: "true", url: testInfo.project.use.baseURL as string }]);
     await admin.goto("/");
-    await expect(admin.locator("[data-home-opener] h1")).toHaveText("Everyday essentials, clearly presented");
+    await expect(admin.locator("[data-store-hero] h1")).toHaveText("Everyday essentials, clearly presented");
     await expect(admin.getByRole("checkbox", { name: "Edit mode" })).toBeChecked();
     await expect(admin.getByRole("button", { name: "Hide toolbar" })).toBeVisible();
     await admin.screenshot({ path: resolve(evidence, "public-authenticated-edit-mode.png"), fullPage: true, animations: "disabled" });
+    // EmDash 1.8 opens the layout field in admin. The nested headline is not pages.title.
+    const container = admin.locator('[data-layout="blocks"]');
+    const annotation = JSON.parse(await container.getAttribute("data-emdash-ref") ?? "null");
+    expect(annotation).toMatchObject({ collection: "pages", id: item.id, field: "layout" });
+    const popup = admin.waitForEvent("popup", { timeout: 10_000 });
+    await container.locator('[data-canvas-block="starter-store-hero"] h1').click();
+    const nativeEditor = await popup;
+    await expect(nativeEditor).toHaveURL(/\/_emdash\/admin\/content\/pages\/[^/?]+\?field=layout/);
+    await nativeEditor.close();
+
+    // Opening Edit mode must leave the layout intact. The server can close an
+    // idle socket during the popup. Only this read may retry a connection reset.
+    const afterEdit = await admin.request.get(`/_emdash/api/content/pages/${item.id}`, { maxRetries: 1 });
+    expect(afterEdit.ok()).toBe(true);
+    expect((await afterEdit.json()).data.item.data.layout).toEqual(nativeBeforeEdit.layout);
 
     const fallbackHome = await saveAndPublish(admin, item.id, { ...original, content: legacyWithQuery, layout: [] });
     expect((fallbackHome.content as Array<Record<string, unknown>>).filter((block) => block._type === "dinkus.fact-rail")).toHaveLength(2);
@@ -450,7 +494,8 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
     expect(migratedLayout[0]?._type).toBe("home_opener");
     expect(migratedLayout[0]).toMatchObject({ primary_label: "Shop the collection", primary_href: "#commerce-catalog", secondary_label: "View products", secondary_href: "#commerce-catalog" });
     await page.goto("/");
-    await expect(page.locator('[data-layout="blocks"] [data-home-opener] h1')).toHaveText("Everyday essentials, clearly presented");
+    await expect(page.locator('[data-layout="blocks"] [data-home-opener] h1[data-canvas-field="headline"]')).toHaveText("Everyday essentials, clearly presented");
+    await expect(page.locator("[data-home-opener]")).toHaveAttribute("data-canvas-block", String(migratedLayout[0]._key));
     await expect(page.locator(".home-opener__primary")).toHaveAttribute("href", "#commerce-catalog");
     await expect(page.locator('.home-opener__actions a[href="#commerce-catalog"]')).toHaveText(["Shop the collection", "View products"]);
 
@@ -459,7 +504,7 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
       legacyContentRetainedDuringBlocksEdit: JSON.stringify(originalContent) === JSON.stringify(original.content),
       legacyFallbackAfterLayoutRemoval: true,
       publicEditMode: "authenticated Edit-mode toolbar and rendered first-class block; editing remains in admin",
-      independentHomeOpenerCopy: true,
+      independentStoreHeroCopy: true,
       legacyRevisionRestored: true,
       originalLegacyContentRestored: true,
       migrationPreviewNoWrite: true,
