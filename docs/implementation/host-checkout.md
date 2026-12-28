@@ -13,7 +13,7 @@ step of checkout, settlement or the agents' tools calls a `dinkuskit.com` addres
 | `starter/src/features/store-host/services.ts` | Whose store each request is: this one, with its own checkout and settings. Only the playground's middleware makes a request a demo's instead |
 | `starter/src/features/guest-cart/host-checkout.ts` | Turns each answer of the host into the shopper's next page |
 | `starter/src/pages/checkout/index.astro` | Starts checkout from the form. `Continue to payment` goes on with the one under way |
-| `starter/src/pages/checkout/pay.astro` | Authorize.net only: posts the form token from a full page |
+| `starter/src/pages/checkout/pay.astro` | Authorize.net only: serves the `AcceptUI.js` SAQ-A lightbox (bound `POST /checkout/pay`), or posts a draining legacy `Accept Hosted` form token from a full page |
 | `starter/src/pages/checkout/success.astro` | Asks what happened before it shows anything |
 | `starter/src/pages/webhooks/payments/[provider].ts` | The same notices on a Node server and in `astro dev` |
 | `starter/src/features/store-host/health.ts` | Whether checkout is open and what to fix |
@@ -23,7 +23,8 @@ step of checkout, settlement or the agents' tools calls a `dinkuskit.com` addres
 | Host says | Page |
 | --- | --- |
 | `redirect` | Stripe's page. Only `https://checkout.stripe.com` is ever opened |
-| `form` | `/checkout/pay`, which posts to `https://test.authorize.net/payment/payment` or `https://accept.authorize.net/payment/payment` |
+| `accept_ui` | `/checkout/pay`, which opens Authorize.net's `AcceptUI.js` SAQ-A lightbox from `https://jstest.authorize.net` or `https://js.authorize.net` and posts `opaqueData` back to `/checkout/pay` |
+| `form` | `/checkout/pay`, which posts a draining legacy `Accept Hosted` token to `https://test.authorize.net/payment/payment` or `https://accept.authorize.net/payment/payment` |
 | `paid` | The receipt, drawn from the order Commerce made |
 | `unpaid` | "Your payment isn't finished", with **Continue to payment** |
 | `pending` | "Confirming your payment", which checks again by itself |
@@ -47,9 +48,11 @@ The posted token goes on to Commerce, which compares it once more as it locks th
 
 ## Safety
 
-- **The pay page** may post its form to one Authorize.net origin and nowhere else (`form-action`), runs one script it
-  names itself, opens no frame, and is never cached. No other page gets that rule. Without script the shopper presses the
-  button.
+- **The pay page** is never cached, and no other page gets its rule. In `AcceptUI.js` SAQ-A lightbox mode, `script-src`,
+  `connect-src`, and `frame-src` are scoped strictly to the matching Authorize.net origin (`jstest.authorize.net` /
+  `apitest.authorize.net` or `js.authorize.net` / `api.authorize.net`), with `form-action 'self'`. In legacy
+  `Accept Hosted` mode, the page stays full-page with `frame-src 'none'`, posts its form to one Authorize.net origin and
+  nowhere else (`form-action`), runs one nonce'd script, and falls back to a button without script.
 - **Notices** pass the public boundary only as `POST` at `/webhooks/payments/stripe` and
   `/webhooks/payments/authorize-net`. They have a rate limit apart from shoppers', 256 KiB at most, and Payments checks
   the signature.

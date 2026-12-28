@@ -66,7 +66,7 @@ const COMMERCE_PUBLIC_START_PATH =
 // abandoned cart email's stop confirmation (commerce-abandoned-cart-email-20261122). /cart/update is the cart
 // page's own form, Update and Check out (template-cart-checkout-saves-quantities-20261123).
 const STORE_CART_POST_PATH = /^\/cart\/(?:(?:add|change|update)(?:\.js)?|stop)$/;
-const STORE_CHECKOUT_FORM_PATH = /^\/checkout$/;
+const STORE_CHECKOUT_FORM_PATH = /^\/checkout(?:\/pay)?$/;
 // The order lookup form posts to its own page, which asks Commerce inside the server (commerce-order-lookup-20261122).
 const STORE_ORDER_LOOKUP_FORM_PATH = /^\/track-order$/;
 // The buyer's review form posts to its own page, which hands the review to Reviews inside the server

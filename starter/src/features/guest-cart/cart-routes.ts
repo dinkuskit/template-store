@@ -91,7 +91,7 @@ function refused(context: APIContext, code: string): Response {
 }
 
 /** GET /cart.js: the cart, as the page script and agents read it (Shopify's /cart.js). */
-export const getCart: APIRoute = async (context) => json(cartJson(await readServerCart(contextOf(context)), isDemoStore(context.locals)));
+export const getCart: APIRoute = async (context) => json(cartJson(await readServerCart(contextOf(context), { readOnly: true }), isDemoStore(context.locals)));
 
 /** POST /cart/add (a plain form) and /cart/add.js (script): add one item, Shopify-style. */
 export const postAdd: APIRoute = async (context) => {
@@ -110,6 +110,12 @@ export const postAdd: APIRoute = async (context) => {
 export const postChange: APIRoute = async (context) => {
   if (!sameStoreRequest(context)) return refused(context, "FORBIDDEN");
   const body = await readBody(context);
+  if (body && (body instanceof FormData ? body.get("intent") : body.intent) === "cancel") {
+    const res: ServerCartResult = { ok: false, error: { code: "CHECKOUT_FROZEN", message: "Cancel the open payment before editing your cart." } };
+    return wantsJson(context.request, context.url)
+      ? json({ ...cartJson(res, isDemoStore(context.locals)), code: "CHECKOUT_FROZEN" }, 409)
+      : seeOther(withQuery("/cart", "cart_error", "CHECKOUT_FROZEN"));
+  }
   const change = body ? readChangeForm(asForm(body)) : null;
   if (!change) return refused(context, "INVALID_CART");
   const result = await setServerCartQuantity(contextOf(context), change.id, change.quantity);
@@ -125,6 +131,7 @@ export const postChange: APIRoute = async (context) => {
 export const postUpdateForm: APIRoute = async (context) => {
   if (!sameStoreRequest(context)) return refused(context, "FORBIDDEN");
   const form = await readBoundedForm(context.request, MAX_BODY_BYTES);
+  if (form?.get("intent") === "cancel") return seeOther(withQuery("/cart", "cart_error", "CHECKOUT_FROZEN"));
   const read = form ? readUpdatesForm(form) : null;
   if (!read) return refused(context, "INVALID_CART");
   const current = await readServerCart(contextOf(context));
@@ -196,6 +203,10 @@ export const postUpdate: APIRoute = async (context) => {
   if (!sameStoreRequest(context)) return refused(context, "FORBIDDEN");
   const body = await readBody(context);
   if (!body || body instanceof FormData) return refused(context, "INVALID_CART");
+  if (body.intent === "cancel") {
+    const res: ServerCartResult = { ok: false, error: { code: "CHECKOUT_FROZEN", message: "Cancel the open payment before editing your cart." } };
+    return json({ ...cartJson(res, isDemoStore(context.locals)), code: "CHECKOUT_FROZEN" }, 409);
+  }
   const lines = agentLines(body.lines);
   const version = body.version;
   const key = body.key;

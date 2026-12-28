@@ -1,3 +1,4 @@
+import { formatUsdMinor } from "../store-shell/price.js";
 import { readCommerceCatalogSnapshots } from "../commerce-catalog/index.js";
 import { acquireGuestCheckoutAdmission, type GuestCheckoutAdmission } from "./checkout-admission.js";
 import { DEFAULT_CONTACT_REQUIREMENTS, type GuestCheckoutContactRequirements } from "./index.js";
@@ -19,6 +20,19 @@ import {
   type ServerCartResult,
 } from "./server-cart.js";
 
+export type OfferView = Readonly<{
+  frozenMinor: string | null;
+  frozenText: string | null;
+  liveText: string | null;
+  direction: "equal" | "drop" | "rise" | "unknown";
+  continueLabel: string;
+  cancelLabel: string;
+  priceNote: string | null;
+  checking: boolean;
+  canCancel: boolean;
+  releasedNote: boolean;
+}>;
+
 export type ServerCartPage = Readonly<{
   result: ServerCartResult;
   view: GuestCartView;
@@ -33,11 +47,66 @@ export type ServerCartPage = Readonly<{
   error: string | null;
   /** The cart key's public half, which names the cart a form was drawn for. */
   cartId: string | null;
+  /** SHA-256 fingerprint of the active attempt, tying Continue to the payment shown in this tab (#405). */
+  paymentTag: string | null;
+  /** Frozen-offer vs live-estimate display view (D2/D3/D4). */
+  offer: OfferView;
   /** Names what this page shows of the cart: its items, prices and shipping rate. Null when Commerce gave no token. */
   reviewToken: string | null;
   /** Arrived from the abandoned cart email's stop link: the cart it opened, which the confirmation names. */
   askStop: string | null;
 }>;
+
+/** SHA-256 tag of an attempt id so stale tabs fail closed without exposing internal IDs unnecessarily. */
+export async function paymentTag(attemptId: string | null | undefined): Promise<string | null> {
+  if (!attemptId) return null;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(attemptId));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const fmtMoney = (m: Readonly<{ currency: string; minor: string }> | null | undefined) =>
+  m && m.currency === "USD" && /^\d+$/u.test(m.minor) ? formatUsdMinor(m.minor) : null;
+
+const fmtHm = (sec: number | null | undefined) => {
+  if (typeof sec !== "number" || !Number.isFinite(sec) || sec <= 0) return null;
+  const d = new Date(sec * 1000);
+  return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+};
+
+function buildOfferView(result: ServerCartResult): OfferView {
+  const co = result.checkout;
+  const frozen = co ? (co.frozenTotal ?? co.total ?? null) : null;
+  const live = co?.liveEstimateTotal ?? null;
+  const frozenText = fmtMoney(frozen);
+  const liveText = fmtMoney(live);
+  const direction: OfferView["direction"] = frozen && live && frozen.currency === live.currency
+    ? (BigInt(live.minor) === BigInt(frozen.minor) ? "equal" : BigInt(live.minor) < BigInt(frozen.minor) ? "drop" : "rise")
+    : "unknown";
+  const lp = co?.lifecyclePhase;
+  const checking = Boolean(co?.attemptId && (lp === "preparing" || lp === "in_flight" || lp === "cancelling" || lp === "releasing" || (!lp && co.state === "recoverable-failure")));
+  const canCancel = Boolean(co?.attemptId && co.permittedActions?.includes("cancel_checkout"));
+  const releasedNote = lp === "released" || co?.state === "released-retry";
+  const until = fmtHm(co?.paymentExpiresAt);
+  const priceNote = direction === "drop" && liveText
+    ? `Prices changed. Current estimate ${liveText}.`
+    : direction === "rise" && frozenText && liveText
+      ? `Your open payment is still ${frozenText}${until ? ` until ${until}` : ""}. Updating re-prices at current prices (${liveText}).`
+      : direction === "unknown" && co?.attemptId && !checking && lp === "open"
+        ? "Prices may have changed."
+        : null;
+  return {
+    frozenMinor: frozen?.minor ?? null,
+    frozenText,
+    liveText,
+    direction,
+    continueLabel: frozenText ? `Continue to payment — ${frozenText}` : "Continue to payment",
+    cancelLabel: direction === "drop" ? "Update to current price (cancels open payment)" : "Update cart (cancels open payment)",
+    priceNote,
+    checking,
+    canCancel,
+    releasedNote,
+  };
+}
 
 function paymentHoldsCart(result: ServerCartResult): boolean {
   const checkout = result.checkout;
@@ -61,13 +130,13 @@ export function stripePageUrl(address: string | null | undefined): string | null
   }
 }
 
-function buildServerCartPage(
+async function buildServerCartPage(
   ctx: ServerCartContext,
   result: ServerCartResult,
   snapshots: readonly GuestCartCatalogSnapshot[] | null,
   snapshotFailed: boolean,
   checkoutAdmitted: boolean,
-): ServerCartPage {
+): Promise<ServerCartPage> {
   const lines = result.cart?.lines ?? [];
   const view = presentGuestCart({
     intent: { version: GUEST_CART_VERSION, lines: lines.map((line) => ({ id: line.catalogItemId, quantity: line.quantity })) },
@@ -84,6 +153,8 @@ function buildServerCartPage(
     view,
     snapshots,
     cartId: cartKeyId(readCartKey(ctx.cookies)),
+    paymentTag: await paymentTag(result.checkout?.attemptId),
+    offer: buildOfferView(result),
     reviewToken: (result.ok && result.reviewToken) || null,
     paymentHeld: paymentHoldsCart(result),
     continuePayment: paymentHoldsCart(result) && !isDemoStore(ctx.locals),
@@ -102,7 +173,7 @@ function buildServerCartPage(
  * price from Commerce's catalog, and the notes a plain form redirect leaves in the query.
  */
 export async function loadServerCartPage(ctx: ServerCartContext, checkoutAdmitted: boolean): Promise<ServerCartPage> {
-  const result = await readServerCart(ctx);
+  const result = await readServerCart(ctx, { readOnly: ctx.request.method === "GET" });
   const lines = result.cart?.lines ?? [];
   let snapshots: GuestCartCatalogSnapshot[] | null = [];
   let snapshotFailed = false;
@@ -170,7 +241,7 @@ export async function loadGuestCheckoutSsrData<TCouponBox>(input: Readonly<{
           runtime: cartContext.locals.emdash as never,
           request: cartContext.request,
         }).catch(() => null),
-    readServerCart(cartContext),
+    readServerCart(cartContext, { readOnly: cartContext.request.method === "GET" }),
     hasCartKey ? loadCouponBox() : Promise.resolve(couponsOff),
   ]);
 
@@ -223,7 +294,7 @@ export async function loadGuestCheckoutSsrData<TCouponBox>(input: Readonly<{
     }
   }
 
-  const page = buildServerCartPage(cartContext, rawResult, snapshots, snapshotFailed, admitted);
+  const page = await buildServerCartPage(cartContext, rawResult, snapshots, snapshotFailed, admitted);
   const coupons =
     !page.view.empty && !isPaymentHeld
       ? couponSettled.status === "fulfilled"

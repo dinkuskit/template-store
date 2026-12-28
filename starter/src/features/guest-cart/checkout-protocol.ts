@@ -63,11 +63,26 @@ function parseFulfillment(status: unknown, completed: unknown): GuestCheckoutFul
   return { status, ...(carrier ? { carrier } : {}), ...(tracking ? { tracking } : {}) };
 }
 
+export type CheckoutLifecyclePhase =
+  | "editable" | "preparing" | "open" | "in_flight" | "cancelling" | "releasing" | "released" | "paid";
+export type CheckoutPermittedAction =
+  | "edit_cart" | "start_checkout" | "continue_payment" | "cancel_checkout" | "view_status" | "view_order";
+
+const LIFECYCLE_PHASES = new Set<string>(["editable", "preparing", "open", "in_flight", "cancelling", "releasing", "released", "paid"]);
+const PERMITTED_ACTIONS = new Set<string>(["edit_cart", "start_checkout", "continue_payment", "cancel_checkout", "view_status", "view_order"]);
+
 export type GuestCheckoutProjection = Readonly<{
   schema: typeof GUEST_CHECKOUT_PROJECTION_SCHEMA;
   state: "pending" | "paid" | "recoverable-failure" | "released-retry";
+  lifecyclePhase?: CheckoutLifecyclePhase;
+  permittedActions?: readonly CheckoutPermittedAction[];
   attemptId: string | null;
   redirectUrl: string | null;
+  frozenTotal?: GuestCheckoutMoney | null;
+  liveEstimateTotal?: GuestCheckoutMoney | null;
+  total?: GuestCheckoutMoney | null;
+  paymentExpiresAt?: number | null;
+  earliestVerificationAt?: number | null;
   order: Readonly<{
     orderId: string;
     receiptId: string;
@@ -387,11 +402,31 @@ function projectCheckout(value: unknown): GuestCheckoutProjection | null {
       (!value.attemptId || value.retryAfter !== value.attemptId)) return null;
   const pricing = parseCheckoutPricing(value.pricing);
   const total = parseMoney(value.total);
+  const lifecyclePhase = typeof value.lifecyclePhase === "string" && LIFECYCLE_PHASES.has(value.lifecyclePhase)
+    ? value.lifecyclePhase as CheckoutLifecyclePhase
+    : undefined;
+  const permittedActions = Array.isArray(value.permittedActions)
+    ? value.permittedActions.filter((a): a is CheckoutPermittedAction => typeof a === "string" && PERMITTED_ACTIONS.has(a))
+    : undefined;
+  const frozenTotal = value.frozenTotal === null ? null : parseMoney(value.frozenTotal);
+  const liveEstimateTotal = value.liveEstimateTotal === null ? null : parseMoney(value.liveEstimateTotal);
+  const paymentExpiresAt = value.paymentExpiresAt === null || (typeof value.paymentExpiresAt === "number" && Number.isFinite(value.paymentExpiresAt))
+    ? value.paymentExpiresAt
+    : undefined;
+  const earliestVerificationAt = value.earliestVerificationAt === null || (typeof value.earliestVerificationAt === "number" && Number.isFinite(value.earliestVerificationAt))
+    ? value.earliestVerificationAt
+    : undefined;
   return {
     schema: GUEST_CHECKOUT_PROJECTION_SCHEMA,
     state: value.state as GuestCheckoutProjection["state"],
+    ...(lifecyclePhase ? { lifecyclePhase } : {}),
+    ...(permittedActions ? { permittedActions } : {}),
     attemptId: value.attemptId as string | null,
     redirectUrl: value.redirectUrl as string | null,
+    ...(frozenTotal !== undefined ? { frozenTotal } : {}),
+    ...(liveEstimateTotal !== undefined ? { liveEstimateTotal } : {}),
+    ...(paymentExpiresAt !== undefined ? { paymentExpiresAt } : {}),
+    ...(earliestVerificationAt !== undefined ? { earliestVerificationAt } : {}),
     order,
     ...(topContact ? { contact: topContact } : {}),
     ...(topDelivery && !topContact?.delivery ? { delivery: topDelivery } : {}),

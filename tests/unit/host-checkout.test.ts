@@ -211,10 +211,10 @@ describe("Authorize.net's pay page", () => {
 
 describe("coming back", () => {
   const answers: Array<[string, SettleCheckoutResult, object]> = [
-    ["", { status: "unpaid", orderId: "order:1" }, { kind: "unpaid" }],
+    ["", { status: "unpaid", orderId: "order:1" }, { kind: "unpaid", attemptId: "order:1", cartVersion: null, displayedTotal: null, paymentTag: expect.stringMatching(/^[a-f0-9]{64}$/) }],
     ["?form_ended=order%3A1", { status: "unpaid", orderId: "order:1" }, { kind: "form-ended", statusUrl: "/checkout/success?form_ended=order%3A1" }],
     // Someone else's link says nothing about this checkout.
-    ["?form_ended=order%3A2", { status: "unpaid", orderId: "order:1" }, { kind: "unpaid" }],
+    ["?form_ended=order%3A2", { status: "unpaid", orderId: "order:1" }, { kind: "unpaid", attemptId: "order:1", cartVersion: null, displayedTotal: null, paymentTag: expect.stringMatching(/^[a-f0-9]{64}$/) }],
     ["", { status: "pending", orderId: "order:1", code: "NO_FORM" }, { kind: "form-ended", statusUrl: "/checkout/success?form_ended=order%3A1" }],
     ["", { status: "pending", orderId: null, code: "NO_LOCK" }, { kind: "account-changed", cart: "cart1" }],
     ["", { status: "pending", orderId: "order:1", code: "ACCOUNT_MISMATCH" }, { kind: "account-changed", cart: "cart1" }],

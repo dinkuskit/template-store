@@ -1,24 +1,134 @@
 ---
-import { loadPayPage } from "../../features/guest-cart/host-checkout.js";
-import { seeOther } from "../../features/guest-cart/server-cart.js";
+import { conflictJsonResponse, loadPayPage, resolvePayPageMode, submitAcceptUiPayment, type AcceptUiPage } from "../../features/guest-cart/host-checkout.js";
+import { loadServerCartPage } from "../../features/guest-cart/server-view.js";
+import { readBoundedBody, readBoundedForm, sameStoreRequest, seeOther, wantsJson } from "../../features/guest-cart/server-cart.js";
 import { loadStoreSiteTitle } from "../../features/store-shell/index.js";
 import "../../features/store-shell/global.css";
 
 export const prerender = false;
-
-// Authorize.net's payment page opens from a form post, so the store posts it from this page of its own: the whole page
-// goes there, never a frame. The form token is asked for again on every visit and is kept nowhere.
 Astro.response.headers.set("Cache-Control", "no-store");
-const page = await loadPayPage({ locals: Astro.locals, request: Astro.request, url: Astro.url, cookies: Astro.cookies });
-if (!("form" in page)) return seeOther(page.location);
-const { action, origin, token } = page.form;
-const siteTitle = await loadStoreSiteTitle();
+const ctx = { locals: Astro.locals, request: Astro.request, url: Astro.url, cookies: Astro.cookies };
 const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
-// The form may go to this one Authorize.net address's origin and nowhere else, and no other script runs beside the token.
-Astro.response.headers.set("Content-Security-Policy", [
-  "default-src 'self'", `script-src 'nonce-${nonce}'`, "style-src 'self' 'unsafe-inline'", `form-action ${origin}`,
-  "frame-src 'none'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'",
-].join("; "));
+let submitError: { code: string; message: string; locked?: boolean } | null = null;
+
+if (Astro.request.method === "POST") {
+  const isJson = wantsJson(Astro.request, Astro.url);
+  if (!sameStoreRequest(ctx)) {
+    return isJson
+      ? Response.json({ ok: false, code: "ATTEMPT_MISMATCH", retryGuidance: "Reload checkout and try again." }, { status: 409, headers: { "Cache-Control": "no-store" } })
+      : seeOther("/checkout?cart_error=ATTEMPT_MISMATCH");
+  }
+  const ctype = Astro.request.headers.get("content-type") ?? "";
+  let fields: Record<string, string> | null = null;
+  if (ctype.includes("application/json")) {
+    const raw = await readBoundedBody(Astro.request, 8 * 1024).catch(() => null);
+    if (raw) {
+      try {
+        const obj = JSON.parse(new TextDecoder().decode(raw) || "{}") as Record<string, unknown>;
+        const od = obj.opaqueData && typeof obj.opaqueData === "object" ? obj.opaqueData as Record<string, unknown> : {};
+        fields = {
+          attemptId: String(obj.attemptId ?? ""),
+          submissionId: String(obj.submissionId ?? ""),
+          cartVersion: obj.cartVersion === null ? "" : String(obj.cartVersion ?? ""),
+          idempotencyKey: String(obj.idempotencyKey ?? ""),
+          displayedTotal: String(obj.displayedTotal ?? ""),
+          dataDescriptor: String(od.dataDescriptor ?? obj.dataDescriptor ?? ""),
+          dataValue: String(od.dataValue ?? obj.dataValue ?? ""),
+        };
+      } catch {
+        fields = null;
+      }
+    }
+  } else {
+    const form = await readBoundedForm(Astro.request, 8 * 1024);
+    if (form) {
+      fields = Object.fromEntries(["attemptId", "submissionId", "cartVersion", "idempotencyKey", "displayedTotal", "dataDescriptor", "dataValue"].map((k) => [k, String(form.get(k) ?? "")]));
+    }
+  }
+  if (!fields || !fields.attemptId || !fields.submissionId || !fields.idempotencyKey || !fields.displayedTotal || !fields.dataDescriptor || !fields.dataValue) {
+    return isJson
+      ? Response.json({ ok: false, code: "ATTEMPT_MISMATCH", attemptId: fields?.attemptId || null, cartVersion: fields?.cartVersion || null, retryGuidance: "Reload checkout and try again." }, { status: 409, headers: { "Cache-Control": "no-store" } })
+      : seeOther("/checkout?cart_error=ATTEMPT_MISMATCH");
+  }
+  const submitted = await submitAcceptUiPayment(ctx, {
+    attemptId: fields.attemptId,
+    submissionId: fields.submissionId,
+    cartVersion: fields.cartVersion || null,
+    idempotencyKey: fields.idempotencyKey,
+    displayedTotal: fields.displayedTotal,
+    opaqueData: { dataDescriptor: fields.dataDescriptor, dataValue: fields.dataValue },
+  });
+  if (submitted.ok) {
+    return isJson
+      ? Response.json({ ok: true, status: submitted.status, redirect: submitted.redirect }, { status: 200, headers: { "Cache-Control": "no-store" } })
+      : seeOther(submitted.redirect);
+  }
+  if ("status" in submitted && submitted.status === "declined") {
+    if (isJson) return Response.json({ ok: false, status: "declined", code: submitted.code, message: submitted.message }, { status: 409, headers: { "Cache-Control": "no-store" } });
+    submitError = { code: submitted.code, message: submitted.message };
+    Astro.response.status = 409;
+  } else {
+    const status = "httpStatus" in submitted ? submitted.httpStatus : 503;
+    const code = "code" in submitted ? submitted.code : "PROVIDER_UNAVAILABLE";
+    const retryAfter = "retryAfterSeconds" in submitted && submitted.retryAfterSeconds ? submitted.retryAfterSeconds : undefined;
+    if (isJson) {
+      return conflictJsonResponse({
+        httpStatus: status,
+        code,
+        attemptId: "attemptId" in submitted ? submitted.attemptId : fields.attemptId,
+        cartVersion: "cartVersion" in submitted ? submitted.cartVersion : fields.cartVersion || null,
+        ...("earliestVerificationAt" in submitted && submitted.earliestVerificationAt ? { earliestVerificationAt: submitted.earliestVerificationAt } : {}),
+        ...(retryAfter ? { retryAfterSeconds: retryAfter } : {}),
+        retryGuidance: "retryGuidance" in submitted ? submitted.retryGuidance : submitted.error.message,
+      });
+    }
+    if (status === 503 && retryAfter) Astro.response.headers.set("Retry-After", String(retryAfter));
+    Astro.response.status = status;
+    submitError = { code, message: "error" in submitted ? submitted.error.message : "Payment could not be completed.", locked: code === "PAYMENT_HELD" || code === "PAYMENT_IN_FLIGHT" };
+  }
+}
+
+const page = submitError && submitError.code !== "CARD_DECLINED" ? null : await loadPayPage(ctx);
+const mode = resolvePayPageMode(submitError, page);
+const siteTitle = await loadStoreSiteTitle();
+let acceptUi: AcceptUiPage | null = null;
+let frozenMinor = "";
+let frozenText = "";
+let cartVersion = "";
+const submitKey = crypto.randomUUID();
+let hosted: { action: string; origin: string; token: string } | null = null;
+
+if (mode.kind === "accept_ui") {
+  acceptUi = mode.acceptUi;
+  const cart = await loadServerCartPage(ctx, true);
+  frozenMinor = cart.offer.frozenMinor ?? "";
+  frozenText = cart.offer.frozenText ?? "";
+  cartVersion = cart.result.cart?.version ?? "";
+  Astro.response.headers.set("Content-Security-Policy", [
+    "default-src 'self'",
+    `script-src 'nonce-${nonce}' ${acceptUi.scriptOrigin}`,
+    `connect-src 'self' ${acceptUi.connectOrigin} ${acceptUi.scriptOrigin}`,
+    `frame-src ${acceptUi.scriptOrigin}`,
+    "style-src 'self' 'unsafe-inline'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+  ].join("; "));
+} else if (mode.kind === "form") {
+  hosted = mode.form;
+  Astro.response.headers.set("Content-Security-Policy", [
+    "default-src 'self'", `script-src 'nonce-${nonce}'`, "style-src 'self' 'unsafe-inline'", `form-action ${hosted.origin}`,
+    "frame-src 'none'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'",
+  ].join("; "));
+} else if (mode.kind === "error") {
+  Astro.response.headers.set("Content-Security-Policy", [
+    "default-src 'self'", `script-src 'nonce-${nonce}'`, "style-src 'self' 'unsafe-inline'", "form-action 'self'",
+    "frame-src 'none'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'",
+  ].join("; "));
+} else {
+  return seeOther(mode.location);
+}
 ---
 <!doctype html>
 <html lang="en">
@@ -29,17 +139,82 @@ Astro.response.headers.set("Content-Security-Policy", [
     <title>Payment | {siteTitle}</title>
   </head>
   <body>
-    <main id="main-content" class="guest-checkout-return" data-checkout-pay>
-      <h1>Continue to payment</h1>
-      <p role="status">Taking you to Authorize.net's secure payment page. If nothing happens, press the button.</p>
-      <form method="post" action={action} data-checkout-pay-form>
-        <input type="hidden" name="token" value={token} />
-        <button type="submit" class="guest-checkout-continue">Continue to secure payment</button>
-      </form>
-      <p><a href="/cart">Back to your cart</a></p>
-    </main>
-    <script is:inline nonce={nonce}>
-      document.querySelector("[data-checkout-pay-form]").submit();
-    </script>
+    {acceptUi ? (
+      <>
+        <main id="main-content" class="guest-checkout-return" data-checkout-pay data-checkout-pay-mode="accept_ui" data-accept-ui-mode={acceptUi.mode}>
+          <h1>{frozenText ? `Pay ${frozenText}` : "Continue to payment"}</h1>
+          {submitError && <p role="alert" data-accept-ui-error={submitError.code}>{submitError.message}</p>}
+          <p role="status" data-accept-ui-status>Enter your card details securely in the Authorize.net payment box.</p>
+          {!submitError?.locked && (
+            <form method="post" action="/checkout/pay" data-accept-ui-form>
+              <input type="hidden" name="attemptId" value={acceptUi.attemptId} />
+              <input type="hidden" name="submissionId" value={submitKey} />
+              <input type="hidden" name="cartVersion" value={cartVersion} />
+              <input type="hidden" name="idempotencyKey" value={submitKey} />
+              <input type="hidden" name="displayedTotal" value={frozenMinor} />
+              <input type="hidden" name="dataDescriptor" value="" />
+              <input type="hidden" name="dataValue" value="" />
+              <button
+                type="button"
+                class="AcceptUI guest-checkout-continue"
+                data-billingAddressOptions='{"show":false,"required":false}'
+                data-apiLoginID={acceptUi.apiLoginId}
+                data-clientKey={acceptUi.clientKey}
+                data-acceptUIFormBtnTxt={frozenText ? `Pay ${frozenText}` : "Pay now"}
+                data-acceptUIFormHeaderTxt="Card Information"
+                data-responseHandler="dkAcceptUiResponse"
+                data-accept-ui-trigger
+              >{frozenText ? `Pay — ${frozenText}` : "Pay with card"}</button>
+            </form>
+          )}
+          <form method="post" action="/checkout" data-guest-cart-cancel>
+            <input type="hidden" name="expectedAttemptId" value={acceptUi.attemptId} />
+            <input type="hidden" name="expectedCartVersion" value={cartVersion} />
+            <input type="hidden" name="idempotencyKey" value={`cancel-${submitKey}`} />
+            <button type="submit" name="intent" value="cancel">Update cart (cancels open payment)</button>
+          </form>
+          <p>Cancels payment; current prices will be checked again.</p>
+          <p><a href="/cart">Back to your cart</a></p>
+        </main>
+        <script is:inline nonce={nonce}>
+          window.dkAcceptUiResponse = function (response) {
+            var status = document.querySelector("[data-accept-ui-status]");
+            if (response && response.messages && response.messages.resultCode === "Error") {
+              if (status) status.textContent = response.messages.message && response.messages.message[0] ? response.messages.message[0].text : "Card details could not be verified.";
+              return;
+            }
+            var form = document.querySelector("[data-accept-ui-form]");
+            if (!form || !response || !response.opaqueData) return;
+            form.elements.dataDescriptor.value = response.opaqueData.dataDescriptor || "";
+            form.elements.dataValue.value = response.opaqueData.dataValue || "";
+            form.submit();
+          };
+        </script>
+        <script src={acceptUi.scriptUrl} charset="utf-8" nonce={nonce}></script>
+      </>
+    ) : hosted ? (
+      <>
+        <main id="main-content" class="guest-checkout-return" data-checkout-pay data-checkout-pay-mode="accept_hosted">
+          <h1>Continue to payment</h1>
+          <p role="status">Taking you to Authorize.net's secure payment page. If nothing happens, press the button.</p>
+          <form method="post" action={hosted.action} data-checkout-pay-form>
+            <input type="hidden" name="token" value={hosted.token} />
+            <button type="submit" class="guest-checkout-continue">Continue to secure payment</button>
+          </form>
+          <p><a href="/cart">Back to your cart</a></p>
+        </main>
+        <script is:inline nonce={nonce}>
+          document.querySelector("[data-checkout-pay-form]").submit();
+        </script>
+      </>
+    ) : (
+      <main id="main-content" class="guest-checkout-return" data-checkout-pay data-checkout-pay-mode="error">
+        <h1>Payment could not be completed</h1>
+        {submitError && <p role="alert" data-accept-ui-error={submitError.code}>{submitError.message}</p>}
+        <p><a href="/checkout/success">Check payment status</a></p>
+        {!submitError?.locked && <p><a href="/checkout/pay">Try payment again</a></p>}
+        <p><a href="/cart">Back to your cart</a></p>
+      </main>
+    )}
   </body>
 </html>
