@@ -9,7 +9,12 @@ const host = vi.hoisted(() => ({
   webhook: vi.fn(),
   open: true,
 }));
+const coupons = vi.hoisted(() => ({ releaseCoupons: vi.fn(async () => {}) }));
 vi.mock("../../starter/src/features/store-host/index.js", () => ({ storeHost: host, checkoutIsOpen: async () => host.open }));
+vi.mock("../../starter/src/features/coupons/index.js", async (orig) => {
+  const actual = await orig<typeof import("../../starter/src/features/coupons/index.js")>();
+  return { ...actual, releaseCoupons: coupons.releaseCoupons };
+});
 
 import {
   ACCEPT_UI_SCRIPTS,
@@ -22,10 +27,12 @@ import {
   submitAcceptUiPayment,
 } from "../../starter/src/features/guest-cart/host-checkout.js";
 import { parseGuestCheckoutWireResult, GUEST_CHECKOUT_PROJECTION_SCHEMA } from "../../starter/src/features/guest-cart/checkout-protocol.js";
-import { CART_COOKIE, cartJson, type ServerCartContext } from "../../starter/src/features/guest-cart/server-cart.js";
+import { CART_COOKIE, HOLD_COOKIE, cartErrorText, cartJson, type ServerCartContext } from "../../starter/src/features/guest-cart/server-cart.js";
+import { evaluatePublicBoundary } from "../../starter/src/features/security/public-boundary.js";
+import { COMMERCE_RUNTIME_ID } from "../../starter/src/features/commerce-profile/selected.js";
 import { paymentTag } from "../../starter/src/features/guest-cart/server-view.js";
 
-function ctx(key = "cart1.secret") {
+function ctx(key = "cart1.secret", attemptId: string | null = null) {
   const jar = new Map([[CART_COOKIE, key]]);
   const url = new URL("/checkout/pay", "https://shop.test");
   const cookies = {
@@ -33,13 +40,35 @@ function ctx(key = "cart1.secret") {
     set: (n: string, v: string) => void jar.set(n, v),
     delete: (n: string) => void jar.delete(n),
   };
-  return { locals: {}, url, request: new Request(url), cookies } as unknown as ServerCartContext;
+  const emdash = {
+    plugins: { [COMMERCE_RUNTIME_ID]: {} },
+    handlePublicPluginApiRoute: async (_pluginId: string, _method: string, routePath: string) => {
+      if (routePath === "checkout/guest/cart") {
+        return {
+          ok: true,
+          capabilityId: "cap1",
+          cart: { lines: [{ catalogItemId: "item1", quantity: 1 }], version: "v2", expiresAt: 1800000000 },
+          checkout: {
+            schema: GUEST_CHECKOUT_PROJECTION_SCHEMA,
+            state: "pending",
+            attemptId,
+            redirectUrl: null,
+            order: null,
+            retryAfter: null,
+          },
+        };
+      }
+      return { success: false, error: { code: "UNAVAILABLE" } };
+    },
+  };
+  return { locals: { emdash }, url, request: new Request(url), cookies } as unknown as ServerCartContext;
 }
 
 beforeEach(() => {
   host.open = true;
   host.startCheckout.mockReset();
   host.settleCheckout.mockReset();
+  coupons.releaseCoupons.mockReset();
   host.cancelCheckout = vi.fn();
   host.submitPayment = vi.fn();
 });
@@ -206,5 +235,50 @@ describe("Wave 3 unlocked checkout & AcceptUI.js (D1-D4, D7, D11-D12, D16)", () 
     expect(a).toMatch(/^[a-f0-9]{64}$/);
     expect(a).not.toBe(b);
     expect(await paymentTag(null)).toBeNull();
+  });
+
+  it("admits exact POST /checkout/pay at the public boundary while rejecting other methods and paths", () => {
+    expect(evaluatePublicBoundary("POST", "/checkout/pay").allowed).toBe(true);
+    expect(evaluatePublicBoundary("GET", "/checkout/pay").allowed).toBe(true);
+    for (const method of ["PUT", "PATCH", "DELETE"]) {
+      expect(evaluatePublicBoundary(method, "/checkout/pay").allowed).toBe(false);
+    }
+    expect(evaluatePublicBoundary("POST", "/checkout/pay/").allowed).toBe(false);
+    expect(evaluatePublicBoundary("POST", "/checkout/success").allowed).toBe(false);
+  });
+
+  it("preserves pending status when submitPayment returns pending instead of reporting paid", async () => {
+    host.submitPayment!.mockResolvedValue({ status: "pending", orderId: "order:1", code: "WAITING" });
+    expect(await submitAcceptUiPayment(ctx(), {
+      attemptId: "att_1", submissionId: "s4", cartVersion: "v1", idempotencyKey: "k4", displayedTotal: "1500",
+      opaqueData: { dataDescriptor: "COMMON.ACCEPT.INAPP.PAYMENT", dataValue: "nonce_pending" },
+    })).toEqual({ ok: true, status: "pending", redirect: "/checkout/success" });
+  });
+
+  it("remembers and Commerce-checks coupon holds when startCheckout returns a conflict", async () => {
+    host.startCheckout.mockResolvedValue({
+      status: "conflict",
+      httpStatus: 409,
+      code: "COUPON_WINDOW_TOO_SHORT",
+      attemptId: null,
+      cartVersion: "v2",
+      retryGuidance: "Review without code.",
+    });
+    const freeCtx = ctx("cart1.secret", null);
+    await startServerCheckout(freeCtx, { email: "a@b.test" }, { reviewToken: "rt", held: "cart1.hold_free" });
+    expect(freeCtx.cookies.get(HOLD_COOKIE)?.value).toBe("cart1.hold_free");
+    expect(coupons.releaseCoupons).toHaveBeenCalledWith("https://shop.test", "cart1.hold_free");
+
+    coupons.releaseCoupons.mockReset();
+    const heldCtx = ctx("cart1.secret", "att_active");
+    await startServerCheckout(heldCtx, { email: "a@b.test" }, { reviewToken: "rt", held: "cart1.hold_active" });
+    expect(heldCtx.cookies.get(HOLD_COOKIE)?.value).toBe("cart1.hold_active");
+    expect(coupons.releaseCoupons).not.toHaveBeenCalled();
+  });
+
+  it("keeps finish-paying and expiry recovery guidance in CHECKOUT_FROZEN copy for legacy carts", () => {
+    const msg = cartErrorText("CHECKOUT_FROZEN");
+    expect(msg).toMatch(/Finish paying/i);
+    expect(msg).toMatch(/expire/i);
   });
 });

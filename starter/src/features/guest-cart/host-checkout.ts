@@ -198,8 +198,18 @@ async function open(
     ...PAGES,
     ...(saysNobodyPays(ctx.locals) ? { requiredMode: "test" as const } : {}),
   } as StartCheckoutInput) as AnyStartResult;
-  if (started.status === "refused" || started.status === "closed" || started.status === "ended") await releaseUnpaidCoupons(ctx, held);
-  else if (held && started.status !== "conflict") rememberHold(ctx, held);
+  if (started.status === "refused" || started.status === "closed" || started.status === "ended") {
+    await releaseUnpaidCoupons(ctx, held);
+  } else if (started.status === "conflict") {
+    // Remember first so later recovery still knows this hold if Commerce currently has an active attempt or is unreachable;
+    // releaseUnpaidCoupons checks Commerce before returning uses.
+    if (held) {
+      rememberHold(ctx, held);
+      await releaseUnpaidCoupons(ctx, held);
+    }
+  } else if (held) {
+    rememberHold(ctx, held);
+  }
   return started;
 }
 
@@ -267,7 +277,7 @@ export async function cancelServerCheckout(
 }
 
 export type SubmitAcceptUiResult =
-  | Readonly<{ ok: true; status: "paid"; redirect: string }>
+  | Readonly<{ ok: true; status: "paid" | "pending"; redirect: string }>
   | Readonly<{ ok: false; status: "declined"; httpStatus: 422; code: "CARD_DECLINED"; message: string }>
   | CheckoutConflictStep
   | Readonly<{ ok: false; httpStatus: 503; code: string; error: ServerCartError }>;
@@ -294,7 +304,7 @@ export async function submitAcceptUiPayment(
   if (res.status === "paid") return { ok: true, status: "paid", redirect: PAGES.successUrl };
   if (res.status === "declined") return { ok: false, status: "declined", httpStatus: 422, code: "CARD_DECLINED", message: res.message };
   if (res.status === "conflict") return conflictStep(res);
-  if (res.status === "pending") return { ok: true, status: "paid", redirect: PAGES.successUrl };
+  if (res.status === "pending") return { ok: true, status: "pending", redirect: PAGES.successUrl };
   return conflictStep({ code: "PROVIDER_UNAVAILABLE", attemptId: input.attemptId, cartVersion: input.cartVersion });
 }
 
