@@ -16,6 +16,8 @@ const { checkoutAdmission = null, page } = Astro.props;
 // page script only swaps in a fresh copy of this section after a change.
 const { view } = page;
 const canCheckout = view.checkoutEnabled && !page.paymentHeld;
+// Commerce checks every remaining line, so several unavailable items have to come out in one update.
+const removeTogether = !page.paymentHeld && view.lines.filter((line) => !line.sellable && line.reasonCode !== "snapshot-pending").length > 1;
 const alertText = [page.error, view.snapshotError].filter(Boolean).join(" ");
 ---
 <section class="guest-cart" aria-labelledby="guest-cart-title" data-guest-cart data-guest-cart-page="cart" data-server-cart data-guest-checkout-admitted={checkoutAdmission ? "true" : "false"} data-cart-count={String(page.result.cart?.itemCount ?? 0)}>
@@ -34,6 +36,7 @@ const alertText = [page.error, view.snapshotError].filter(Boolean).join(" ");
   {/* One cart form, Shopify-style (template-cart-checkout-saves-quantities-20261123): every quantity, Update and
       Check out belong to it, so Check out saves what the shopper typed before it opens checkout. */}
   <form id="guest-cart-form" method="post" action="/cart/update" data-cart-change-form data-guest-cart-form></form>
+  {removeTogether && <p id="cart-remove-together">Set the quantity to 0 for each unavailable item, then choose Update once to remove them together.</p>}
   <div data-guest-cart-lines>
     {view.lines.map((line) => (
       <article data-guest-cart-line={line.id}>
@@ -53,7 +56,8 @@ const alertText = [page.error, view.snapshotError].filter(Boolean).join(" ");
         <div class="guest-cart-qty">
           <label for={`guest-cart-qty-${line.id}`}>Quantity</label>
           <input form="guest-cart-form" id={`guest-cart-qty-${line.id}`} name={`updates[${line.id}]`} data-guest-cart-qty={line.id} type="number" inputmode="numeric"
-            required min="1" max={String(GUEST_CART_MAX_QUANTITY)} aria-label={`Quantity for ${line.name}`} value={String(line.quantity)} disabled={page.paymentHeld} />
+            required min="0" max={String(GUEST_CART_MAX_QUANTITY)} aria-label={`Quantity for ${line.name}`} value={String(line.quantity)} disabled={page.paymentHeld}
+            aria-describedby={removeTogether && !line.sellable ? "cart-remove-together" : undefined} />
           <button type="submit" form="guest-cart-form" data-guest-cart-update={line.id} disabled={page.paymentHeld}>Update</button>
         </div>
         <form method="post" action="/cart/change" data-cart-change-form>
