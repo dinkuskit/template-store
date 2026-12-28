@@ -1,5 +1,12 @@
 import { formatMinorUnitsAsDecimal } from "@dinkuskit/commerce/features/structured-data";
-import type { ProductFeedFacts } from "@dinkuskit/commerce/features/feeds";
+import type {
+  AgentCatalogFeed as CommerceFeed,
+  ProductAiProjection,
+  ProductFeedFacts,
+  StorefrontAgentFeedOptions,
+  StorefrontPolicySummary,
+  StorefrontShippingQuoteInput,
+} from "@dinkuskit/commerce/features/feeds";
 import { getSiteSettings } from "emdash";
 import { readInstalledCatalogListing } from "../commerce-catalog/installed.js";
 import { COMMERCE_REGISTRY_RUNTIME_ID } from "../guest-cart/checkout-protocol.js";
@@ -8,46 +15,8 @@ import { STORE_TITLE } from "../store-shell/index.js";
 import { canonicalUrl } from "../store-shell/structured-data.js";
 import { buildInstalledCommerceFeedFacts, type CommerceFeedContext } from "./index.js";
 
-export interface ProductAiProjection {
-  readonly summary?: string;
-  readonly highlights?: readonly string[];
-  readonly specs?: Readonly<Record<string, string>>;
-  readonly shippingSummary?: string;
-  readonly returnPolicySummary?: string;
-}
-
-export type AgentProductFeedFacts = Omit<ProductFeedFacts, "product" | "content"> & {
-  readonly product: ProductFeedFacts["product"] & {
-    readonly fulfillment?: "physical" | "digital";
-  };
-  readonly content: ProductFeedFacts["content"] & {
-    readonly aiProjection?: ProductAiProjection;
-  };
-};
-
-export interface StorefrontPolicySummary {
-  readonly slug: string;
-  readonly title: string;
-  readonly url: string;
-  readonly body?: string;
-}
-
-export interface StorefrontShippingQuoteInput {
-  readonly mode: "free" | "flat";
-  readonly amount?: { readonly currency: "USD"; readonly minor: string };
-  readonly freeOver?: { readonly currency: "USD"; readonly minor: string };
-}
-
-export interface StorefrontAgentFeedOptions {
-  readonly storeName: string;
-  readonly siteOrigin: string;
-  readonly description?: string;
-  readonly pluginId?: string;
-  readonly checkoutBreakdownSelector?: string;
-  readonly products: readonly AgentProductFeedFacts[];
-  readonly policies?: readonly StorefrontPolicySummary[];
-  readonly shipping?: StorefrontShippingQuoteInput | null;
-}
+export type { ProductAiProjection, StorefrontAgentFeedOptions, StorefrontPolicySummary, StorefrontShippingQuoteInput };
+export type AgentProductFeedFacts = Readonly<ProductFeedFacts>;
 
 export interface AgentCatalogProductEntry {
   readonly id: string;
@@ -72,15 +41,8 @@ export interface AgentCatalogProductEntry {
     readonly members: readonly {
       readonly catalogItemId: string;
       readonly selections: NonNullable<ProductFeedFacts["product"]["variants"]>["members"][number]["selections"];
-      readonly price: {
-        readonly currency: "USD";
-        readonly minor: string;
-        readonly formatted: string;
-      };
-      readonly availability: {
-        readonly status: ProductFeedFacts["product"]["availability"]["status"];
-        readonly sellable: boolean;
-      };
+      readonly price: NonNullable<AgentCatalogProductEntry["price"]>;
+      readonly availability: AgentCatalogProductEntry["availability"];
       readonly fulfillment: "physical" | "digital";
     }[];
   };
@@ -91,20 +53,8 @@ export interface AgentCatalogProductEntry {
   readonly rating?: PublishedProductRating;
 }
 
-export interface AgentCatalogFeed {
-  readonly schema: "dinkuskit.commerce.agent-catalog-feed/v1";
-  readonly storeName: string;
-  readonly siteOrigin: string;
-  readonly description?: string;
-  readonly virtualCardSizing: {
-    readonly currency: "USD";
-    readonly taxMinor: "0";
-    readonly taxPolicy: "uncollected-zero";
-    readonly shipping: StorefrontShippingQuoteInput | null;
-    readonly formula: "subtotalMinor - couponDiscountMinor + shippingMinor + taxMinor(0) = totalMinor";
-  };
+export interface AgentCatalogFeed extends CommerceFeed {
   readonly products: readonly AgentCatalogProductEntry[];
-  readonly policies: readonly StorefrontPolicySummary[];
 }
 
 function normalizeAiProjection(projection: ProductAiProjection | undefined): ProductAiProjection | undefined {
