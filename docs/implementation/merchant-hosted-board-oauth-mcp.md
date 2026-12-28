@@ -32,12 +32,13 @@ Answers two open questions from [`dinkuskit/.github/ROADMAP.md`](https://github.
 
 Verified in `scripts/verify-merchant-board.mjs` against real `workerd` + D1 and two Chromium contexts (desktop `1360x860` and mobile `390x844`, `hasTouch: true`):
 
-- **Durable placements & cold restart:** `projectBoard` stores comparison snapshots and card coordinates in EmDash `_plugin_storage` inside D1. Disposing and restarting `workerd` on the same D1 state preserves both the live storefront and card placements.
-- **Conflict protection:** Desktop moves a card (`version: null` to a new revision). After cold restart, mobile submits a stale move with `version: null`; `boardHost` / `projectBoard` reports `conflict: true`, which the host wrapper maps to HTTP `409`, preserving Desktop's coordinates (`x: 120, y: 80`).
+- **Durable placements & cold restart:** `projectBoard` stores comparison snapshots and card coordinates in EmDash `_plugin_storage` inside D1. Disposing and reopening both `workerd` and the board owner/DB handle on the same persisted D1 file preserves the live storefront and card placements.
+- **Conflict protection:** Desktop moves a card (`version: null` to a new revision). After cold restart of both Worker and board owner, mobile submits a stale move with `version: null`; `boardHost` / `projectBoard` reports `conflict: true`, which the host wrapper maps to HTTP `409`, preserving Desktop's coordinates (`x: 120, y: 80`).
 - **Role revocation:** Demoting the mobile collaborator to role `10` in D1 causes the next mobile sync to return HTTP `403`, leaving the surviving desktop editor (`200`) and card state intact.
 - **Unpublished draft separation:** Saving a previewed headline option via `canvas.save` runs an atomic D1 batch into `revisions`, `ec_pages`, and `_plugin_storage` (checking actor role and `disabled = 0`). `GET /` on the live Worker continues serving `"Live Starter Store"` while `canvas.open(savedDesign)` reads `"Handmade Goods Ready Now"`.
 - **Workspace unlink safety:** Calling `workspace.remove(projectId, resource)` drops only the project reference; the underlying EmDash revision remains intact.
-- **Native EmDash editing without Canvas or Pi:** Updating the published `home` `store_hero` block directly through EmDash renders on `GET /` without Canvas or Pi mounted.
+- **Native EmDash editing without Canvas or Pi:** Updating and publishing the `home` `store_hero` block through EmDash's authenticated `PUT /_emdash/api/content/pages/:id?locale=en` and `POST .../publish?locale=en` routes (same contract as `tests/e2e/native-edit.spec.ts`) renders immediately on `GET /` without Canvas or Pi mounted or a restart.
+- **Egress record:** One run-wide `elsewhere` list spans every Worker generation and is asserted empty (`[]`) before `PASS`.
 - **Mobile layout:** No horizontal overflow on `390x844`.
 
 ## Reproducing locally

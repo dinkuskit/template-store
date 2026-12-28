@@ -39,8 +39,10 @@ describe("merchant-hosted board and MCP access boundary", () => {
     expect(declared.map((entry) => entry.id)).toEqual([MCP_PLUGINS.catalog.id, MCP_PLUGINS.orders.id]);
     expect(declared.every((entry) => entry.format === "native" && entry.version === "0.1.0")).toBe(true);
 
-    const catalog = createPlugin({ area: "catalog" }, async () => ({ ok: true, data: { products: [], cursor: null } }));
-    const orders = createPlugin({ area: "orders" }, async () => ({ ok: true, data: { orders: [], nextCursor: null } }));
+    const stubRun = (data: unknown) =>
+      (async () => ({ ok: true, data })) as unknown as NonNullable<Parameters<typeof createPlugin>[1]>;
+    const catalog = createPlugin({ area: "catalog" }, stubRun({ products: [], cursor: null }));
+    const orders = createPlugin({ area: "orders" }, stubRun({ orders: [], nextCursor: null }));
 
     for (const [plugin, expectedTools] of [
       [catalog, ["dinkus_catalog_list", "dinkus_catalog_show"]],
@@ -58,24 +60,27 @@ describe("merchant-hosted board and MCP access boundary", () => {
   });
 
   it("rejects unauthenticated and non-editor callers and strips order PII", async () => {
-    const ordersPlugin = createPlugin({ area: "orders" }, async () => ({
-      ok: true,
-      data: {
-        orders: [
-          {
-            orderId: "ord_1",
-            number: 1001,
-            status: "processing",
-            test: true,
-            paidAt: "2026-12-27T12:00:00.000Z",
-            total: { currency: "USD", minor: "2500" },
-            customerEmail: "hidden@example.test",
-            shippingAddress: { name: "Private Shopper", line1: "123 Hidden Way" },
-          },
-        ],
-        nextCursor: null,
-      },
-    }));
+    const ordersPlugin = createPlugin(
+      { area: "orders" },
+      (async () => ({
+        ok: true,
+        data: {
+          orders: [
+            {
+              orderId: "ord_1",
+              number: 1001,
+              status: "processing",
+              test: true,
+              paidAt: "2026-12-27T12:00:00.000Z",
+              total: { currency: "USD", minor: "2500" },
+              customerEmail: "hidden@example.test",
+              shippingAddress: { name: "Private Shopper", line1: "123 Hidden Way" },
+            },
+          ],
+          nextCursor: null,
+        },
+      })) as unknown as NonNullable<Parameters<typeof createPlugin>[1]>,
+    );
 
     const handler = ordersPlugin.routes!.list!.handler as (ctx: {
       input: unknown;

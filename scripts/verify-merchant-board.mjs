@@ -19,7 +19,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
@@ -128,9 +128,8 @@ function createD1Kysely(sqlitePath) {
   return { db, sqlite };
 }
 
-async function startProofWorker(persist, setupToken, encryptionKey) {
+async function startProofWorker(persist, setupToken, encryptionKey, elsewhere = []) {
   const port = await freePort();
-  const elsewhere = [];
   const logs = [];
   const outside = async (request) => {
     const url = new URL(request.url);
@@ -268,7 +267,8 @@ async function main() {
 
   const setupToken = randomBytes(32).toString("hex");
   const encryptionKey = `emdash_enc_v1_${randomBytes(32).toString("base64url")}`;
-  let runtime = await startProofWorker(persist, setupToken, encryptionKey);
+  const elsewhere = [];
+  let runtime = await startProofWorker(persist, setupToken, encryptionKey, elsewhere);
   let boardServer = null;
   let browser = null;
   let d1 = null;
@@ -494,20 +494,34 @@ async function main() {
 
     const boardPort = await freePort();
     const boardOrigin = `http://127.0.0.1:${boardPort}`;
-    const board = projectBoard({
-      origin: boardOrigin,
-      db: d1.db,
-      projectId,
-      resource: initialView.resource,
-      workspace: makeWorkspace,
-      member: async (req) => {
-        const actor = currentActorFromRequest(req);
-        if (!actor) throw new Error("Access denied");
-        return actor;
-      },
-    });
+    let board;
+    const reopenBoardOwner = async () => {
+      if (d1) await d1.db.destroy();
+      d1 = createD1Kysely(d1Path);
+      const storage = new PluginStorageRepository(d1.db, "dinkus-workspace", "projects", []);
+      const wsFactory = (req) => workspace({
+        storeId,
+        storage,
+        authorize: async () => Boolean(currentActorFromRequest(req)),
+        resolve: async (ref) => ref.owner === "canvas" || ref.owner === "pi",
+      });
+      board = projectBoard({
+        origin: boardOrigin,
+        db: d1.db,
+        projectId,
+        resource: initialView.resource,
+        workspace: wsFactory,
+        member: async (req) => {
+          const actor = currentActorFromRequest(req);
+          if (!actor) throw new Error("Access denied");
+          return actor;
+        },
+      });
+      return { wsFactory };
+    };
+    const { wsFactory: initialWsFactory } = await reopenBoardOwner();
     await board.save(ownerReq, pair, previews);
-    assert.ok(typeof piAdapter.propose === "function");
+    assert.ok(typeof initialWsFactory === "function" && typeof piAdapter.propose === "function");
 
     const boardHtml = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font-family:system-ui;margin:0;padding:12px}#cards{display:grid;gap:12px}@media(min-width:720px){#cards{grid-template-columns:1fr 1fr}}.card{border:1px solid #ccc;border-radius:8px;padding:12px}</style></head><body><h1>Spring Launch Board</h1><p id="status">Loading</p><div id="cards"></div><script>
 const user = new URLSearchParams(location.search).get("user");
@@ -576,9 +590,11 @@ sync();
     assert.equal(moveLaptop.status, 200);
     assert.equal(moveLaptop.data.conflict, false);
 
-    // Cold Worker restart (simulates preview sleep & wake on same D1 persist dir)
+    // Cold restart both Worker and board owner/DB handle on the same D1 persist dir
+    await d1.db.destroy();
     await runtime.worker.dispose();
-    runtime = await startProofWorker(persist, setupToken, encryptionKey);
+    runtime = await startProofWorker(persist, setupToken, encryptionKey, elsewhere);
+    const { wsFactory: reopenedWsFactory } = await reopenBoardOwner();
     const liveAfterRestart = await runtime.ask("GET", "/");
     assert.equal(liveAfterRestart.status, 200);
     assert.ok(liveAfterRestart.text.includes(liveHeadline), "Live storefront survived cold worker restart");
@@ -619,27 +635,22 @@ sync();
     assert.equal(reopenedDraft.headline, "Handmade Goods Ready Now");
 
     // Unlink card from Workspace project -> EmDash revision remains completely intact
-    await ownerWs.remove(projectId, initialView.resource);
+    await reopenedWsFactory(ownerReq).remove(projectId, initialView.resource);
     const stillThere = await new RevisionRepository(d1.db).findById(savedDesign.revision);
     assert.ok(stillThere, "Removing Workspace card must keep EmDash revision intact");
 
-    // Native EmDash Edit update without Canvas/Pi mounted -> live storefront shows native edit
+    // Native EmDash authenticated update + publish without Canvas/Pi mounted (same contract as tests/e2e/native-edit.spec.ts)
     const nativeHeadline = "Native EmDash Edit Works";
     const nativeData = structuredClone(mergedHomeData);
     nativeData.layout[0].headline = nativeHeadline;
-    d1.sqlite.prepare("UPDATE revisions SET data = ? WHERE id = ?").run(JSON.stringify(nativeData), homePageRow.live_revision_id);
-    if (Object.hasOwn(homePageRow, "layout")) {
-      d1.sqlite.prepare("UPDATE ec_pages SET layout = ? WHERE id = ?").run(JSON.stringify(nativeData.layout), homePageRow.id);
-    }
-    if (Object.hasOwn(homePageRow, "data")) {
-      d1.sqlite.prepare("UPDATE ec_pages SET data = ? WHERE id = ?").run(JSON.stringify(nativeData), homePageRow.id);
-    }
-    // Cold restart clears edge/collection caches so GET / reads fresh published D1 revision.
-    await runtime.worker.dispose();
-    runtime = await startProofWorker(persist, setupToken, encryptionKey);
+    await admin("PUT", `/_emdash/api/content/pages/${homePageRow.id}?locale=en`, { data: nativeData });
+    await admin("POST", `/_emdash/api/content/pages/${homePageRow.id}/publish?locale=en`);
     const liveNative = await runtime.ask("GET", "/");
     assert.equal(liveNative.status, 200);
-    assert.ok(liveNative.text.includes(nativeHeadline), "Native EmDash Edit must render without Canvas or Pi");
+    assert.ok(liveNative.text.includes(nativeHeadline), "Native EmDash Edit must render after authenticated update and publish");
+
+    // Enforce declared egress policy across every Worker generation before writing receipt or passing
+    assert.deepEqual(elsewhere, [], `Unexpected outbound requests recorded: ${elsewhere.join(", ")}`);
 
     if (outDir) {
       mkdirSync(outDir, { recursive: true });
@@ -657,7 +668,7 @@ sync();
         },
         q2_board: {
           mobileOverflow: false,
-          coldWorkerRestart: "PASS",
+          coldWorkerAndBoardRestart: "PASS",
           staleWriteStatus: 409,
           staleWritePreservedCoordinates: { x: 120, y: 80 },
           revokedRoleStatus: 403,
@@ -665,9 +676,9 @@ sync();
           draftSavedLeavesLiveUntouched: true,
           savedDesignRevision: savedDesign.revision,
           unlinkLeavesRevisionIntact: true,
-          nativeEditWithoutCanvasOrPi: true,
+          nativeEditAuthenticatedPublish: true,
         },
-        elsewhere: runtime.elsewhere,
+        elsewhere,
       };
       writeFileSync(join(outDir, "receipt.json"), `${JSON.stringify(receipt, null, 2)}\n`);
     }
