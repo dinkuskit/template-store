@@ -2,14 +2,14 @@
 import StoreFooter from "../../features/store-shell/StoreFooter.astro";
 import StoreHeader from "../../features/store-shell/StoreHeader.astro";
 import { GuestCheckout } from "../../features/guest-cart/ui.ts";
-import { acquireCheckoutAdmission, continueServerCheckout, leaveReplacedCart, startServerCheckout } from "../../features/guest-cart/host-checkout.js";
+import { acquireCheckoutAdmission, cancelServerCheckout, continueServerCheckout, leaveReplacedCart, startServerCheckout } from "../../features/guest-cart/host-checkout.js";
 import { loadStoreSiteTitle, readStorefrontProfile } from "../../features/store-shell/index.js";
 import TestCheckoutNotice from "../../features/guest-cart/TestCheckoutNotice.astro";
 import { checkoutIsOpen } from "../../features/store-host/index.js";
 import { storeServices } from "../../features/store-host/services.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { loadGuestCheckoutSsrData, loadServerCartPage, reviewError } from "../../features/guest-cart/server-view.js";
-import { cartErrorText, checkoutStartError, readBoundedForm, readContactForm, releaseUnpaidCoupons, sameStoreRequest, seeOther, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
+import { cartErrorText, checkoutStartError, readBoundedForm, readContactForm, releaseUnpaidCoupons, sameStoreRequest, seeOther, wantsJson, type ContactFieldError, type ContactFormValues } from "../../features/guest-cart/server-cart.js";
 import { COUPONS_OFF, blockCouponPay, checkCoupons, couponBoxOn, redrawCouponsAfterStop, type CouponBox } from "../../features/coupons/checkout.js";
 import { readCouponForm } from "../../features/coupons/index.js";
 import { TAX_UNAVAILABLE, checkTax } from "../../features/tax/index.js";
@@ -57,7 +57,21 @@ if (Astro.request.method === "POST") {
   // The open payment has its own items, address and codes. Only the shopper's own Continue goes on with it.
   const held = page.continuePayment;
   const otherCart = form?.has("cart") && form.get("cart") !== page.cartId;
-  const read = form && !held && !otherCart && intent !== "continue" ? readContactForm(form, page.view.needsDelivery, contactRequirements.phoneMode) : null;
+  const isJson = wantsJson(Astro.request, Astro.url);
+  const postedPayment = form?.get("payment");
+  const postedAttempt = form?.has("expectedAttemptId") ? String(form.get("expectedAttemptId") ?? "") : undefined;
+  const postedVersion = form?.has("expectedCartVersion") ? String(form.get("expectedCartVersion") ?? "") : undefined;
+  const postedTotal = form?.has("displayedTotal") ? String(form.get("displayedTotal") ?? "") : undefined;
+  const activeAttempt = page.result.checkout?.attemptId ?? null;
+  const activeVersion = page.result.cart?.version ?? null;
+  const staleContinue = form && intent === "continue" && (
+    !held ||
+    (page.paymentTag && postedPayment !== page.paymentTag) ||
+    (postedAttempt !== undefined && postedAttempt !== (activeAttempt ?? "")) ||
+    (postedVersion !== undefined && postedVersion !== (activeVersion ?? "")) ||
+    (postedTotal !== undefined && page.offer.frozenMinor !== null && postedTotal !== page.offer.frozenMinor)
+  );
+  const read = form && !held && !otherCart && intent !== "continue" && intent !== "cancel" ? readContactForm(form, page.view.needsDelivery, contactRequirements.phoneMode) : null;
   // An earlier checkout of this browser may be over by now. The codes it held go back first, or they would count
   // against this one.
   if (read) await releaseUnpaidCoupons(cartContext);
@@ -65,12 +79,54 @@ if (Astro.request.method === "POST") {
   const reviewToken = String(form?.get("reviewToken") ?? "");
   const unreviewed = reviewError(page, reviewToken);
   let cartReloaded = false;
-  if (form && intent === "continue") {
-    const next = await continueServerCheckout(cartContext);
-    if (next.ok) return seeOther(next.location);
+  let conflictStatus: 409 | 503 | null = null;
+  if (form && intent === "cancel") {
+    const hasEdit = [...form.keys()].some((k) => k.startsWith("updates[") || k === "quantity" || k === "couponCode" || k === "couponRemove");
+    if (hasEdit) {
+      if (isJson) return Response.json({ ok: false, code: "CHECKOUT_FROZEN", attemptId: activeAttempt, cartVersion: activeVersion, retryGuidance: cartErrorText("CHECKOUT_FROZEN") }, { status: 409, headers: { "Cache-Control": "no-store" } });
+      error = { field: null, message: cartErrorText("CHECKOUT_FROZEN") };
+      conflictStatus = 409;
+    } else if (!activeAttempt || (postedAttempt !== undefined && postedAttempt !== activeAttempt) || (postedVersion !== undefined && postedVersion !== (activeVersion ?? ""))) {
+      if (isJson) return Response.json({ ok: false, code: "ATTEMPT_MISMATCH", attemptId: activeAttempt, cartVersion: activeVersion, retryGuidance: cartErrorText("ATTEMPT_MISMATCH") }, { status: 409, headers: { "Cache-Control": "no-store" } });
+      error = { field: null, message: cartErrorText("ATTEMPT_MISMATCH") };
+      conflictStatus = 409;
+    } else {
+      const idem = String(form.get("idempotencyKey") ?? "") || `cancel-${crypto.randomUUID()}`;
+      const cancelled = await cancelServerCheckout(cartContext, { attemptId: activeAttempt, cartVersion: activeVersion, idempotencyKey: idem });
+      if (cancelled.ok) return isJson ? Response.json({ ok: true, status: "released", redirect: cancelled.location }, { status: 200, headers: { "Cache-Control": "no-store" } }) : seeOther(cancelled.location);
+      const status = "httpStatus" in cancelled ? cancelled.httpStatus : 409;
+      const code = "code" in cancelled ? cancelled.code : cancelled.error.code;
+      const retryAfter = "retryAfterSeconds" in cancelled && cancelled.retryAfterSeconds ? String(cancelled.retryAfterSeconds) : undefined;
+      if (isJson) {
+        return Response.json({
+          ok: false, code, attemptId: activeAttempt, cartVersion: activeVersion,
+          ...("earliestVerificationAt" in cancelled && cancelled.earliestVerificationAt ? { earliestVerificationAt: cancelled.earliestVerificationAt } : {}),
+          retryGuidance: "retryGuidance" in cancelled ? cancelled.retryGuidance : cancelled.error.message,
+        }, { status, headers: { "Cache-Control": "no-store", ...(status === 503 && retryAfter ? { "Retry-After": retryAfter } : {}) } });
+      }
+      if (status === 503 && retryAfter) Astro.response.headers.set("Retry-After", retryAfter);
+      conflictStatus = status;
+      error = { field: null, message: cancelled.error.message };
+    }
+  } else if (otherCart || staleContinue) {
+    if (isJson) return Response.json({ ok: false, code: "ATTEMPT_MISMATCH", attemptId: activeAttempt, cartVersion: activeVersion, retryGuidance: cartErrorText("ATTEMPT_MISMATCH") }, { status: 409, headers: { "Cache-Control": "no-store" } });
+    conflictStatus = 409;
+    if (!page.error) error = { field: null, message: cartErrorText("ATTEMPT_MISMATCH") };
+  } else if (form && intent === "continue") {
+    const binding = {
+      expectedAttemptId: activeAttempt,
+      expectedCartVersion: activeVersion,
+      idempotencyKey: String(form.get("idempotencyKey") ?? "") || `cont-${crypto.randomUUID()}`,
+      ...(page.offer.frozenMinor ? { displayedTotal: page.offer.frozenMinor } : {}),
+    };
+    const next = await continueServerCheckout(cartContext, binding);
+    if (next.ok) return isJson ? Response.json({ ok: true, redirect: next.location }, { status: 200, headers: { "Cache-Control": "no-store" } }) : seeOther(next.location);
+    if ("httpStatus" in next) {
+      conflictStatus = next.httpStatus;
+      if (next.httpStatus === 503 && next.retryAfterSeconds) Astro.response.headers.set("Retry-After", String(next.retryAfterSeconds));
+      if (isJson) return Response.json({ ok: false, code: next.code, attemptId: next.attemptId, cartVersion: next.cartVersion, retryGuidance: next.retryGuidance }, { status: next.httpStatus, headers: { "Cache-Control": "no-store" } });
+    }
     error = { field: null, message: next.error.message };
-  } else if (otherCart) {
-    error = { field: null, message: cartErrorText("CONTENTION") };
   } else if (form && held) {
     error = { field: null, message: "Your payment is already open, for the items, address and codes it started with. What you changed since is not part of it." };
   } else if (form && typed?.applying) {
@@ -141,7 +197,8 @@ if (Astro.request.method === "POST") {
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) ? email : undefined,
     cartReloaded,
   );
-  if (!typed?.applying) Astro.response.status = 422;
+  if (conflictStatus) Astro.response.status = conflictStatus;
+  else if (!typed?.applying) Astro.response.status = 422;
 }
 const siteTitle = await loadStoreSiteTitle();
 ---

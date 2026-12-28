@@ -77,7 +77,15 @@ export const seeOther = (location: string): Response => new Response(null, { sta
 /** Plain shop words for each refusal a shopper can meet. */
 export const CART_ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
   PRODUCT_UNAVAILABLE: "That item is sold out or no longer for sale.",
-  CHECKOUT_FROZEN: "Your cart is held while a payment is open. Finish paying, or wait for the payment to expire.",
+  CHECKOUT_FROZEN: "Your cart is held while a payment is open. Cancel the open payment first.",
+  ATTEMPT_MISMATCH: "Your cart changed in another tab. Check it and try again.",
+  CANCEL_IN_PROGRESS: "Cancellation is already running. Reload in a moment.",
+  PAYMENT_IN_FLIGHT: "Payment is being checked. Do not pay again.",
+  PAYMENT_HELD: "This payment cannot be cancelled yet. Check status again later.",
+  ALREADY_PAID: "Payment was already received. Check your order status.",
+  COUPON_WINDOW_TOO_SHORT: "The coupon hold window is too short. Review your cart without the code.",
+  PROVIDER_UNAVAILABLE: "The payment provider could not be reached. Wait a moment and try again.",
+  CARD_DECLINED: "Your card was declined. Check your details and try again.",
   CONTENTION: "Your cart changed in another tab. Check it and try again.",
   REVIEWED_CART_MISMATCH: "Your cart or a price changed since you opened this page. Check your items and total, then continue.",
   INVALID_CART: "That cart change could not be made.",
@@ -298,20 +306,27 @@ function emptyCart(): ServerCart {
   return { lines: [], version: null, expiresAt: 0, itemCount: 0 };
 }
 
-/** Read the shopper's cart. No cookie is an empty cart; reading also runs Commerce's payment check. */
-export async function readServerCart(ctx: ServerCartContext): Promise<ServerCartResult & { key?: string | null }> {
+/** Read the shopper's cart. No cookie is an empty cart; `readOnly` avoids writes and provider checks on GET. */
+export async function readServerCart(
+  ctx: ServerCartContext,
+  options: Readonly<{ readOnly?: boolean }> = {},
+): Promise<ServerCartResult & { key?: string | null }> {
   const key = readCartKey(ctx.cookies);
   if (!key) {
-    if (ctx.cookies.get(CART_COUNT_COOKIE)?.value) syncCount(ctx, 0);
+    if (!options.readOnly && ctx.cookies.get(CART_COUNT_COOKIE)?.value) syncCount(ctx, 0);
     return failure("NO_CART", { cart: emptyCart() });
   }
-  const answer = await callCommerce(ctx, "cart", {}, key);
+  let answer = await callCommerce(ctx, "cart", options.readOnly ? { readOnly: true } : {}, key);
+  if (options.readOnly && !answer.ok && (answer.code === "INVALID_CART" || answer.code === "INVALID_INPUT")) {
+    // Pre-Wave 1A Commerce releases reject unknown `readOnly` keys; retry with empty read body (D16).
+    answer = await callCommerce(ctx, "cart", {}, key);
+  }
   if (!answer.ok) {
-    if (answer.code === "CAPABILITY_DENIED") syncCount(ctx, 0);
+    if (!options.readOnly && answer.code === "CAPABILITY_DENIED") syncCount(ctx, 0);
     return failure(answer.code === "CAPABILITY_DENIED" ? "NO_CART" : answer.code, { cart: emptyCart() });
   }
   const cart = answer.cart ?? emptyCart();
-  syncCount(ctx, cart.itemCount);
+  if (!options.readOnly) syncCount(ctx, cart.itemCount);
   return { ok: true, cart, checkout: answer.checkout, ...(answer.reviewToken ? { reviewToken: answer.reviewToken } : {}) };
 }
 
@@ -924,20 +939,38 @@ export function wantsJson(request: Request, url: URL): boolean {
   return url.pathname.endsWith(".js") || (request.headers.get("accept") ?? "").includes("application/json");
 }
 
+function priceDirectionOf(
+  frozen: Readonly<{ currency: string; minor: string }> | null,
+  live: Readonly<{ currency: string; minor: string }> | null,
+): "equal" | "drop" | "rise" | "unknown" {
+  if (!frozen || !live || frozen.currency !== live.currency) return "unknown";
+  const f = BigInt(frozen.minor), l = BigInt(live.minor);
+  return l === f ? "equal" : l < f ? "drop" : "rise";
+}
+
 /** The cart as the page script and agents read it. */
 export function cartJson(result: ServerCartResult, demoStore = false) {
   const cart = result.cart ?? emptyCart();
-  const { attemptId = null, state = null } = result.checkout ?? {};
+  const co = result.checkout;
+  const { attemptId = null, state = null } = co ?? {};
   const open = attemptId !== null && state !== "released-retry" && state !== "paid";
+  const frozenTotal = co ? (co.frozenTotal ?? co.total ?? null) : null;
+  const liveEstimateTotal = co?.liveEstimateTotal ?? null;
   return {
     ok: result.ok,
     cart: { lines: cart.lines, version: cart.version, itemCount: cart.itemCount, expiresAt: cart.expiresAt },
-    ...(result.checkout ? {
+    ...(co ? {
       checkout: {
-        state: result.checkout.state,
+        state: co.state,
         open,
-        // The store's own page goes on to the payment: a provider's address may have run out by now.
-        continueUrl: demoStore ? result.checkout.redirectUrl : open ? "/checkout" : null,
+        continueUrl: demoStore ? co.redirectUrl : open ? "/checkout" : null,
+        frozenTotal,
+        liveEstimateTotal,
+        lifecyclePhase: co.lifecyclePhase ?? (co.state === "paid" ? "paid" : co.state === "released-retry" ? "released" : open ? "open" : "editable"),
+        permittedActions: co.permittedActions ?? (co.state === "paid" ? ["view_order"] : open ? ["continue_payment"] : cart.lines.length ? ["edit_cart", "start_checkout"] : ["edit_cart"]),
+        priceDirection: open ? priceDirectionOf(frozenTotal, liveEstimateTotal) : "unknown",
+        paymentExpiresAt: co.paymentExpiresAt ?? null,
+        earliestVerificationAt: co.earliestVerificationAt ?? null,
       },
     } : {}),
     ...(result.ok ? {} : { error: result.error }),

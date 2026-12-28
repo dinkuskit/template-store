@@ -1,5 +1,6 @@
 import { readCommerceCatalogSnapshots } from "../commerce-catalog/index.js";
 import { projectGuestCartCatalogSnapshots } from "./present.js";
+import { paymentTag } from "./server-view.js";
 import { FORM_ENDED, LEFT_BEHIND } from "./host-checkout.js";
 import { confirmedOrderView, type ConfirmedOrderView } from "./order-view.js";
 import { cartKeyId, isDemoStore, readCartKey, readServerCart, settleCart, writeCartCookies, type ServerCartContext } from "./server-cart.js";
@@ -15,7 +16,7 @@ export type CheckoutReturn =
   | Readonly<{ kind: "slow" }>
   | Readonly<{ kind: "held" }>
   /** Not paid yet, and the payment page still works. */
-  | Readonly<{ kind: "unpaid" }>
+  | Readonly<{ kind: "unpaid"; paymentTag: string | null; attemptId?: string | null; cartVersion?: string | null; displayedTotal?: string | null }>
   /** Authorize.net's form ran out after a declined card. The cart frees itself within about half an hour. */
   | Readonly<{ kind: "form-ended"; statusUrl: string }>
   /** The checkout was for a way to pay the store has replaced, so this cart stays held. */
@@ -55,7 +56,18 @@ async function settle(ctx: ServerCartContext): Promise<CheckoutReturn | null> {
   if (!cartKey) return null;
   const settled = await settleCart(ctx, cartKey);
   switch (settled.status) {
-    case "unpaid": return ctx.url.searchParams.get(FORM_ENDED) === settled.orderId ? formEnded(settled.orderId) : { kind: "unpaid" };
+    case "unpaid": {
+      if (ctx.url.searchParams.get(FORM_ENDED) === settled.orderId) return formEnded(settled.orderId);
+      const read = await readServerCart(ctx, { readOnly: true }).catch(() => null);
+      const attemptId = read?.checkout?.attemptId ?? settled.orderId;
+      return {
+        kind: "unpaid",
+        paymentTag: await paymentTag(attemptId),
+        attemptId,
+        cartVersion: read?.cart?.version ?? null,
+        displayedTotal: (read?.checkout?.frozenTotal ?? read?.checkout?.total)?.minor ?? null,
+      };
+    }
     // Without an order nothing was under way in this cart, or it ended earlier: the cart below knows which.
     case "ended": return settled.orderId ? NOT_PAID : null;
     case "pending":

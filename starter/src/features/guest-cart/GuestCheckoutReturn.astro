@@ -153,6 +153,10 @@ const hasDestination = Boolean(order && (order.email || order.recipient || order
     {result.kind === "unpaid" ? (
       <>
         <form method="post" action="/checkout" data-guest-cart-continue>
+          {result.paymentTag && <input type="hidden" name="payment" value={result.paymentTag} />}
+          {result.attemptId && <input type="hidden" name="expectedAttemptId" value={result.attemptId} />}
+          {result.cartVersion !== undefined && result.cartVersion !== null && <input type="hidden" name="expectedCartVersion" value={result.cartVersion} />}
+          {result.displayedTotal && <input type="hidden" name="displayedTotal" value={result.displayedTotal} />}
           <button type="submit" name="intent" value="continue" class="guest-checkout-continue" data-guest-cart-continue-payment>Continue to payment</button>
         </form>
         <a class="guest-checkout-account" data-guest-checkout-status-retry href="/checkout/success">Check status again</a>

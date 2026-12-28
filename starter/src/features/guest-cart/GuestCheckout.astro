@@ -144,12 +144,36 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
   <div class="guest-checkout-grid">
     {page.continuePayment ? (
       <div class="guest-checkout-vault guest-checkout-actions">
-        <div class="guest-checkout-vault__header"><h2>Your payment is open</h2></div>
-        <p data-guest-cart-checkout-reason>Your cart is held until you finish paying or the payment expires.</p>
-        <form method="post" action="/checkout" data-guest-cart-continue>
-          <button type="submit" name="intent" value="continue" data-guest-cart-continue-payment>Continue to payment</button>
-        </form>
-        <a data-guest-cart-payment-status href="/checkout/success">Check payment status</a>
+        {page.offer.checking ? (
+          <>
+            <div class="guest-checkout-vault__header"><h2>Payment status</h2></div>
+            <p data-guest-cart-checkout-reason>{page.offer.frozenText ? `Payment of ${page.offer.frozenText} is being checked. Do not pay again.` : "Your payment is being checked. Do not pay again."}</p>
+            <a data-guest-cart-payment-status href="/checkout/success">Check payment status</a>
+          </>
+        ) : (
+          <>
+            <div class="guest-checkout-vault__header"><h2>Your payment is open</h2></div>
+            <p data-guest-cart-checkout-reason>Your cart is held until you finish paying or the payment expires.</p>
+            {page.offer.priceNote && <p data-guest-cart-price-note>{page.offer.priceNote}</p>}
+            <form method="post" action="/checkout" data-guest-cart-continue>
+              {page.paymentTag && <input type="hidden" name="payment" value={page.paymentTag} />}
+              {page.result.checkout?.attemptId && <input type="hidden" name="expectedAttemptId" value={page.result.checkout.attemptId} />}
+              <input type="hidden" name="expectedCartVersion" value={page.result.cart?.version ?? ""} />
+              {page.offer.frozenMinor && <input type="hidden" name="displayedTotal" value={page.offer.frozenMinor} />}
+              <button type="submit" name="intent" value="continue" data-guest-cart-continue-payment>{page.offer.continueLabel}</button>
+            </form>
+            {page.offer.canCancel && page.result.checkout?.attemptId && (
+              <form method="post" action="/checkout" data-guest-cart-cancel>
+                <input type="hidden" name="expectedAttemptId" value={page.result.checkout.attemptId} />
+                <input type="hidden" name="expectedCartVersion" value={page.result.cart?.version ?? ""} />
+                <input type="hidden" name="idempotencyKey" value={`cancel-${page.result.checkout.attemptId}`} />
+                <button type="submit" name="intent" value="cancel" data-guest-cart-cancel-payment>{page.offer.cancelLabel}</button>
+                <p data-guest-cart-cancel-copy>Cancels payment; current prices will be checked again.</p>
+              </form>
+            )}
+            <a data-guest-cart-payment-status href="/checkout/success">Check payment status</a>
+          </>
+        )}
       </div>
     ) : page.paymentHeld && !page.openPayment ? (
       <div class="guest-checkout-vault guest-checkout-actions">
