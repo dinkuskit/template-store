@@ -1,3 +1,4 @@
+import { usDeliveryError } from "./checkout-address.js";
 import { hydrateServerCartForms } from "./cart-script.js";
 
 export type ClientCheckoutValidationError = Readonly<{ field: string; inputId: string; label: string; message: string }>;
@@ -5,8 +6,6 @@ export type ClientCheckoutValidationError = Readonly<{ field: string; inputId: s
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
 const CTRL_RE = /[\u0000-\u001f\u007f]/u;
 const COUNTRY_RE = /^[A-Za-z]{2}$/u;
-const US_ZIP_RE = /^(?:\d{5}(?:-\d{4})?|\d{9})$/u;
-const US_STATES = new Set("AL|ALABAMA|AK|ALASKA|AZ|ARIZONA|AR|ARKANSAS|CA|CALIFORNIA|CO|COLORADO|CT|CONNECTICUT|DE|DELAWARE|FL|FLORIDA|GA|GEORGIA|HI|HAWAII|ID|IDAHO|IL|ILLINOIS|IN|INDIANA|IA|IOWA|KS|KANSAS|KY|KENTUCKY|LA|LOUISIANA|ME|MAINE|MD|MARYLAND|MA|MASSACHUSETTS|MI|MICHIGAN|MN|MINNESOTA|MS|MISSISSIPPI|MO|MISSOURI|MT|MONTANA|NE|NEBRASKA|NV|NEVADA|NH|NEW HAMPSHIRE|NJ|NEW JERSEY|NM|NEW MEXICO|NY|NEW YORK|NC|NORTH CAROLINA|ND|NORTH DAKOTA|OH|OHIO|OK|OKLAHOMA|OR|OREGON|PA|PENNSYLVANIA|RI|RHODE ISLAND|SC|SOUTH CAROLINA|SD|SOUTH DAKOTA|TN|TENNESSEE|TX|TEXAS|UT|UTAH|VT|VERMONT|VA|VIRGINIA|WA|WASHINGTON|WV|WEST VIRGINIA|WI|WISCONSIN|WY|WYOMING|DC|DISTRICT OF COLUMBIA".split("|"));
 const REQ = ["name", "line1", "city", "postalCode", "country"] as const;
 const LABELS: Readonly<Record<string, string>> = {
   email: "Email", phone: "Phone number", name: "Recipient", line1: "Address line 1", city: "City", region: "State or region", postalCode: "Postal code", country: "Country",
@@ -42,9 +41,8 @@ export function validateCheckoutFormData(
     const c = val(form, "delivery[country]").toUpperCase();
     if (!COUNTRY_RE.test(c)) return fail("delivery[country]", "Choose a country this store ships to.");
     if (c === "US") {
-      const r = val(form, "delivery[region]");
-      if (!r || !US_STATES.has(r.toUpperCase())) return fail("delivery[region]", "Enter a state for United States delivery.");
-      if (!US_ZIP_RE.test(val(form, "delivery[postalCode]"))) return fail("delivery[postalCode]", "Enter a valid 5-digit or ZIP+4 US postal code.");
+      const issue = usDeliveryError(val(form, "delivery[region]"), val(form, "delivery[postalCode]"));
+      if (issue) return fail(...issue);
     }
   }
   if (!(opts.needsDelivery && form.get("billingSame") !== null)) {
