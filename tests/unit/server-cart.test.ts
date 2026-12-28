@@ -314,6 +314,22 @@ describe("server cart", () => {
     expect(await readServerCart(context(commerce, jar))).toMatchObject({ ok: false, error: { code: "NO_CART" }, cart: { itemCount: 0 } });
     expect(jar.jar.get(CART_COUNT_COOKIE)).toBe("0");
     expect(commerce.calls).toEqual([]);
+
+    const roJar = fakeCookies({ [CART_COUNT_COOKIE]: "3" });
+    expect(await readServerCart(context(commerce, roJar), { readOnly: true })).toMatchObject({ ok: false, error: { code: "NO_CART" }, cart: { itemCount: 0 } });
+    expect(roJar.jar.get(CART_COUNT_COOKIE)).toBe("0");
+
+    const deniedJar = fakeCookies({ [CART_COOKIE]: "bad.secret", [CART_COUNT_COOKIE]: "2" });
+    expect(await readServerCart(context(commerce, deniedJar), { readOnly: true })).toMatchObject({ ok: false, error: { code: "NO_CART" }, cart: { itemCount: 0 } });
+    expect(deniedJar.jar.get(CART_COUNT_COOKIE)).toBe("0");
+
+    const okJar = fakeCookies();
+    await addToServerCart(context(commerce, okJar), { catalogItemId: "item_hat", quantity: 2 });
+    okJar.jar.set(CART_COUNT_COOKIE, "9");
+    const callsBefore = commerce.calls.length;
+    expect(await readServerCart(context(commerce, okJar), { readOnly: true })).toMatchObject({ ok: true, cart: { itemCount: 2 } });
+    expect(okJar.jar.get(CART_COUNT_COOKIE)).toBe("2");
+    expect(commerce.calls.slice(callsBefore).find((c) => c.route === "cart")?.body).toEqual({ readOnly: true });
   });
 
   it("starts checkout from the saved cart with only the contact", async () => {

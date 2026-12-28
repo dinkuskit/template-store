@@ -306,14 +306,14 @@ function emptyCart(): ServerCart {
   return { lines: [], version: null, expiresAt: 0, itemCount: 0 };
 }
 
-/** Read the shopper's cart. No cookie is an empty cart; `readOnly` avoids writes and provider checks on GET. */
+/** Read the shopper's cart. No cookie is an empty cart; `readOnly` avoids Commerce writes and provider checks on GET while keeping the header count cookie aligned. */
 export async function readServerCart(
   ctx: ServerCartContext,
   options: Readonly<{ readOnly?: boolean }> = {},
 ): Promise<ServerCartResult & { key?: string | null }> {
   const key = readCartKey(ctx.cookies);
   if (!key) {
-    if (!options.readOnly && ctx.cookies.get(CART_COUNT_COOKIE)?.value) syncCount(ctx, 0);
+    if (ctx.cookies.get(CART_COUNT_COOKIE)?.value) syncCount(ctx, 0);
     return failure("NO_CART", { cart: emptyCart() });
   }
   let answer = await callCommerce(ctx, "cart", options.readOnly ? { readOnly: true } : {}, key);
@@ -322,11 +322,11 @@ export async function readServerCart(
     answer = await callCommerce(ctx, "cart", {}, key);
   }
   if (!answer.ok) {
-    if (!options.readOnly && answer.code === "CAPABILITY_DENIED") syncCount(ctx, 0);
+    if (answer.code === "CAPABILITY_DENIED") syncCount(ctx, 0);
     return failure(answer.code === "CAPABILITY_DENIED" ? "NO_CART" : answer.code, { cart: emptyCart() });
   }
   const cart = answer.cart ?? emptyCart();
-  if (!options.readOnly) syncCount(ctx, cart.itemCount);
+  syncCount(ctx, cart.itemCount);
   return { ok: true, cart, checkout: answer.checkout, ...(answer.reviewToken ? { reviewToken: answer.reviewToken } : {}) };
 }
 
