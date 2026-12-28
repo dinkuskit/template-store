@@ -146,7 +146,7 @@ describe("storefront profile", () => {
     expect(proof).toContain("<UnmanagedProductSellability");
   });
 
-  it("keeps the fresh seed Home opener on truthful Commerce shop copy and #commerce-catalog", () => {
+  it("keeps the fresh seed Store hero on truthful Commerce shop copy and #commerce-catalog", () => {
     const seed = JSON.parse(
       readFileSync(resolve("starter/seed/seed.json"), "utf8"),
     ) as {
@@ -176,6 +176,7 @@ describe("storefront profile", () => {
       secondaryHref: "#commerce-catalog",
     });
     expect(opener).toMatchObject({
+      _type: "store_hero", _version: 1, _key: "starter-store-hero",
       primary_href: "#commerce-catalog",
       secondary_href: "#commerce-catalog",
     });

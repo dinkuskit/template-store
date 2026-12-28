@@ -5,7 +5,7 @@
 //
 // Deterministic Longest-Processing-Time-First (LPT) scheduling grounded in main
 // CI run 51426332205 (desktop + mobile combined seconds). Specs that require the
-// shipping store server (shipping-storefront-profile, site-visibility) are
+// shipping store server (see SHIPPING_SPEC_PATHS) are
 // co-located into one shard when balance allows, saving a second Astro dev
 // server boot in the other three shards.
 //
@@ -15,19 +15,21 @@ import { readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { SHIPPING_SPEC_PATHS } from "./lib/e2e-server-plan.mjs";
+
 export const SHARDS = 4;
 export const DEFAULT_SPEC_DURATION = 45;
 export const SHIPPING_SERVER_BOOT_PENALTY = 15;
-export const SHIPPING_SERVER_SPECS = new Set([
-  "shipping-storefront-profile",
-  "site-visibility",
-]);
+export const SHIPPING_SERVER_SPECS = new Set(
+  SHIPPING_SPEC_PATHS.map((path) => path.slice("tests/e2e/".length, -".spec.ts".length)),
+);
 
 // Measured per-spec durations (desktop + mobile combined seconds) from main CI run 51426332205.
 export const SPEC_DURATIONS = Object.freeze({
   "guest-cart": 115,
   "commerce-catalog": 108,
   "upstream-blocks": 103,
+  "native-edit": DEFAULT_SPEC_DURATION, // Start with the default pending first CI timings.
   "egress-guard": 45,
   "review-form": 89,
   "admin-product-categories": 74,

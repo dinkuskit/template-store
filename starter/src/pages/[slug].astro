@@ -43,13 +43,13 @@ const siteTitle = await loadStoreSiteTitle();
     <main id="main-content" tabindex="-1" class="cms-page" data-cms-page={entry ? slug : undefined}>
       {entry ? (
         <>
-          {layout.length === 0 && <h1 class="cms-page__title">{title}</h1>}
+          {layout.length === 0 && <h1 class="cms-page__title" {...data?.title?.trim() ? entry.edit.title : {}}>{title}</h1>}
           {layout.length > 0 ? (
-            <div class="cms-composition" data-cms-composition data-layout="blocks">
+            <div class="cms-composition" data-cms-composition data-layout="blocks" {...entry.edit.layout}>
               <Blocks value={layout} components={pageLayoutComponents} fallback={UnknownBlock} />
             </div>
           ) : content.length > 0 && (
-            <div class="cms-page__body prose" data-cms-page-body>
+            <div class="cms-page__body prose" data-cms-page-body {...entry.edit.content}>
               <PortableText value={content} components={legacyPortableTextComponents} />
             </div>
           )}

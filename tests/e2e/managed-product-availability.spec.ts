@@ -24,7 +24,7 @@ test("renders Blocks and observes the Inventory 8 -> 5 -> 8 sequence", async ({
   expect(canonicalProduct.headers().location).toBeUndefined();
 
   await page.goto("/");
-  await expect(page.locator('[data-layout="blocks"] [data-home-opener] h1')).toHaveText("Everyday essentials, clearly presented");
+  await expect(page.locator('[data-layout="blocks"] [data-store-hero] h1')).toHaveText("Everyday essentials, clearly presented");
   const heroAction = page.locator(".home-opener__primary");
   await expect(heroAction).toHaveText("Shop the collection");
   await expect(heroAction).toHaveCSS("color", "rgb(255, 254, 251)");
@@ -134,7 +134,7 @@ test("renders Blocks and observes the Inventory 8 -> 5 -> 8 sequence", async ({
     `${JSON.stringify(
       {
         project,
-        blocks: ["home_opener"],
+        blocks: ["store_hero"],
         commerceSku: "DINKUS-DEMO-001",
         inventorySku: "dinkus-inventory-sku-demo",
         sequence: ["8", "5", "8"],

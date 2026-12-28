@@ -8,13 +8,24 @@ import { couponLines } from "./lines.js";
 export type CouponBox = Readonly<{
   on: boolean;
   results: readonly CouponResult[];
-  /** The codes the form keeps: the ones that applied. */
+  /** Kept for Remove and rechecking, even without savings. */
   codes: readonly string[];
   discountMinor: string | null;
   freeShipping: boolean;
-  /** A problem with the box itself, such as Coupons not answering. */
+  /** What needs attention before Pay. */
   message: string | null;
 }>;
+
+/** Free shipping counts in the announcement but not the Discount row. */
+export function couponSavings(results: readonly CouponResult[]) {
+  const kept = results.filter(result => result.ok);
+  return {
+    kept,
+    refused: results.filter(result => !result.ok),
+    applied: kept.filter(r => BigInt(r.off) > 0n || r.freeShipping).map(r => r.code),
+    discounted: kept.filter(r => BigInt(r.off) > 0n).map(r => r.code),
+  };
+}
 
 export const COUPONS_OFF: CouponBox = { on: false, results: [], codes: [], discountMinor: null, freeShipping: false, message: null };
 const UNAVAILABLE = "Discount codes can't be checked right now. Try again, or remove the code to check out without it.";
@@ -98,22 +109,23 @@ export async function checkCoupons(
     return { box: { ...COUPONS_OFF, on: true, codes, message: UNAVAILABLE }, answer: null, ok: false, held: null };
   }
   const results = resultsForShopper(asked.codes, truncated.length > 0);
-  const applied = results.filter((result) => result.ok);
-  const incomplete = results.some((result) => !result.ok && result.reason === INCOMPLETE_COLLECTION_MEMBERSHIP);
-  const otherRefusal = results.some((result) => !result.ok && result.reason !== INCOMPLETE_COLLECTION_MEMBERSHIP);
-  const discount = applied.reduce((sum, result) => sum + BigInt(result.ok ? result.off : "0"), 0n);
-  // Every code asked has its own result, every one applies, and an applying code comes with the answer Commerce
-  // prices: anything less waits for the shopper rather than starting checkout without the discount shown.
-  const ok = results.length === codes.length && applied.length === codes.length && (!applied.length || asked.answer !== null);
+  const { kept, refused, applied } = couponSavings(results);
+  const incomplete = refused.length > 0 && refused.every(r => r.reason === INCOMPLETE_COLLECTION_MEMBERSHIP);
+  const discount = kept.reduce((sum, r) => sum + BigInt(r.off), 0n);
+  // Pay requires every requested code and the answer Commerce prices, even when all codes saved nothing.
+  const allAccepted = !refused.length && kept.length === codes.length;
+  const ok = allAccepted && asked.answer !== null;
+  const noSavings = allAccepted && !ok && !applied.length;
   if (name && !ok && asked.answer) await releaseCoupons(origin, name);
   return {
     box: {
       on: true,
       results,
-      codes: applied.map((result) => result.code),
-      discountMinor: applied.length ? discount.toString() : null,
-      freeShipping: applied.some((result) => result.ok && result.freeShipping),
-      message: incomplete && !otherRefusal ? INCOMPLETE_COLLECTION_MESSAGE : null,
+      codes: kept.map(r => r.code),
+      discountMinor: kept.length ? discount.toString() : null,
+      freeShipping: kept.some(r => r.freeShipping),
+      message: noSavings ? `Remove ${codes.length === 1 ? "this code" : "these codes"} or try another discount to continue.`
+        : incomplete ? INCOMPLETE_COLLECTION_MESSAGE : null,
     },
     answer: asked.answer,
     ok,
