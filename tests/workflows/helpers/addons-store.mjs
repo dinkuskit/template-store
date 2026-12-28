@@ -86,7 +86,7 @@ const { createSandboxRunner } = await import("@emdash-cms/sandbox-workerd/sandbo
 const { saveMerchantStoreSettings } = await import("@dinkuskit/commerce");
 const { COMMERCE_REGISTRY_RUNTIME_ID: COMMERCE } = await import("../../../starter/src/features/guest-cart/checkout-protocol.ts");
 const { addToServerCart, CART_COOKIE, HOLD_COOKIE, readServerCart, releaseUnpaidCoupons, rememberHold, setServerCartQuantity } = await import("../../../starter/src/features/guest-cart/server-cart.ts");
-const { startServerCheckout } = await import("../../../starter/src/features/guest-cart/host-checkout.ts");
+const { continueServerCheckout, startServerCheckout } = await import("../../../starter/src/features/guest-cart/host-checkout.ts");
 const { loadServerCartPage } = await import("../../../starter/src/features/guest-cart/server-view.ts");
 const { loadCheckoutReturn } = await import("../../../starter/src/features/guest-cart/server-return.ts");
 const { createStoreHost } = await import("@dinkuskit/host");
@@ -337,6 +337,7 @@ export async function openStore({ mounts = [], installs = [] }) {
 
     return {
       runtime, charged, stripe, before, visitor, shopper, look, pay, minute, addonRan, addonRows, close,
+      continuePayment: continueServerCheckout,
       /** The page a shopper comes back to, which asks what became of the payment. */
       comeBack: (ctx) => loadCheckoutReturn({ ...ctx, url: new URL("/checkout/success", ORIGIN) }),
       setQuantity: (ctx, name, quantity) => setServerCartQuantity(ctx, items[name], quantity),
