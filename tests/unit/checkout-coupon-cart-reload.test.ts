@@ -40,7 +40,7 @@ vi.mock("../../starter/src/features/coupons/lines.js", () => ({
 const { COUPONS_OFF, blockCouponPay, checkCoupons, redrawCouponsAfterStop } = await import(
   "../../starter/src/features/coupons/checkout.js"
 );
-const { readCouponForm } = await import("../../starter/src/features/coupons/index.js");
+const { readCouponForm, releaseCoupons } = await import("../../starter/src/features/coupons/index.js");
 
 const ctx = {
   locals: {},
@@ -119,6 +119,29 @@ const formWith = (entries: [string, string][]) => {
 describe("checkout rechecks coupons without holding after a failed start reloads the cart", () => {
   beforeEach(() => {
     asks.length = 0;
+  });
+
+  it("returns this Pay's hold and redraws a changed discount even when every unit price stayed the same", async () => {
+    const page = cartPage(1, "10000");
+    const form = new FormData();
+    form.set("coupon", "GIFT");
+    const pay = () => checkCoupons(ctx, page, readCouponForm(form).codes, undefined, true, form);
+    answerForAsk = () => ({
+      codes: [{ code: "GIFT", ok: true, off: "2000", freeShipping: false }],
+      answer: { from: "dinkus-coupons", codes: ["GIFT"], lines: [{ item: "jacket", price: "10000", qty: 1, off: "2000" }] },
+    });
+    vi.mocked(releaseCoupons).mockClear();
+    for (const shown of ["10000:false", "2000:true", "1000:false", null]) {
+      if (shown === null) form.delete("savings"); // older checkout page
+      else form.set("savings", shown);
+      expect(await pay()).toMatchObject({
+        ok: false, changed: true, held: null, answer: null, box: { codes: ["GIFT"], discountMinor: "2000", freeShipping: false },
+      });
+      expect(releaseCoupons).toHaveBeenLastCalledWith("https://store.example", asks.at(-1)!.cart);
+    }
+    form.set("savings", "2000:false");
+    expect(await pay()).toMatchObject({ ok: true, held: asks.at(-1)!.cart });
+    expect(releaseCoupons).toHaveBeenCalledTimes(4);
   });
 
   it("updates discount and estimated total from -$10 to -$20 when another tab doubles a $100 cart to $200, without holding a second use", async () => {

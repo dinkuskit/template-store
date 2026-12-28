@@ -103,12 +103,9 @@ if (Astro.request.method === "POST") {
       values = read.values;
       error = { field: null, message: blocked.message ?? "Check your discount codes, then continue." };
     } else {
-      // Sales tax for the order's address, when the Tax plugin is installed (dinkuskit/tax ledger shared-addons-door):
-      // it goes to Commerce beside the coupon's answer, and a Tax that does not answer stops checkout, so no order is
-      // ever paid without the tax it owes. Tax is asked first, so a checkout it stops holds no coupon use.
+      // Ask Tax first: an unavailable Tax stops Pay before it holds codes (shared-addons-door).
       const tax = await checkTax(cartContext, page, read.contact);
-      // Each code is checked again and holds a use for this Pay; a code refused now stops here, so the shopper sees why.
-      const checked = typed && tax.kind !== "unavailable" ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true) : null;
+      const checked = typed && tax.kind !== "unavailable" ? await checkCoupons(cartContext, page, typed.codes, read.contact.email, true, form) : null;
       if (checked) coupons = checked.box;
       const started = tax.kind === "unavailable" || (checked && !checked.ok)
         ? null
@@ -118,7 +115,9 @@ if (Astro.request.method === "POST") {
         });
       if (!started) {
         values = read.values;
-        error = { field: null, message: tax.kind === "unavailable" ? TAX_UNAVAILABLE : coupons.message ?? "Check your discount codes, then continue." };
+        error = { field: null, message: tax.kind === "unavailable" ? TAX_UNAVAILABLE
+          : checked?.changed ? "Review your updated discount and total before continuing."
+          : coupons.message ?? "Check your discount codes, then continue." };
       } else {
         if (started.ok) return seeOther(started.location);
         values = read.values;
