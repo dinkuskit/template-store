@@ -2,7 +2,7 @@ import { readCommerceCatalogSnapshots } from "../commerce-catalog/index.js";
 import { projectGuestCartCatalogSnapshots } from "./present.js";
 import { FORM_ENDED, LEFT_BEHIND } from "./host-checkout.js";
 import { confirmedOrderView, type ConfirmedOrderView } from "./order-view.js";
-import { cartKeyId, isDemoStore, readCartKey, readServerCart, settleCart, writeCartCookies, type ServerCartContext } from "./server-cart.js";
+import { cartKeyId, cartTag, isDemoStore, readCartKey, readServerCart, settleCart, writeCartCookies, type ServerCartContext } from "./server-cart.js";
 
 /** How many times the confirming page reloads itself before it stops and says so. */
 export const CONFIRMING_MAX_CHECKS = 10;
@@ -15,7 +15,7 @@ export type CheckoutReturn =
   | Readonly<{ kind: "slow" }>
   | Readonly<{ kind: "held" }>
   /** Not paid yet, and the payment page still works. */
-  | Readonly<{ kind: "unpaid" }>
+  | Readonly<{ kind: "unpaid"; paymentTag: string }>
   /** Authorize.net's form ran out after a declined card. The cart frees itself within about half an hour. */
   | Readonly<{ kind: "form-ended"; statusUrl: string }>
   /** The checkout was for a way to pay the store has replaced, so this cart stays held. */
@@ -55,7 +55,8 @@ async function settle(ctx: ServerCartContext): Promise<CheckoutReturn | null> {
   if (!cartKey) return null;
   const settled = await settleCart(ctx, cartKey);
   switch (settled.status) {
-    case "unpaid": return ctx.url.searchParams.get(FORM_ENDED) === settled.orderId ? formEnded(settled.orderId) : { kind: "unpaid" };
+    case "unpaid": return ctx.url.searchParams.get(FORM_ENDED) === settled.orderId
+      ? formEnded(settled.orderId) : { kind: "unpaid", paymentTag: await cartTag(settled.orderId) };
     // Without an order nothing was under way in this cart, or it ended earlier: the cart below knows which.
     case "ended": return settled.orderId ? NOT_PAID : null;
     case "pending":

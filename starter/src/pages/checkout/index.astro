@@ -38,8 +38,7 @@ let error: ContactFieldError | { field: null; message: string } | null = null;
 // A shopper can try a code before the store takes payments; it is checked again when checkout starts.
 let coupons: CouponBox = ssr.coupons;
 let couponDraft = "";
-// The checkout form posts here: the server checks it, starts checkout from the saved cart and sends the shopper
-// to the payment page, with no script needed (template-cart-real-form-20261113).
+// Plain forms, including Continue (template-cart-real-form-20261113).
 if (Astro.request.method === "POST") {
   // Contact, delivery and billing fit well under 16 KB; a longer body is never parsed.
   const form = sameStoreRequest(cartContext) ? await readBoundedForm(Astro.request, 16 * 1024) : null;
@@ -51,23 +50,23 @@ if (Astro.request.method === "POST") {
     await leaveReplacedCart(cartContext, form.get("cart"));
     return seeOther("/cart");
   }
-  // The open payment has its own items, address and codes. Only the shopper's own Continue goes on with it.
+  // A tab can outlive its payment, even if the cart ID hasn't changed.
   const held = page.continuePayment;
   const otherCart = form?.has("cart") && form.get("cart") !== page.cartId;
+  const stalePayment = intent === "continue" && (!page.paymentTag || form?.get("payment") !== page.paymentTag);
   const read = form && !held && !otherCart && intent !== "continue" ? readContactForm(form, page.view.needsDelivery, contactRequirements.phoneMode) : null;
   // An earlier checkout of this browser may be over by now. The codes it held go back first, or they would count
   // against this one.
   if (read) await releaseUnpaidCoupons(cartContext);
-  // What the shopper was shown when they filled in this form. The page drawn below shows the cart as it is now.
   const reviewToken = String(form?.get("reviewToken") ?? "");
   const unreviewed = reviewError(page, reviewToken);
   let cartReloaded = false;
-  if (form && intent === "continue") {
+  if (otherCart || stalePayment) {
+    if (!page.error) error = { field: null, message: cartErrorText("CONTENTION") };
+  } else if (form && intent === "continue") {
     const next = await continueServerCheckout(cartContext);
     if (next.ok) return seeOther(next.location);
     error = { field: null, message: next.error.message };
-  } else if (otherCart) {
-    error = { field: null, message: cartErrorText("CONTENTION") };
   } else if (form && held) {
     error = { field: null, message: "Your payment is already open, for the items, address and codes it started with. What you changed since is not part of it." };
   } else if (form && typed?.applying) {

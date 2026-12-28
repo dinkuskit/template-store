@@ -710,7 +710,8 @@ export async function startDemoCheckout(
 export async function pickUpServerCart(ctx: ServerCartContext, id: string, secret: string): Promise<string | null> {
   const lines = (await readLinkedCart(ctx, `${id}.${secret}`))?.cart?.lines;
   if (!lines?.length) return null;
-  const tag = await linkTag(id, lines), held = readCartKey(ctx.cookies);
+  // The linked cart's version changes at checkout. Only its items matter here.
+  const tag = await cartTag(id, lines), held = readCartKey(ctx.cookies);
   const mine = held ? await callCommerce(ctx, "cart", {}, held) : null;
   if (mine?.ok) {
     if (JSON.stringify(mine.cart?.lines) === JSON.stringify(lines) || ctx.cookies.get(CART_LINK_COOKIE)?.value === tag) return null;
@@ -738,9 +739,9 @@ export async function pickUpServerCart(ctx: ServerCartContext, id: string, secre
   return leftOut ? "LEFT_OUT" : null;
 }
 
-/** Names a cart link by its items. The linked cart's version won't do: its own checkout moves that too. */
-async function linkTag(id: string, lines: readonly ServerCartLine[]): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([id, lines])));
+/** Compare a payment or cart link without putting its ID in the form or cookie. */
+export async function cartTag(...parts: [string] | [string, readonly ServerCartLine[]]): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(parts)));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 

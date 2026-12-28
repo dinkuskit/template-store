@@ -11,6 +11,7 @@ import {
 import {
   cartErrorText,
   cartKeyId,
+  cartTag,
   isDemoStore,
   readCartKey,
   readContactRequirements,
@@ -27,6 +28,7 @@ export type ServerCartPage = Readonly<{
   paymentHeld: boolean;
   /** The shopper goes on to the open payment through /checkout, which finds its page again or learns that it ended. */
   continuePayment: boolean;
+  paymentTag: string | null;
   /** A demo store's open payment: Stripe's page, when Commerce still supplies one. */
   openPayment: string | null;
   notice: string | null;
@@ -61,13 +63,13 @@ export function stripePageUrl(address: string | null | undefined): string | null
   }
 }
 
-function buildServerCartPage(
+async function buildServerCartPage(
   ctx: ServerCartContext,
   result: ServerCartResult,
   snapshots: readonly GuestCartCatalogSnapshot[] | null,
   snapshotFailed: boolean,
   checkoutAdmitted: boolean,
-): ServerCartPage {
+): Promise<ServerCartPage> {
   const lines = result.cart?.lines ?? [];
   const view = presentGuestCart({
     intent: { version: GUEST_CART_VERSION, lines: lines.map((line) => ({ id: line.catalogItemId, quantity: line.quantity })) },
@@ -90,6 +92,8 @@ function buildServerCartPage(
     openPayment: isDemoStore(ctx.locals) ? openPaymentUrl(result) : null,
     notice: added && /^\d{1,2}$/u.test(added) ? "Added to your cart."
       : ctx.url.searchParams.has("stopped") ? "Done. You won't get cart reminder emails from this store again." : null,
+    // Match the host's order:<attemptId>, not just the cart, which can be retried.
+    paymentTag: result.checkout?.attemptId ? await cartTag(`order:${result.checkout.attemptId}`) : null,
     askStop: stop && cartKeyId(stop) === stop ? stop : null,
     error: errorCode && /^[A-Z_]{2,40}$/u.test(errorCode)
       ? cartErrorText(errorCode)
@@ -121,11 +125,7 @@ export async function loadServerCartPage(ctx: ServerCartContext, checkoutAdmitte
   return buildServerCartPage(ctx, result, snapshots, snapshotFailed, checkoutAdmitted);
 }
 
-/**
- * Why checkout can't start from the posted form yet, or null: the cart is not the one its `reviewToken` names, because
- * another tab or a new price changed it, and the shopper has to see it first. A $0 order has no payment page to see it
- * on (template-store#287). Commerce compares the token again as it locks the cart, for a change that lands in between.
- */
+/** Check the cart shown before Pay, even for $0. Commerce checks again at lock (template-store#287). */
 export function reviewError(page: ServerCartPage, reviewToken: string): string | null {
   // An empty cart says so itself.
   if (page.view.empty) return null;
@@ -142,14 +142,7 @@ export type CheckoutSsrData<TCouponBox> = Readonly<{
   coupons: TCouponBox;
 }>;
 
-/**
- * Loads everything GET/POST /checkout needs before rendering or handling a form post:
- * Commerce checkout admission, the server cart + catalog snapshots, contact phone requirements,
- * and whether the Coupons plugin box is available.
- *
- * Overlaps admission, readServerCart, and loadCouponBox in parallel (wave 1),
- * then loads catalog snapshots and contact requirements (wave 2, only when cart is non-empty).
- */
+/** Load the current checkout for both GET and POST, including the payment a Continue form must match. */
 export async function loadGuestCheckoutSsrData<TCouponBox>(input: Readonly<{
   cartContext: ServerCartContext;
   couponsOff: TCouponBox;
@@ -223,7 +216,7 @@ export async function loadGuestCheckoutSsrData<TCouponBox>(input: Readonly<{
     }
   }
 
-  const page = buildServerCartPage(cartContext, rawResult, snapshots, snapshotFailed, admitted);
+  const page = await buildServerCartPage(cartContext, rawResult, snapshots, snapshotFailed, admitted);
   const coupons =
     !page.view.empty && !isPaymentHeld
       ? couponSettled.status === "fulfilled"

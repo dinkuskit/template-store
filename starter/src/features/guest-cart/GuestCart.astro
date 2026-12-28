@@ -69,6 +69,7 @@ const alertText = [page.error, view.snapshotError].filter(Boolean).join(" ");
     {page.continuePayment ? (
       <>
         <form method="post" action="/checkout" data-guest-cart-continue>
+          <input type="hidden" name="payment" value={page.paymentTag} />
           <button type="submit" name="intent" value="continue" class="guest-cart-checkout__go" data-guest-cart-continue-payment>Continue to payment</button>
         </form>
         <a data-guest-cart-payment-status href="/checkout/success">Check payment status</a>

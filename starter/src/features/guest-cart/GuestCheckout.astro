@@ -147,6 +147,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
         <div class="guest-checkout-vault__header"><h2>Your payment is open</h2></div>
         <p data-guest-cart-checkout-reason>Your cart is held until you finish paying or the payment expires.</p>
         <form method="post" action="/checkout" data-guest-cart-continue>
+          <input type="hidden" name="payment" value={page.paymentTag} />
           <button type="submit" name="intent" value="continue" data-guest-cart-continue-payment>Continue to payment</button>
         </form>
         <a data-guest-cart-payment-status href="/checkout/success">Check payment status</a>

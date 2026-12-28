@@ -142,6 +142,45 @@ test("another tab never turns an open or finished payment into something else", 
   await context.close();
 });
 
+test("Continue in an old tab never opens a newer payment, even for the same cart", async ({}, info) => {
+  const context = await store.shopper(browser, info, { javaScriptEnabled: false });
+  const { catalogItemId: id } = await store.product("ridge-guide", "Ridge guide", "25");
+  await store.send(context, "POST", "/cart/add", new URLSearchParams({ id, quantity: "1" }));
+  expect((await store.checkout(context)).status).toBe(303);
+  expect(lastSession().amount_total).toBe(2500);
+  const tabs = [];
+  for (const path of ["/cart", "/checkout", "/checkout/success"]) {
+    const tab = await context.newPage();
+    await tab.goto(path);
+    await expect(tab.locator("[data-guest-cart-continue-payment]")).toBeVisible();
+    tabs.push(tab);
+  }
+  store.stripe.expire();
+  const change = await store.send(context, "POST", "/cart/change.js", new URLSearchParams({ id, quantity: "2" }));
+  expect(change.json.cart.itemCount).toBe(2);
+  expect((await store.checkout(context)).status).toBe(303);
+  expect(lastSession().amount_total).toBe(5000);
+  const calls = sessionCalls();
+  for (const tab of tabs) {
+    await tab.locator("[data-guest-cart-continue-payment]").click();
+    expect(tab.url()).toBe(`${SITE}/checkout`);
+    await expect(tab.locator("[data-checkout-validation-summary]")).toContainText("Your cart changed in another tab.");
+  }
+  // A tab opened before the upgrade has no payment tag. It must also stop for review.
+  expect((await store.send(context, "POST", "/checkout", new URLSearchParams({ intent: "continue" }))).status).toBe(422);
+  // The redrawn checkout and the other fresh forms all resume the second session.
+  const current = tabs[0]!;
+  for (const path of [null, "/cart", "/checkout/success"]) {
+    if (path) await current.goto(path);
+    await current.locator("[data-guest-cart-continue-payment]").click();
+    await expect(current.locator("[data-provider-page=stripe]")).toBeVisible();
+    expect(current.url()).toBe(String(lastSession().url));
+  }
+  expect(sessionCalls()).toBe(calls);
+  store.stripe.expire();
+  await context.close();
+});
+
 test("a checkout form left open buys nothing the shopper wasn't shown, not even for $0", async ({}, info) => {
   const mug = (await store.ask("GET", "/products/camp-mug")).text.match(/name="id" value="([^"]+)"/)![1]!;
   const free = async (slug: string, title: string) => ({ id: (await store.product(slug, title, "0")).catalogItemId, title });
