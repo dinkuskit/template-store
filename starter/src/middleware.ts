@@ -14,6 +14,9 @@ import { isDemoCatalogProfile } from "./features/demo-catalog/demo-products.js";
 import { ensureDemoCatalogThroughCommerce } from "./features/demo-catalog/demo-registry-seed.js";
 import { provideDemoCatalog } from "./features/demo-catalog/store-services.js";
 import {
+  INTERIM_SEARCH_LIMIT,
+  INTERIM_SUGGEST_LIMIT,
+  clampPublicSearchLimit,
   filterPublicSearchApiResponse,
   filterPublicSitemapResponse,
   isProductSitemapPath,
@@ -133,14 +136,18 @@ const storeRequest = defineMiddleware(async (context, next) => {
     return response;
   }
 
+  const isSuggestSearchApi = context.url.pathname === "/_emdash/api/search/suggest";
   const isPublicSearchApi =
-    context.url.pathname === "/_emdash/api/search" ||
-    context.url.pathname === "/_emdash/api/search/suggest";
+    context.url.pathname === "/_emdash/api/search" || isSuggestSearchApi;
 
   // EmDash's own search and sitemap know what is published, not what the shop shows.
   const onlyVisibleProducts = async (response: Response): Promise<Response> => {
     const catalog = { runtime: context.locals.emdash, request: context.request };
-    if (isPublicSearchApi) return filterPublicSearchApiResponse(response, catalog);
+    if (isPublicSearchApi) {
+      return filterPublicSearchApiResponse(response, catalog, {
+        maxProductCandidates: isSuggestSearchApi ? INTERIM_SUGGEST_LIMIT : INTERIM_SEARCH_LIMIT,
+      });
+    }
     return isProductSitemapPath(context.url.pathname) ? filterPublicSitemapResponse(response, catalog) : response;
   };
 
@@ -154,10 +161,16 @@ const storeRequest = defineMiddleware(async (context, next) => {
       applySecurityHeaders(refused.headers);
       return refused;
     }
-    if (isPublicSearchApi && !context.url.searchParams.has("collections")) {
-      context.url.searchParams.set(
-        "collections",
-        PUBLIC_STOREFRONT_SEARCH_COLLECTIONS.join(","),
+    if (isPublicSearchApi) {
+      if (!context.url.searchParams.has("collections")) {
+        context.url.searchParams.set(
+          "collections",
+          PUBLIC_STOREFRONT_SEARCH_COLLECTIONS.join(","),
+        );
+      }
+      clampPublicSearchLimit(
+        context.url.searchParams,
+        isSuggestSearchApi ? INTERIM_SUGGEST_LIMIT : INTERIM_SEARCH_LIMIT,
       );
     }
   }

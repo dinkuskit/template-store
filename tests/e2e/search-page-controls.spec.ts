@@ -106,6 +106,13 @@ test("search looks past an entire page of published products that are off the sh
     await page.goto("/search");
     await page.locator("[data-search-form]").getByRole("searchbox").fill(term);
     await page.locator("[data-search-form]").getByRole("button").click();
+    // With D13 look-ahead off on Option A, follow EmDash's Next results cursor past filtered-empty pages.
+    for (let hop = 0; hop < 5; hop++) {
+      if ((await page.locator("[data-search-result]").count()) > 0) break;
+      const nextLink = page.getByRole("link", { name: "Next results" });
+      if ((await nextLink.count()) === 0) break;
+      await nextLink.click();
+    }
     await expect(page.locator("[data-search-results-count]")).toHaveText("1 match");
     const result = page.locator("[data-search-result]");
     await expect(result).toHaveCount(1);

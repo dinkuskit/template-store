@@ -251,6 +251,12 @@ export async function readInstalledCommerceCatalog({ runtime, request }: Install
   return products;
 }
 
+export function isInstalledCommerceItemRouteAvailable(
+  runtime: InstalledCatalogContext["runtime"],
+): boolean {
+  return Boolean(runtime && publicGetRoute(runtime, installedPluginId(), ITEM_ROUTE));
+}
+
 async function lookupInstalledCommerceProduct(
   itemId: string,
   { runtime, request }: InstalledCatalogContext,
@@ -273,6 +279,9 @@ async function lookupInstalledCommerceProduct(
   }
   if (result.data === null) return null;
   if (!object(result.data)) throw new Error("Invalid installed product projection");
+  if (Object.hasOwn(result.data, "version") && result.data.version !== 1) {
+    throw new Error("Invalid installed product projection");
+  }
   return product(result.data);
 }
 

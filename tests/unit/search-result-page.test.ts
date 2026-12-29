@@ -43,4 +43,15 @@ describe("storefront search result pages", () => {
     expect(await readStorefrontSearchPage(search, visible, "current")).toEqual({ items: [], nextCursor: undefined });
     expect(search.mock.calls).toEqual([["current"]]);
   });
+
+  it("disables look-ahead when lookAhead is false and preserves nextCursor on empty filtered pages", async () => {
+    const search = vi.fn<Search>()
+      .mockResolvedValueOnce({ items: ["off-shop product"], nextCursor: "second" })
+      .mockResolvedValueOnce({ items: ["priced product"] });
+    expect(await readStorefrontSearchPage(search, visible, undefined, { lookAhead: false })).toEqual({
+      items: [],
+      nextCursor: "second",
+    });
+    expect(search.mock.calls).toEqual([[undefined]]);
+  });
 });

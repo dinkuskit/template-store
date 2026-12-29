@@ -253,6 +253,35 @@ export function pageCommerceItemId(
   return (pageId && links.get(pageId)) || SEEDED_PAGE_PRODUCTS[entry.id] || "";
 }
 
+export function validateCategoryEntry(
+  entry: { id: string; data: Record<string, unknown> },
+): { id: string; title: string; description: string } | null {
+  const title = text(entry.data, "title");
+  if (!validProductSlug(entry.id) || !title) return null;
+  return { id: entry.id, title, description: text(entry.data, "description") ?? "" };
+}
+
+export function validateProductEntry(
+  entry: { id: string; data: Record<string, unknown> },
+  categoryMap: ReadonlyMap<string, { title: string; description?: string }>,
+): (Omit<ProductEntry, "commerceItemId"> & Readonly<{ pageId: string }>) | null {
+  const title = text(entry.data, "title");
+  const visualLabel = text(entry.data, "visual_label");
+  const categorySlugs = (Array.isArray(entry.data.categories) ? entry.data.categories : []).filter(validProductSlug);
+  if (!validProductSlug(entry.id) || !title || categorySlugs.some((slug) => !categoryMap.has(slug))) return null;
+  return {
+    id: entry.id,
+    slug: entry.id,
+    title,
+    description: text(entry.data, "description") ?? "",
+    visualLabel,
+    pageId: typeof entry.data.id === "string" ? entry.data.id : "",
+    categorySlugs,
+    categoryTitles: categorySlugs.map((slug) => categoryMap.get(slug)!.title),
+    illustration: illustration(visualLabel),
+  };
+}
+
 /**
  * The published product pages with the product each sells. A page whose
  * product is not known (it sells nothing on the shop, or was never linked) is
@@ -265,11 +294,11 @@ export function readProductEntries(
 ): { products: ProductEntry[]; errors: string[]; unlinked: string[] } {
   const categoryMap = new Map<string, { title: string; description: string }>();
   for (const entry of categories) {
-    const title = text(entry.data, "title");
-    if (validProductSlug(entry.id) && title) {
-      categoryMap.set(entry.id, {
-        title,
-        description: text(entry.data, "description") ?? "",
+    const validated = validateCategoryEntry(entry);
+    if (validated) {
+      categoryMap.set(validated.id, {
+        title: validated.title,
+        description: validated.description,
       });
     }
   }
@@ -283,16 +312,9 @@ export function readProductEntries(
   }
   const products: ProductEntry[] = [];
   for (const entry of entries) {
-    const title = text(entry.data, "title");
-    const description = text(entry.data, "description") ?? "";
-    const visualLabel = text(entry.data, "visual_label");
+    const validated = validateProductEntry(entry, categoryMap);
     const commerceItemId = itemIds.get(entry) ?? "";
-    const categorySlugs = (Array.isArray(entry.data.categories)
-      ? entry.data.categories
-      : [])
-      .filter(validProductSlug);
-    if (!validProductSlug(entry.id) || !title ||
-        categorySlugs.some((slug) => !categoryMap.has(slug))) {
+    if (!validated) {
       errors.push(`invalid product entry: ${entry.id}`);
       continue;
     }
@@ -304,17 +326,10 @@ export function readProductEntries(
       errors.push(`duplicate published Commerce itemId: ${commerceItemId}`);
       continue;
     }
-    const categoryTitles = categorySlugs.map((slug) => categoryMap.get(slug)!.title);
+    const { pageId: _pageId, ...productFields } = validated;
     products.push({
-      id: entry.id,
-      slug: entry.id,
-      title,
-      description,
-      visualLabel,
+      ...productFields,
       commerceItemId,
-      categorySlugs,
-      categoryTitles,
-      illustration: illustration(visualLabel),
     });
   }
   return { products, errors, unlinked };

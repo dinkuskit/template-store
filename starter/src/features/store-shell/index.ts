@@ -69,13 +69,5 @@ export {
   ensureStorefrontSearchSupport,
 } from "./search-upgrade.js";
 export { ensureStorefrontCategoryProducts, ensureStorefrontPageAddresses, ensureStorefrontProductFields, removeStorefrontCommerceBox } from "./product-schema-upgrade.js";
-export {
-  renderHighlightedSnippetParts,
-  isSearchProductVisibleOnStorefront,
-  filterStorefrontSearchHits,
-  filterPublicSearchApiResponse,
-  loadVisibleStorefrontProductSlugs,
-  type HighlightedSnippetPart,
-  type SearchProductVisibilityOptions,
-} from "./search-visibility.js";
+export * from "./search-visibility.js";
 export { filterPublicSitemapResponse, isProductSitemapPath } from "./sitemap-visibility.js";
