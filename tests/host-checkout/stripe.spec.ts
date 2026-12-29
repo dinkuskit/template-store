@@ -440,7 +440,13 @@ test("a full cart of long-named choices goes to Stripe, and an order with nothin
     const page = await context.newPage();
     const receipt = await page.goto("/checkout/success");
     expect(receipt!.headers()["cache-control"]).toContain("no-store");
-    await expect(page.locator("[data-guest-checkout-item]")).toHaveCount(ids.length);
+    const items = page.locator("[data-guest-checkout-item]");
+    await expect(items).toHaveCount(ids.length);
+    const editions = await items.evaluateAll((rows) => Object.fromEntries(rows.map((row) => [
+      row.getAttribute("data-guest-checkout-item"), row.querySelector("[data-guest-checkout-item-variant]")?.textContent,
+    ])));
+    expect(editions).toEqual(Object.fromEntries(ids.map((id, i) => [id, `${label("Edition ")}: ${choice(i).label}`])));
+    expect(await items.evaluateAll((rows) => rows.every((row) => row.scrollWidth <= row.clientWidth))).toBe(true);
     expect(orderIds()).toHaveLength(known + 1);
     await context.close();
   }
