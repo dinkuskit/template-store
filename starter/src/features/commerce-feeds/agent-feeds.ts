@@ -1,6 +1,7 @@
 import { formatMinorUnitsAsDecimal } from "@dinkuskit/commerce/features/structured-data";
 import type {
   AgentCatalogFeed as CommerceFeed,
+  AgentCatalogProductEntry as CommerceEntry,
   ProductAiProjection,
   ProductFeedFacts,
   StorefrontAgentFeedOptions,
@@ -18,38 +19,7 @@ import { buildInstalledCommerceFeedFacts, type CommerceFeedContext } from "./ind
 export type { ProductAiProjection, StorefrontAgentFeedOptions, StorefrontPolicySummary, StorefrontShippingQuoteInput };
 export type AgentProductFeedFacts = Readonly<ProductFeedFacts>;
 
-export interface AgentCatalogProductEntry {
-  readonly id: string;
-  readonly sku: string;
-  readonly title: string;
-  readonly canonicalUrl: string;
-  readonly description?: string;
-  readonly imageUrls: readonly string[];
-  readonly price?: {
-    readonly currency: "USD";
-    readonly minor: string;
-    readonly formatted: string;
-  };
-  readonly availability: {
-    readonly status: ProductFeedFacts["product"]["availability"]["status"];
-    readonly sellable: boolean;
-  };
-  readonly fulfillment?: "physical" | "digital";
-  readonly variants?: {
-    readonly productId: string;
-    readonly options: NonNullable<ProductFeedFacts["product"]["variants"]>["options"];
-    readonly members: readonly {
-      readonly catalogItemId: string;
-      readonly selections: NonNullable<ProductFeedFacts["product"]["variants"]>["members"][number]["selections"];
-      readonly price: NonNullable<AgentCatalogProductEntry["price"]>;
-      readonly availability: AgentCatalogProductEntry["availability"];
-      readonly fulfillment: "physical" | "digital";
-    }[];
-  };
-  readonly brand?: string;
-  readonly gtin?: string;
-  readonly mpn?: string;
-  readonly aiProjection?: ProductAiProjection;
+export interface AgentCatalogProductEntry extends CommerceEntry {
   readonly rating?: PublishedProductRating;
 }
 
@@ -125,6 +95,7 @@ export function buildAgentCatalogFeed(options: StorefrontAgentFeedOptions): Agen
       const money = row.product.price;
       const aiProjection = normalizeAiProjection(row.content.aiProjection);
       const description = row.content.description?.trim();
+      const category = row.content.standardCategory;
       const fulfillment = resolveProductFulfillment(row);
       const variantMembers = (row.product.variants?.members ?? [])
         .filter((member) => member.availability.listable && member.price !== null && member.price !== undefined)
@@ -148,6 +119,9 @@ export function buildAgentCatalogFeed(options: StorefrontAgentFeedOptions): Agen
         title: row.content.title.trim(),
         canonicalUrl: row.content.canonicalUrl.trim(),
         ...(description ? { description } : {}),
+        ...(category?.id.trim() && category.name.trim() ? { category: {
+          taxonomy: category.taxonomy, version: category.version, id: category.id, name: category.name,
+        } } : {}),
         imageUrls: [...(row.content.imageUrls ?? [])],
         ...(money
           ? {
