@@ -253,7 +253,7 @@ export function notTheMerchants(files) {
     }
   }
   if (pkg.dependencies?.["@dinkuskit/host"] === undefined) found.push("package.json names no @dinkuskit/host");
-  for (const key of ["dinkuskit", "pnpm", "workspaces", "sourcePins", "playgroundPlugins"]) if (key in pkg) found.push(`package.json has "${key}"`);
+  for (const key of ["dinkuskit", "pnpm", "workspaces", "sourcePins", "playgroundPlugins", "patchedDependencies"]) if (key in pkg) found.push(`package.json has "${key}"`);
   for (const [name, command] of Object.entries(pkg.scripts ?? {})) {
     if (/prepare[:-]sources?|(?:^|[\s/])(?:apps|packages|\.\.)\//u.test(`${name} ${command}`)) found.push(`package.json scripts: ${name} runs this repository's tools`);
     if (/^(?:pre|post)?(?:install|prepare)$/u.test(name)) found.push(`package.json scripts: ${name} runs when a store is installed`);
