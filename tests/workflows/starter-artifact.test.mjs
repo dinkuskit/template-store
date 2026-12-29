@@ -164,6 +164,7 @@ test("nothing that ties a store to this repository gets in", () => {
     [withPackage({ dependencies: { ...PACKAGE.dependencies, "@dinkuskit/inventory": "1.0.0" } }), /demonstrations/u],
     [withPackage({ dependencies: { emdash: "1.8.0" } }), /names no @dinkuskit\/host/u],
     [withPackage({ dinkuskit: { sourcePins: {} } }), /has "dinkuskit"/u],
+    [withPackage({ patchedDependencies: { emdash: "patches/emdash.patch" } }), /has "patchedDependencies"/u],
     [withPackage({ scripts: { "prepare:sources": "node scripts/x.mjs" } }), /this repository's tools/u],
     [withPackage({ scripts: { dev: "astro dev --config apps/demo.mjs" } }), /this repository's tools/u],
     [withPackage({ scripts: { postinstall: "node scripts/x.mjs" } }), /when a store is installed/u],
@@ -207,5 +208,12 @@ test("--check writes nothing, and holds a folder to this commit", (t) => {
   const stale = run("--check", "--out", out);
   assert.equal(stale.status, 1);
   assert.match(stale.stderr, /is not this commit's archive/u);
+  assert.equal(run("--check", "--tag", "v1.2.3").status, 0);
+  const wrongTag = run("--check", "--tag", "v9.9.9");
+  assert.equal(wrongTag.status, 1);
+  assert.match(wrongTag.stderr, /does not match release tag v9\.9\.9/u);
+  const badTag = run("--check", "--tag", "1.2.3");
+  assert.equal(badTag.status, 1);
+  assert.match(badTag.stderr, /release tag must look like/u);
   assert.equal(run("--publish").status, 2);
 });
