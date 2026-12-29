@@ -178,10 +178,8 @@ const isPublished = (entry: { data: object }, isPreview?: boolean): boolean =>
 class TimeoutError extends Error {}
 
 async function withTimeout<T>(op: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
-  if (signal?.aborted) {
-    op.catch(() => {});
-    throw new TimeoutError("aborted");
-  }
+  op.catch(() => {});
+  if (signal?.aborted) throw new TimeoutError("aborted");
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   try {
@@ -242,26 +240,41 @@ export function createOptionACommerceVerifier(options: OptionAVerifierOptions = 
         if (callOptions.signal.aborted) batch.abort();
         else callOptions.signal.addEventListener("abort", onAbort, { once: true });
       }
+      let nextIndex = 0;
       try {
-        await mapPool(uniqueIds, concurrency, async (pageId) => {
-          if (!isUsablePageId(pageId)) return void outcomes.set(pageId, { status: "error", reason: "invalid_page_id" });
-          if (batch.signal.aborted) return void outcomes.set(pageId, { status: "error", reason: "batch_timeout" });
-          try {
-            const product = await withTimeout(lookupByPage(pageId, context), callTimeoutMs, batch.signal);
-            if (product === null) outcomes.set(pageId, { status: "hidden" });
-            else if (!str(product.id) || (product.page !== undefined && product.page !== pageId)) {
-              outcomes.set(pageId, { status: "error", reason: "linkage_mismatch" });
-            } else outcomes.set(pageId, { status: "visible", itemId: product.id });
-          } catch (error) {
-            outcomes.set(pageId, { status: "error", reason: error instanceof TimeoutError ? "timeout" : "lookup_error" });
-          }
-        });
+        await Promise.all(
+          Array.from({ length: Math.max(1, Math.min(concurrency, uniqueIds.length)) }, async () => {
+            while (nextIndex < uniqueIds.length) {
+              if (batch.signal.aborted) return;
+              const pageId = uniqueIds[nextIndex++]!;
+              if (!isUsablePageId(pageId)) {
+                outcomes.set(pageId, { status: "error", reason: "invalid_page_id" });
+                continue;
+              }
+              try {
+                const product = await withTimeout(lookupByPage(pageId, context), callTimeoutMs, batch.signal);
+                if (product === null) outcomes.set(pageId, { status: "hidden" });
+                else if (!str(product.id) || (product.page !== undefined && product.page !== pageId)) {
+                  outcomes.set(pageId, { status: "error", reason: "linkage_mismatch" });
+                } else outcomes.set(pageId, { status: "visible", itemId: product.id });
+              } catch (error) {
+                const timedOut = error instanceof TimeoutError;
+                outcomes.set(pageId, {
+                  status: "error",
+                  reason: timedOut ? (batch.signal.aborted ? "batch_timeout" : "timeout") : "lookup_error",
+                });
+                if (timedOut) return;
+              }
+            }
+          }),
+        );
       } finally {
         clearTimeout(batchTimer);
         callOptions?.signal?.removeEventListener("abort", onAbort);
       }
+      const fallbackReason = batch.signal.aborted ? "batch_timeout" : "unverified";
       for (const id of uniqueIds) {
-        if (!outcomes.has(id)) outcomes.set(id, { status: "error", reason: "unverified" });
+        if (!outcomes.has(id)) outcomes.set(id, { status: "error", reason: fallbackReason });
       }
       return outcomes;
     },

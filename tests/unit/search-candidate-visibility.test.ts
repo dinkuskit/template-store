@@ -332,6 +332,136 @@ describe("candidate-only storefront search visibility (Step 1 / Option A)", () =
     expect(getMaxConcurrent()).toBeGreaterThan(1);
   });
 
+  it("keeps timed-out uncancellable dispatches within concurrency limit without blocking or unhandled rejections", async () => {
+    const pageIds = Array.from({ length: 10 }, (_, idx) => {
+      const pageId = `01SLOWCONC${idx + 1}`;
+      registerProduct(`slow-conc-${idx + 1}`, pageId);
+      return pageId;
+    });
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let dispatched = 0;
+    const underlyingDone: Array<Promise<void>> = [];
+    const unhandledRejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+      const verifier = createOptionACommerceVerifier({
+        concurrency: 4,
+        callTimeoutMs: 30,
+        batchTimeoutMs: 1000,
+        lookupByPage: (pageId) => {
+          const callIndex = dispatched++;
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          let finishTracking!: () => void;
+          underlyingDone.push(new Promise<void>((done) => { finishTracking = done; }));
+          return new Promise((resolveLookup, rejectLookup) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              finishTracking();
+              if (callIndex % 2 === 1) rejectLookup(new Error(`late failure for ${pageId}`));
+              else resolveLookup({ id: `item-${pageId}`, page: pageId });
+            }, 200);
+          });
+        },
+      });
+
+      const startedAt = performance.now();
+      const outcomes = await verifier.verifyPages(pageIds, {
+        runtime: null,
+        request: new Request("https://shop.example.test/search?q=slow"),
+      });
+      const elapsedMs = performance.now() - startedAt;
+
+      expect(maxInFlight).toBeLessThanOrEqual(4);
+      expect(dispatched).toBe(4);
+      expect(inFlight).toBeGreaterThan(0);
+      expect(elapsedMs).toBeLessThan(150);
+      expect(outcomes.size).toBe(10);
+      for (const id of pageIds.slice(0, 4)) {
+        expect(outcomes.get(id)).toEqual({ status: "error", reason: "timeout" });
+      }
+      for (const id of pageIds.slice(4)) {
+        expect(outcomes.get(id)).toEqual({ status: "error", reason: "unverified" });
+      }
+
+      await Promise.all(underlyingDone);
+      await new Promise((done) => setTimeout(done, 10));
+      expect(inFlight).toBe(0);
+      expect(unhandledRejections).toEqual([]);
+
+      // Candidates fail closed through filterStorefrontSearchCandidates too.
+      maxInFlight = 0;
+      dispatched = 0;
+      underlyingDone.length = 0;
+      const diagnostics: SearchVisibilityDiagnostics[] = [];
+      const kept = await filterStorefrontSearchCandidates(
+        pageIds.map((id, idx) => ({ collection: "products", id, slug: `slow-conc-${idx + 1}` })),
+        { runtime: null, request: new Request("https://shop.example.test/search?q=slow") },
+        { verifier, onDiagnostics: (d) => diagnostics.push(d) },
+      );
+      expect(kept).toEqual([]);
+      expect(diagnostics[0]?.unavailable).toBe(10);
+      expect(maxInFlight).toBeLessThanOrEqual(4);
+      expect(dispatched).toBe(4);
+
+      await Promise.all(underlyingDone);
+      await new Promise((done) => setTimeout(done, 10));
+      expect(inFlight).toBe(0);
+      expect(unhandledRejections).toEqual([]);
+
+      // Partial timeouts: retiring 2 hung slots still allows the remaining 2 slots to finish 8 fast items within <= 4 in-flight.
+      const slowIds = new Set(pageIds.slice(0, 2));
+      maxInFlight = 0;
+      underlyingDone.length = 0;
+      const mixedVerifier = createOptionACommerceVerifier({
+        concurrency: 4,
+        callTimeoutMs: 30,
+        batchTimeoutMs: 1000,
+        lookupByPage: (pageId) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          const delayMs = slowIds.has(pageId) ? 200 : 10;
+          let finishTracking!: () => void;
+          underlyingDone.push(new Promise<void>((done) => { finishTracking = done; }));
+          return new Promise((resolveLookup, rejectLookup) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              finishTracking();
+              if (slowIds.has(pageId)) rejectLookup(new Error(`late failure for ${pageId}`));
+              else resolveLookup({ id: `item-${pageId}`, page: pageId });
+            }, delayMs);
+          });
+        },
+      });
+      const mixedStarted = performance.now();
+      const mixedOutcomes = await mixedVerifier.verifyPages(pageIds, {
+        runtime: null,
+        request: new Request("https://shop.example.test/search?q=mixed"),
+      });
+      expect(performance.now() - mixedStarted).toBeLessThan(150);
+      expect(maxInFlight).toBeLessThanOrEqual(4);
+      for (const id of pageIds.slice(0, 2)) {
+        expect(mixedOutcomes.get(id)).toEqual({ status: "error", reason: "timeout" });
+      }
+      for (const id of pageIds.slice(2)) {
+        expect(mixedOutcomes.get(id)).toEqual({ status: "visible", itemId: `item-${id}` });
+      }
+
+      await Promise.all(underlyingDone);
+      await new Promise((done) => setTimeout(done, 10));
+      expect(inFlight).toBe(0);
+      expect(unhandledRejections).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
   it("validates CMS and categories for every products hit including previews and demos before profile predicate", async () => {
     // Valid preview stays visible with 0 Commerce calls.
     registerProduct("boxy-tee-preview", "01PREVIEW1");
