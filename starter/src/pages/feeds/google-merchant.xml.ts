@@ -9,7 +9,7 @@ export const GET: APIRoute = async ({ locals, request, site }) => {
   try {
     const context = { runtime: locals.emdash, request, site };
     const [facts, channel] = await Promise.all([
-      buildInstalledCommerceFeedFacts(context),
+      buildInstalledCommerceFeedFacts(context, { channel: "google-merchant" }),
       readGoogleMerchantChannel(context),
     ]);
     return new Response(buildGoogleMerchantFeed(facts, { channel }), {

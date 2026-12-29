@@ -8,15 +8,21 @@ import {
   readInstalledCommerceCatalog,
   type InstalledCatalogContext,
 } from "../commerce-catalog/installed.js";
-import type { PublicCommerceProduct, PublicCommerceVariant } from "../commerce-catalog/index.js";
-import { resolveCommerceImage } from "../commerce-catalog/media.js";
+import type { PublicCommerceProduct, PublicCommerceVariant, PublicFeedChannel } from "../commerce-catalog/index.js";
+import { resolveCommerceImage, type CommerceMediaFile } from "../commerce-catalog/media.js";
 import { canonicalProductPath, commercePageLinks, readProductEntries } from "../store-shell/product-routes.js";
 import { canonicalUrl } from "../store-shell/structured-data.js";
 import type { AgentProductFeedFacts } from "./agent-feeds.js";
 
+const MEDIA_FETCH_CONCURRENCY = 8;
+
 export interface CommerceFeedContext extends InstalledCatalogContext {
   /** Same `Astro.site` value the product page uses for its canonical link. */
   site?: URL | null;
+}
+
+export interface CommerceFeedFactsOptions {
+  channel?: PublicFeedChannel;
 }
 
 async function publishedLinks(links: ReadonlyMap<string, string>) {
@@ -85,57 +91,82 @@ function catalogProduct(product: PublicCommerceProduct): AgentProductFeedFacts["
   };
 }
 
-async function publicImageUrls(product: PublicCommerceProduct, context: CommerceFeedContext): Promise<string[]> {
-  const origin = context.site?.origin ?? new URL(context.request.url).origin;
-  const runtime = context.runtime as { getPublicMediaUrl?: (storageKey: string) => string } | null | undefined;
-  const resolved = await Promise.all([product.image, ...product.gallery].map((image) => resolveCommerceImage(image, {
-    origin,
-    getPublicMediaUrl: runtime?.getPublicMediaUrl,
-    async getMedia(id) {
-      const result = await handleMediaGet(await getDb(), id);
-      const item = result.success ? result.data?.item : null;
-      if (!item?.storageKey || !item.mimeType) return null;
-      return { mimeType: item.mimeType, storageKey: item.storageKey, status: item.status };
-    },
-  })));
-  return [...new Set(resolved.flatMap((image) => image ? [new URL(image.src, origin).href] : []))];
+async function fetchMediaByIds(ids: readonly string[]) {
+  const map = new Map<string, CommerceMediaFile | null>();
+  if (!ids.length) return map;
+  let db: Awaited<ReturnType<typeof getDb>>;
+  try { db = await getDb(); } catch { return map; }
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(MEDIA_FETCH_CONCURRENCY, ids.length) }, async () => {
+    while (i < ids.length) {
+      const id = ids[i++]!;
+      try {
+        const res = await handleMediaGet(db, id);
+        const item = res.success ? res.data?.item : null;
+        map.set(id, item?.storageKey && item.mimeType ? { mimeType: item.mimeType, storageKey: item.storageKey, status: item.status } : null);
+      } catch {
+        map.set(id, null);
+      }
+    }
+  }));
+  return map;
+}
+
+async function publicImageUrls(
+  product: PublicCommerceProduct,
+  origin: string,
+  getPublicMediaUrl: ((k: string) => string) | undefined,
+  mediaById: ReadonlyMap<string, CommerceMediaFile | null>,
+): Promise<string[]> {
+  const getMedia = async (id: string) => mediaById.get(id) ?? null;
+  const resolved = await Promise.all([product.image, ...product.gallery].map((img) =>
+    resolveCommerceImage(img, { origin, getPublicMediaUrl, getMedia })));
+  return [...new Set(resolved.flatMap((img) => img ? [new URL(img.src, origin).href] : []))];
 }
 
 export async function buildInstalledCommerceFeedFacts(
   context: CommerceFeedContext,
+  options?: CommerceFeedFactsOptions,
 ): Promise<AgentProductFeedFacts[]> {
   const products = await readInstalledCommerceCatalog(context);
-  // Commerce keeps which page sells each product (template-no-commerce-box-20261029).
   const links = await publishedLinks(commercePageLinks(products));
-  const byCommerceId = new Map(links.map((entry) => [entry.commerceItemId, entry]));
-  const facts: AgentProductFeedFacts[] = [];
+  const byId = new Map(links.map((entry) => [entry.commerceItemId, entry]));
+  const included: { product: PublicCommerceProduct; entry: (typeof links)[number]; eligibility: readonly PublicFeedChannel[] }[] = [];
+  const mediaIds = new Set<string>();
   for (const product of products) {
-    const entry = byCommerceId.get(product.id);
-    // A catalog item with no published CMS page has no canonical storefront URL.
+    const entry = byId.get(product.id);
     if (!entry) continue;
-    // Commerce's public catalog carries each product's approved channels; none means no feed.
     const eligibility = product.feedChannels ?? [];
-    const imageUrls = await publicImageUrls(product, context);
+    if (options?.channel && !eligibility.includes(options.channel)) continue;
+    included.push({ product, entry, eligibility });
+    if (product.image) mediaIds.add(product.image.id);
+    for (const img of product.gallery) mediaIds.add(img.id);
+  }
+  if (!included.length) return [];
+
+  const origin = context.site?.origin ?? new URL(context.request.url).origin;
+  const runtime = context.runtime as { getPublicMediaUrl?: (k: string) => string } | null | undefined;
+  const mediaById = await fetchMediaByIds([...mediaIds]);
+
+  return Promise.all(included.map(async ({ product, entry, eligibility }) => {
+    const imageUrls = await publicImageUrls(product, origin, runtime?.getPublicMediaUrl, mediaById);
     const productUrl = canonicalUrl(canonicalProductPath(entry.slug), context.site, context.request.url);
-    facts.push({
+    return {
       product: catalogProduct(product),
       content: {
         canonicalUrl: productUrl,
-        // The template owns its selection query; Commerce may consume these optional
-        // member landings without inventing host routes or changing family canonicals.
-        ...(product.variants?.length ? { variantUrls: Object.fromEntries(product.variants.map(member => {
-          const url = new URL(productUrl);
-          url.searchParams.set("variant", member.id);
-          return [member.id, url.href];
+        ...(product.variants?.length ? { variantUrls: Object.fromEntries(product.variants.map(m => {
+          const u = new URL(productUrl);
+          u.searchParams.set("variant", m.id);
+          return [m.id, u.href];
         })) } : {}),
         title: product.name,
         ...(entry.description ? { description: entry.description } : {}),
         ...(imageUrls.length ? { imageUrls } : {}),
       },
       eligibility,
-    });
-  }
-  return facts;
+    };
+  }));
 }
 
 export { buildGoogleMerchantFeed, buildMetaCatalogFeed };

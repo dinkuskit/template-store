@@ -1,13 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { eligibility, media } = vi.hoisted(() => ({ eligibility: new Map<string, unknown>(), media: new Map<string, unknown>() }));
+const { defaultMediaGet, eligibility, media } = vi.hoisted(() => {
+  const eligibility = new Map<string, unknown>();
+  const media = new Map<string, unknown>();
+  const defaultMediaGet = (async (_db: unknown, id: string) => media.has(id)
+    ? { success: true, data: { item: media.get(id) } }
+    : { success: false }) as typeof handleMediaGet;
+  return { defaultMediaGet, eligibility, media };
+});
 
 vi.mock("emdash", () => ({
   getEmDashCollection: vi.fn(),
   getSiteSettings: vi.fn(),
-  handleMediaGet: vi.fn(async (_db: unknown, id: string) => media.has(id)
-    ? { success: true, data: { item: media.get(id) } }
-    : { success: false }),
+  handleMediaGet: vi.fn(defaultMediaGet),
   // Commerce 0.7.0 reads a product's feed channels from its catalog record first; these products have none saved there.
   PluginStorageRepository: class PluginStorageRepository {
     constructor(_db: unknown, _plugin: string, private readonly collection: string) {}
@@ -23,7 +28,8 @@ vi.mock("emdash/runtime", () => ({
   getDb: vi.fn(),
 }));
 
-import { getEmDashCollection, getSiteSettings } from "emdash";
+import { getEmDashCollection, getSiteSettings, handleMediaGet } from "emdash";
+import { getDb } from "emdash/runtime";
 import {
   buildAgentCatalogFeed,
   buildGoogleMerchantFeed,
@@ -35,11 +41,16 @@ import {
   buildStorefrontLlmsFullTxt,
   buildStorefrontLlmsTxt,
 } from "../../starter/src/features/commerce-feeds/index.js";
+import { GET as getAgentCatalogRoute } from "../../starter/src/pages/feeds/agent-catalog.json.js";
+import { GET as getGoogleMerchantRoute } from "../../starter/src/pages/feeds/google-merchant.xml.js";
+import { GET as getMetaCatalogRoute } from "../../starter/src/pages/feeds/meta-catalog.csv.js";
 import { REVIEWS_REGISTRY_RUNTIME_ID } from "../../starter/src/features/review-form/index.js";
 import { STORE_TITLE } from "../../starter/src/features/store-shell/index.js";
 
 const getCollection = vi.mocked(getEmDashCollection);
 const siteSettings = vi.mocked(getSiteSettings);
+const mediaGet = vi.mocked(handleMediaGet);
+const getDbMock = vi.mocked(getDb);
 
 const categories = [{ id: "tees", data: { title: "Tees", description: "Layers" } }];
 const products = [
@@ -107,6 +118,8 @@ describe("installed Commerce feed facts", () => {
     delete process.env.DINKUS_CATALOG_PROFILE;
     eligibility.clear();
     media.clear();
+    getDbMock.mockReset().mockResolvedValue({ kind: "mock-db" } as never);
+    mediaGet.mockReset().mockImplementation(defaultMediaGet);
     siteSettings.mockReset().mockResolvedValue({});
     getCollection.mockImplementation(async (name: string) => {
       if (name === "products") return { entries: products } as never;
@@ -517,5 +530,215 @@ describe("installed Commerce feed facts", () => {
       shipping: { mode: "flat", amount: { currency: "USD", minor: "500" }, freeOver: { currency: "USD", minor: "5000" } },
     });
     expect(text).toContain("free when discounted net merchandise (netMerchandise) is at least $50.00 USD (>= 5000 minor units, inclusive, after coupon discounts)");
+  });
+
+  it("resolves getDb() once and deduplicates shared media IDs across products and galleries", async () => {
+    const image = (id: string) => ({ id, alt: id, width: 640, height: 480, placeholder: false });
+    const mockDb = { kind: "single-db-handle" };
+    getDbMock.mockResolvedValue(mockDb as never);
+    media.set("img-a", { mimeType: "image/jpeg", storageKey: "a.jpg", status: "ready" });
+    media.set("img-b", { mimeType: "image/png", storageKey: "b.png", status: "ready" });
+    media.set("img-c", { mimeType: "image/webp", storageKey: "c.webp", status: "ready" });
+    media.set("img-d", { mimeType: "image/jpeg", storageKey: "d.jpg", status: "ready" });
+
+    const facts = await buildInstalledCommerceFeedFacts(context([
+      catalogItem("commerce-hat", { image: image("img-a"), gallery: [image("img-b"), image("img-a")] }),
+      catalogItem("commerce-cap", { image: image("img-b"), gallery: [image("img-c")] }),
+      catalogItem("commerce-mug", { image: image("img-a"), gallery: [image("img-c"), image("img-d")] }),
+    ]));
+
+    expect(getDbMock).toHaveBeenCalledTimes(1);
+    expect(mediaGet).toHaveBeenCalledTimes(4);
+    expect(mediaGet.mock.calls.map(([db, id]) => [db, id])).toEqual([
+      [mockDb, "img-a"],
+      [mockDb, "img-b"],
+      [mockDb, "img-c"],
+      [mockDb, "img-d"],
+    ]);
+    expect(facts.map((item) => item.content.imageUrls)).toEqual([
+      ["https://shop.example.test/_emdash/api/media/file/a.jpg", "https://shop.example.test/_emdash/api/media/file/b.png"],
+      ["https://shop.example.test/_emdash/api/media/file/b.png", "https://shop.example.test/_emdash/api/media/file/c.webp"],
+      [
+        "https://shop.example.test/_emdash/api/media/file/a.jpg",
+        "https://shop.example.test/_emdash/api/media/file/c.webp",
+        "https://shop.example.test/_emdash/api/media/file/d.jpg",
+      ],
+    ]);
+  });
+
+  it("executes media lookups in bounded parallel without exceeding the concurrency cap", async () => {
+    const productCount = 20;
+    const cmsProducts = Array.from({ length: productCount }, (_, index) => ({
+      id: `item-${index}`,
+      data: { title: `Item ${index}`, description: `Desc ${index}`, visual_label: "CAP", id: `01ITEM${index}`, categories: ["tees"] },
+    }));
+    const catalogItems = Array.from({ length: productCount }, (_, index) => ({
+      id: `commerce-item-${index}`,
+      page: `01ITEM${index}`,
+      name: `Item ${index}`,
+      sku: `SKU-${index}`,
+      price: { currency: "USD", minor: "1250" },
+      availability: { status: "in-stock", sellable: true, listable: true },
+      image: { id: `media-${index}`, alt: `Alt ${index}`, width: 640, height: 480, placeholder: false },
+    }));
+    getCollection.mockImplementation(async (name: string) => {
+      if (name === "products") return { entries: cmsProducts } as never;
+      if (name === "categories") return { entries: categories } as never;
+      throw new Error(`unexpected collection ${name}`);
+    });
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const waiters: Array<{ id: string; resolve: () => void }> = [];
+    let notifyWaiter: (() => void) | null = null;
+    mediaGet.mockImplementation((_db: unknown, id: string) => new Promise((resolve) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      waiters.push({
+        id,
+        resolve: () => {
+          inFlight -= 1;
+          resolve({
+            success: true,
+            data: { item: { mimeType: "image/jpeg", storageKey: `${id}.jpg`, status: "ready" } },
+          } as never);
+        },
+      });
+      notifyWaiter?.();
+      notifyWaiter = null;
+    }));
+
+    const factsPromise = buildInstalledCommerceFeedFacts(context(catalogItems));
+    const waitForBatch = () => new Promise<void>((resolve) => {
+      if (waiters.length > 0) {
+        resolve();
+        return;
+      }
+      notifyWaiter = resolve;
+    });
+    // Wait until the first bounded wave saturates at 8 concurrent lookups before releasing any.
+    while (waiters.length < 8) {
+      await waitForBatch();
+    }
+    expect(inFlight).toBe(8);
+    expect(maxInFlight).toBe(8);
+    let completed = 0;
+    while (completed < productCount) {
+      await waitForBatch();
+      const next = waiters.shift()!;
+      next.resolve();
+      completed += 1;
+    }
+
+    const facts = await factsPromise;
+    expect(getDbMock).toHaveBeenCalledTimes(1);
+    expect(mediaGet).toHaveBeenCalledTimes(productCount);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(8);
+    expect(facts[0]!.content.imageUrls).toEqual(["https://shop.example.test/_emdash/api/media/file/media-0.jpg"]);
+    expect(facts[19]!.content.imageUrls).toEqual(["https://shop.example.test/_emdash/api/media/file/media-19.jpg"]);
+  });
+
+  it("skips media lookups for ineligible products on channel feeds while agent-catalog keeps all published products", async () => {
+    const image = (id: string) => ({ id, alt: id, width: 640, height: 480, placeholder: false });
+    media.set("img-hat", { mimeType: "image/jpeg", storageKey: "hat.jpg", status: "ready" });
+    media.set("img-cap", { mimeType: "image/jpeg", storageKey: "cap.jpg", status: "ready" });
+    media.set("img-mug", { mimeType: "image/jpeg", storageKey: "mug.jpg", status: "ready" });
+    const items = [
+      catalogItem("commerce-hat", { feedChannels: ["google-merchant"], image: image("img-hat") }),
+      catalogItem("commerce-cap", { feedChannels: ["meta-catalog"], image: image("img-cap") }),
+      catalogItem("commerce-mug", { image: image("img-mug") }),
+    ];
+    const routeInput = (url: string) => ({
+      locals: {
+        emdash: {
+          getPluginRouteMeta: () => ({ public: true, methods: ["GET"] }),
+          handlePublicPluginApiRoute: vi.fn(async (plugin: string) => plugin === REVIEWS_REGISTRY_RUNTIME_ID
+            ? { success: false, error: { code: "NOT_FOUND" } }
+            : { success: true, data: { products: items } }),
+        },
+      },
+      request: new Request(url),
+      site: new URL("https://shop.example.test"),
+    });
+
+    const googleRes = await getGoogleMerchantRoute(routeInput("https://shop.example.test/feeds/google-merchant.xml") as never);
+    expect(googleRes.status).toBe(200);
+    expect(googleRes.headers.get("cache-control")).toBe("no-store");
+    expect(mediaGet.mock.calls.map(([, id]) => id)).toEqual(["img-hat"]);
+    const googleXml = await googleRes.text();
+    expect(googleXml).toContain("https://shop.example.test/_emdash/api/media/file/hat.jpg");
+    expect(googleXml).not.toContain("cap.jpg");
+    expect(googleXml).not.toContain("mug.jpg");
+
+    getDbMock.mockClear();
+    mediaGet.mockClear();
+    const metaRes = await getMetaCatalogRoute(routeInput("https://shop.example.test/feeds/meta-catalog.csv") as never);
+    expect(metaRes.status).toBe(200);
+    expect(metaRes.headers.get("cache-control")).toBe("no-store");
+    expect(mediaGet.mock.calls.map(([, id]) => id)).toEqual(["img-cap"]);
+    const metaCsv = await metaRes.text();
+    expect(metaCsv).toContain("https://shop.example.test/_emdash/api/media/file/cap.jpg");
+    expect(metaCsv).not.toContain("hat.jpg");
+    expect(metaCsv).not.toContain("mug.jpg");
+
+    getDbMock.mockClear();
+    mediaGet.mockClear();
+    const agentRes = await getAgentCatalogRoute(routeInput("https://shop.example.test/feeds/agent-catalog.json") as never);
+    expect(agentRes.status).toBe(200);
+    expect(agentRes.headers.get("cache-control")).toBe("no-store");
+    expect(getDbMock).toHaveBeenCalledTimes(1);
+    expect(mediaGet.mock.calls.map(([, id]) => id)).toEqual(["img-hat", "img-cap", "img-mug"]);
+    const agentJson = await agentRes.json() as { products: Array<{ id: string; imageUrls: string[] }> };
+    expect(agentJson.products.map((p) => [p.id, p.imageUrls])).toEqual([
+      ["commerce-hat", ["https://shop.example.test/_emdash/api/media/file/hat.jpg"]],
+      ["commerce-cap", ["https://shop.example.test/_emdash/api/media/file/cap.jpg"]],
+      ["commerce-mug", ["https://shop.example.test/_emdash/api/media/file/mug.jpg"]],
+    ]);
+  });
+
+  it("preserves image order, URL dedupe, and error/null isolation across batch lookups", async () => {
+    const image = (id: string) => ({ id, alt: id, width: 640, height: 480, placeholder: false });
+    media.set("primary", { mimeType: "image/jpeg", storageKey: "shared.jpg", status: "ready" });
+    media.set("dup-url", { mimeType: "image/jpeg", storageKey: "shared.jpg", status: "ready" });
+    media.set("pending", { mimeType: "image/jpeg", storageKey: "pending.jpg", status: "pending" });
+    media.set("bad-mime", { mimeType: "application/pdf", storageKey: "doc.pdf", status: "ready" });
+    media.set("second", { mimeType: "image/png", storageKey: "second.png", status: "ready" });
+    mediaGet.mockImplementation(async (db, id) => {
+      if (id === "throws") throw new Error("transient media read error");
+      return defaultMediaGet(db, id);
+    });
+
+    const facts = await buildInstalledCommerceFeedFacts(context([
+      catalogItem("commerce-hat", {
+        image: image("primary"),
+        gallery: [image("throws"), image("missing"), image("pending"), image("bad-mime"), image("dup-url"), image("second")],
+      }),
+      catalogItem("commerce-cap", { image: image("throws"), gallery: [] }),
+    ]));
+
+    expect(facts[0]!.content.imageUrls).toEqual([
+      "https://shop.example.test/_emdash/api/media/file/shared.jpg",
+      "https://shop.example.test/_emdash/api/media/file/second.png",
+    ]);
+    expect(facts[1]!.content.imageUrls).toBeUndefined();
+
+    // A getDb() failure omits images gracefully without aborting the feed, and a zero-image feed skips getDb().
+    getDbMock.mockClear();
+    mediaGet.mockClear();
+    getDbMock.mockRejectedValueOnce(new Error("db unavailable"));
+    const dbFailFacts = await buildInstalledCommerceFeedFacts(context([
+      catalogItem("commerce-hat", { image: image("primary") }),
+    ]));
+    expect(dbFailFacts[0]!.content.imageUrls).toBeUndefined();
+    expect(mediaGet).not.toHaveBeenCalled();
+
+    getDbMock.mockClear();
+    const emptyMediaFacts = await buildInstalledCommerceFeedFacts(context([
+      catalogItem("commerce-hat", { feedChannels: ["meta-catalog"], image: image("primary") }),
+    ]), { channel: "google-merchant" });
+    expect(emptyMediaFacts).toEqual([]);
+    expect(getDbMock).not.toHaveBeenCalled();
+    expect(mediaGet).not.toHaveBeenCalled();
   });
 });

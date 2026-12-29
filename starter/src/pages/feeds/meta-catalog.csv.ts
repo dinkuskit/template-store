@@ -3,11 +3,14 @@ import { buildMetaCatalogFeed, buildInstalledCommerceFeedFacts } from "../../fea
 
 export const GET: APIRoute = async ({ locals, request, site }) => {
   try {
-    const facts = await buildInstalledCommerceFeedFacts({
-      runtime: locals.emdash,
-      request,
-      site,
-    });
+    const facts = await buildInstalledCommerceFeedFacts(
+      {
+        runtime: locals.emdash,
+        request,
+        site,
+      },
+      { channel: "meta-catalog" },
+    );
     return new Response(buildMetaCatalogFeed(facts), {
       headers: { "content-type": "text/csv; charset=utf-8", "cache-control": "no-store" },
     });
