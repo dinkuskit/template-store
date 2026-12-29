@@ -59,7 +59,7 @@ test("clicking a home card lands on its product page with a Commerce price", asy
   await expect(page.locator("[data-variant-price]")).toHaveText("$56.00");
   const hoodieJsonLd = JSON.parse(await page.locator('script[type="application/ld+json"]').textContent() ?? "");
   const hoodieCanonical = await page.locator('link[rel="canonical"]').getAttribute("href");
-  // Compare against the anonymous public projection, never the visible parent SKU.
+  // Both the visible SKU and JSON-LD should name the member that Add to cart buys.
   const productId = await page.locator("[data-commerce-item]").getAttribute("data-commerce-item");
   const publicResponse = await request.get(`/_emdash/api/plugins/${COMMERCE_ID}/catalog/public/item?itemId=${encodeURIComponent(productId!)}`);
   expect(publicResponse.ok()).toBe(true);
@@ -71,11 +71,14 @@ test("clicking a home card lands on its product page with a Commerce price", asy
     expect(member).toBeDefined();
     const jsonLd = JSON.parse(await page.locator('[data-product-jsonld]').textContent() ?? "");
     expect(jsonLd).toMatchObject({ "@type": "Product", url: hoodieCanonical });
+    const sku = page.locator("[data-product-sku]");
     if (member!.sku) {
+      await expect(sku).toHaveText(`SKU ${member!.sku}`);
       expect(jsonLd.sku).toBe(member!.sku);
       expect(jsonLd.offers).toMatchObject({ price, availability: `https://schema.org/${availability}`, url: hoodieCanonical });
     } else {
       // Commerce 0.8.0 lacks member SKU. Retain page facts without a misleading Offer.
+      await expect(sku).toBeHidden();
       expect(jsonLd).not.toHaveProperty("sku");
       expect(jsonLd).not.toHaveProperty("offers");
     }

@@ -111,10 +111,9 @@ const variants = linkedProduct?.variants ?? [];
 const askedVariant = Astro.url.searchParams.get("variant");
 const selectedVariant = variants.find((member) => member.id === askedVariant) ??
   variants.find((member) => member.availability.sellable) ?? variants[0] ?? null;
-// The option buttons belong to the Add to cart form, so the chosen size goes with it even without script.
+const sku = (selectedVariant ?? linkedProduct)?.sku;
+// Submit the option choices even without script.
 const addFormId = "product-add-to-cart";
-// One picker per option (Color, then Size), like Shopify or WooCommerce
-// product pages. The browser matches the picked values to one member.
 const variantOptions = [...new Set(variants.flatMap((member) => member.selections.map(([option]) => option)))]
   .map((label) => ({
     label,
@@ -123,6 +122,7 @@ const variantOptions = [...new Set(variants.flatMap((member) => member.selection
 const selectedValue = (option: string) => selectedVariant?.selections.find(([name]) => name === option)?.[1];
 const variantMembers: VariantPickerMember[] = variants.map((member) => ({
   id: member.id,
+  sku: member.sku,
   values: Object.fromEntries(member.selections),
   price: member.priceText,
   availability: member.availability.status,
@@ -227,7 +227,7 @@ const siteTitle = await loadStoreSiteTitle();
             <h1 {...linkedProduct?.name.trim() ? {} : source?.edit.title}>{productName}</h1>
             {productReviews && <ProductRating rating={productReviews.rating} />}
             {summary ? <div class="product-detail__summary" data-product-summary {...source?.edit.summary}><PortableText value={summary} components={legacyPortableTextComponents} /></div> : <p class="product-detail__description" {...item.description ? source?.edit.description : {}}>{item.description}</p>}
-            {linkedProduct && <p class="product-detail__identifier" data-product-sku={linkedProduct.sku}>SKU {linkedProduct.sku}</p>}
+            {linkedProduct && <p class="product-detail__identifier" data-product-sku={sku ?? ""} hidden={!sku}>{sku && `SKU ${sku}`}</p>}
             {linkedProduct?.gtin && <p class="product-detail__identifier" data-product-gtin={linkedProduct.gtin}>GTIN {linkedProduct.gtin}</p>}
             {linkedProduct?.mpn && <p class="product-detail__identifier" data-product-mpn={linkedProduct.mpn}>MPN {linkedProduct.mpn}</p>}
             {linkedProduct?.brand && <p class="product-detail__identifier" data-product-brand={linkedProduct.brand}>Brand {linkedProduct.brand}</p>}
@@ -272,8 +272,6 @@ const siteTitle = await loadStoreSiteTitle();
   </body>
 </html>
 <script>
-  // Variant pickers: match the picked values to one Commerce member, then show
-  // its price and availability and point the single Add to cart at it.
   import { variantPickerView, NO_OFFER_JSON_LD_KEY, type VariantPickerMember } from "../../features/store-shell/variant-picker.ts";
   const productJsonLd = document.querySelector<HTMLScriptElement>("[data-product-jsonld]");
   const variantJsonLdData = document.querySelector<HTMLScriptElement>("[data-variant-product-jsonld]");
@@ -286,6 +284,14 @@ const siteTitle = await loadStoreSiteTitle();
     ));
     for (const input of choices) {
       input.dataset.variantSoldOut = String(view.soldOut[input.dataset.variantOption ?? ""]?.[input.value] ?? true);
+    }
+    // Never borrow a sibling's SKU for an unknown combination.
+    const skuRow = document.querySelector<HTMLElement>("[data-product-sku]");
+    if (skuRow) {
+      const sku = view.member?.sku;
+      skuRow.hidden = !sku;
+      skuRow.dataset.productSku = sku ?? "";
+      skuRow.textContent = sku ? `SKU ${sku}` : "";
     }
     const priceRow = document.querySelector<HTMLElement>("[data-product-price]");
     const price = document.querySelector("[data-variant-price]");

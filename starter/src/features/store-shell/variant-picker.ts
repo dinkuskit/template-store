@@ -1,10 +1,7 @@
-/**
- * Product page variant pickers: one picker per Commerce option. Browser-safe
- * and pure, so the page script and unit tests share the same matching rules.
- */
-
+/** One public choice. Older Commerce versions omit the member SKU. */
 export interface VariantPickerMember {
   id: string;
+  sku?: string;
   /** Option label to value label, e.g. { Color: "Black", Size: "Small" }. */
   values: Record<string, string>;
   price: string;
