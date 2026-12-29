@@ -70,12 +70,27 @@ export {
 } from "./search-upgrade.js";
 export { ensureStorefrontCategoryProducts, ensureStorefrontPageAddresses, ensureStorefrontProductFields, removeStorefrontCommerceBox } from "./product-schema-upgrade.js";
 export {
-  renderHighlightedSnippetParts,
-  isSearchProductVisibleOnStorefront,
-  filterStorefrontSearchHits,
+  INTERIM_SEARCH_LIMIT,
+  INTERIM_SUGGEST_LIMIT,
+  OPTION_A_BATCH_TIMEOUT_MS,
+  OPTION_A_CALL_TIMEOUT_MS,
+  OPTION_A_CONCURRENCY,
+  clampPublicSearchLimit,
+  createOptionACommerceVerifier,
   filterPublicSearchApiResponse,
-  loadVisibleStorefrontProductSlugs,
+  filterStorefrontSearchCandidates,
+  filterStorefrontSearchHits,
+  isSearchProductVisibleOnStorefront,
+  renderHighlightedSnippetParts,
+  type CommercePageVerification,
+  type CommerceVisibilityVerifier,
+  type FilterPublicSearchApiOptions,
+  type FilterSearchCandidatesOptions,
   type HighlightedSnippetPart,
+  type OptionAVerifierOptions,
+  type SearchCandidateLoaders,
+  type SearchHitCandidate,
   type SearchProductVisibilityOptions,
+  type SearchVisibilityDiagnostics,
 } from "./search-visibility.js";
 export { filterPublicSitemapResponse, isProductSitemapPath } from "./sitemap-visibility.js";

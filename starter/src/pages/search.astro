@@ -6,9 +6,9 @@ import StoreFooter from "../features/store-shell/StoreFooter.astro";
 import { acquireCheckoutAdmission } from "../features/guest-cart/host-checkout.js";
 import { isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
 import {
+  INTERIM_SEARCH_LIMIT,
   loadStoreSiteTitle,
-  filterStorefrontSearchHits,
-  loadVisibleStorefrontProductSlugs,
+  filterStorefrontSearchCandidates,
   readStorefrontProfile,
   renderHighlightedSnippetParts,
 } from "../features/store-shell/index.js";
@@ -31,25 +31,22 @@ const routeMap: Record<string, string> = {
 
 type SsrSearchHit = Awaited<ReturnType<typeof search>>["items"][number];
 const cursor = Astro.url.searchParams.get("cursor") || undefined;
-let visibleProductSlugs: Promise<Set<string>> | undefined;
 const resultPage = query.length >= 2
   ? await readStorefrontSearchPage(
       (pageCursor) => search(query, {
         collections: searchableCollections,
         status: "published",
-        limit: 20,
+        limit: INTERIM_SEARCH_LIMIT,
         cursor: pageCursor,
       }),
-      async (hits) => {
-        const visible = hits.some((hit) => hit.collection === "products")
-          ? await (visibleProductSlugs ??= loadVisibleStorefrontProductSlugs({
-              runtime: Astro.locals.emdash,
-              request: Astro.request,
-            }))
-          : new Set<string>();
-        return filterStorefrontSearchHits(hits, visible);
-      },
+      (hits) =>
+        filterStorefrontSearchCandidates(
+          hits,
+          { runtime: Astro.locals.emdash, request: Astro.request },
+          { maxProductCandidates: INTERIM_SEARCH_LIMIT },
+        ),
       cursor,
+      { lookAhead: false },
     ).catch(() => null)
   : null;
 const ssrResults = resultPage?.items ?? [];

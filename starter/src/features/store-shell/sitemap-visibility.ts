@@ -1,5 +1,10 @@
+import { getEmDashCollection } from "emdash";
+import { readCommerceCatalog } from "../commerce-catalog/index.js";
 import type { InstalledCatalogContext } from "../commerce-catalog/installed.js";
-import { loadVisibleStorefrontProductSlugs } from "./search-visibility.js";
+import { readDemonstrations } from "./demonstrations.js";
+import { commercePageLinks, readProductEntries } from "./product-routes.js";
+import { readStorefrontProfile } from "./profile.js";
+import { isSearchProductVisibleOnStorefront, type SearchProductVisibilityOptions } from "./search-visibility.js";
 
 /** EmDash's sitemap index, which lists a child sitemap per collection. */
 const SITEMAP_INDEX_PATH = "/sitemap.xml";
@@ -47,10 +52,54 @@ function locationPath(block: string): string | null {
  * answers and genuinely has 0 visible products. The answer is never cached:
  * EmDash allows an hour, which would keep a hidden product listed.
  */
-const loadSitemapVisibleProductSlugs = (
+const loadSitemapVisibleProductSlugs = async (
   context: InstalledCatalogContext,
-): Promise<ReadonlySet<string>> =>
-  loadVisibleStorefrontProductSlugs(context, process.env, { strict: true });
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<ReadonlySet<string>> => {
+  const [productCollection, categoryCollection, demonstrations] = await Promise.all([
+    getEmDashCollection<"products", Record<string, unknown>>("products", {
+      status: "published",
+    }),
+    getEmDashCollection<"categories", Record<string, unknown>>("categories", {
+      status: "published",
+    }),
+    readDemonstrations(env).catch(() => null),
+  ]);
+
+  const profile = readStorefrontProfile(env);
+  const catalogAvailable = true;
+  const commerceProducts =
+    profile === "proof" && typeof context.runtime?.handlePublicPluginApiRoute !== "function"
+      ? []
+      : await readCommerceCatalog(context);
+
+  // Commerce keeps which page sells each product (template-no-commerce-box-20261029).
+  const { products } = readProductEntries(
+    productCollection.entries,
+    categoryCollection.entries,
+    commercePageLinks(commerceProducts),
+  );
+  const activeCommerceIds = new Set(commerceProducts.map((item) => item.id));
+
+  const visible = new Set<string>();
+  const visibilityOptions: SearchProductVisibilityOptions = {
+    profile,
+    catalogAvailable: profile === "proof" && typeof context.runtime?.handlePublicPluginApiRoute !== "function"
+      ? false
+      : catalogAvailable,
+    activeCommerceIds,
+    managedListable: demonstrations?.managed.price.listable === true,
+    unmanagedListable: demonstrations?.unmanaged.price.listable === true,
+  };
+
+  for (const product of products) {
+    if (isSearchProductVisibleOnStorefront(product, visibilityOptions)) {
+      visible.add(product.id);
+      visible.add(product.slug);
+    }
+  }
+  return visible;
+};
 
 function hasListedProductSitemap(xml: string): boolean {
   const blocks = xml.matchAll(/<sitemap>[\s\S]*?<\/sitemap>/gu);
