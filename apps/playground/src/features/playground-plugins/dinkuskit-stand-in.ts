@@ -2208,6 +2208,7 @@ interface CommerceOrder {
   };
   number?: number; revision?: number; delivery?: Address;
   completed?: { at: string; carrier?: string; tracking?: string };
+  shippedKey?: string;
 }
 interface Address { name: string; line1: string; line2?: string; city: string; region?: string; postalCode: string; country: string }
 export interface Label {
@@ -2326,7 +2327,7 @@ async function ship(path: string, method: string, snap: RequestMeta, localBody: 
         };
         await store.labels.put(label.labelId, label);
         // As on a real store, a label marks the order Completed (shipped) in Commerce.
-        await store.orders.put(id, { ...data, revision: current.version + 1, completed: { at, carrier: "USPS", tracking } });
+        await store.orders.put(id, { ...data, revision: current.version + 1, completed: { at, carrier: "USPS", tracking }, shippedKey: `${at} ${orderId}` });
         return json({ label });
       }
     }
@@ -2342,7 +2343,7 @@ async function ship(path: string, method: string, snap: RequestMeta, localBody: 
       await store.labels.put(labelId, { ...label, status: "cancelled", cancelledAt: new Date().toISOString() });
       const { id, data } = await findOrder(store, label.orderId);
       if (data.completed?.tracking === label.tracking) {
-        const { completed: _completed, ...reopened } = data;
+        const { completed: _completed, shippedKey: _shippedKey, ...reopened } = data;
         await store.orders.put(id, { ...reopened, revision: (data.revision ?? 1) + 1 });
       }
       return json({ labelId, refund: null });

@@ -6,16 +6,17 @@
  * Made once per playground store; never touched after.
  */
 import { PluginStorageRepository } from "emdash";
-import { ORDER_NUMBERS_COLLECTION, ORDERS_COLLECTION, PAID_ORDER_SCHEMA } from "@dinkuskit/commerce";
+import { CHECKOUT_PRICING_SCHEMA, ORDER_NUMBERS_COLLECTION, ORDERS_COLLECTION, PAID_ORDER_SCHEMA } from "@dinkuskit/commerce";
 import { PLAYGROUND_INSTALLED_PLUGIN_IDS } from "../playground-plugins/registry-plugins.mjs";
 import { BOXES, STAND_IN_STORAGE, type Label } from "../playground-plugins/dinkuskit-stand-in.js";
+import { PLAYGROUND_FLAT_RATE_SHIPPING } from "./flat-rate-shipping.js";
 
 type Db = ConstructorParameters<typeof PluginStorageRepository>[0];
 type Line = { sku: string; name: string; quantity: number; unitMinor: string };
 
 /** Commerce's orders, under the id the playground installs it with (its Registry runtime id). */
 const COMMERCE = PLAYGROUND_INSTALLED_PLUGIN_IDS.commerce;
-const SHIPPING_MINOR = 500;
+const SHIPPING_MINOR = Number(PLAYGROUND_FLAT_RATE_SHIPPING.amount.minor);
 const HOUR = 3_600_000;
 
 const FIRST_NUMBER = 1001;
@@ -75,7 +76,39 @@ export async function ensurePlaygroundSampleOrders(db: Db, items: ReadonlyMap<st
     while (taken.has(number)) number += 1;
     taken.add(number);
     const assignedNumber = number;
-    const merchandise = sample.lines.reduce((sum, line) => sum + Number(line.unitMinor) * line.quantity, 0);
+    const lines = sample.lines.map((line) => ({
+      catalogItemId: items.get(line.sku)!,
+      name: line.name,
+      quantity: line.quantity,
+      unitPrice: money(Number(line.unitMinor)),
+    }));
+    const pricingLines = lines.map((line) => {
+      const lineMinor = Number(line.unitPrice.minor) * line.quantity;
+      return {
+        catalogItemId: line.catalogItemId,
+        quantity: line.quantity,
+        unitPrice: line.unitPrice,
+        lineSubtotal: money(lineMinor),
+        discount: money(0),
+        netAmount: money(lineMinor),
+      };
+    });
+    const merchandise = pricingLines.reduce((sum, line) => sum + Number(line.lineSubtotal.minor), 0);
+    const totalMinor = merchandise + SHIPPING_MINOR;
+    const pricing = {
+      schema: CHECKOUT_PRICING_SCHEMA,
+      merchandiseSubtotal: money(merchandise),
+      couponDiscount: money(0),
+      netMerchandise: money(merchandise),
+      shipping: {
+        configurationId: PLAYGROUND_FLAT_RATE_SHIPPING.configurationId,
+        revision: PLAYGROUND_FLAT_RATE_SHIPPING.revision,
+        mode: PLAYGROUND_FLAT_RATE_SHIPPING.mode,
+        charge: money(SHIPPING_MINOR),
+      },
+      finalTotal: money(totalMinor),
+      lines: pricingLines,
+    };
     const paidAt = new Date(now - sample.paidHoursAgo * HOUR).toISOString();
     const delivery = { name: sample.name, line1: sample.line1, city: sample.city, region: sample.region, postalCode: sample.postalCode, country: "US" };
     const record: Record<string, unknown> = {
@@ -86,10 +119,13 @@ export async function ensurePlaygroundSampleOrders(db: Db, items: ReadonlyMap<st
         attemptId: `${sample.orderId}-attempt`,
         paidAt,
         mode: "test",
-        lines: sample.lines.map((line) => ({ catalogItemId: items.get(line.sku)!, name: line.name, quantity: line.quantity, unitPrice: money(Number(line.unitMinor)) })),
-        total: money(merchandise + SHIPPING_MINOR),
+        lines,
+        total: money(totalMinor),
+        pricing,
         contactSnapshot: { schema: "dinkuskit.commerce.checkout-contact/v1", contact: { email: sample.email, delivery }, requirePhoneNumber: false, revision: null },
       },
+      emailKey: sample.email.trim().toLowerCase(),
+      paidKey: `${paidAt} ${sample.orderId}`,
       number: assignedNumber,
       revision: 1,
     };
@@ -107,6 +143,7 @@ export async function ensurePlaygroundSampleOrders(db: Db, items: ReadonlyMap<st
       };
       record.revision = 2;
       record.completed = { at, carrier: "USPS", tracking };
+      record.shippedKey = `${at} ${sample.orderId}`;
     }
     sampleWrites.push((async () => {
       // Persist the practice label before its completed order so a label write failure leaves the order retryable.
