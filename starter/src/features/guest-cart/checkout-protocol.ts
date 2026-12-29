@@ -183,23 +183,20 @@ function parseSafeImageAlt(value: unknown): string | undefined {
 }
 
 function formatSelectionItems(value: unknown): string | undefined {
-  if (!Array.isArray(value)) return undefined;
+  // Commerce allows three choices with two 160-character labels each (972 including separators).
+  if (!Array.isArray(value) || value.length > 3) return undefined;
   const parts: string[] = [];
   for (const item of value) {
-    if (Array.isArray(item) && item.length >= 2) {
-      const option = boundedText(item[0], 80);
-      const choice = boundedText(item[1], 120);
-      if (option && choice) parts.push(`${option}: ${choice}`);
-      else if (choice ?? option) parts.push((choice ?? option)!);
-    } else if (isObject(item)) {
-      const option = boundedText(item.optionLabel ?? item.option ?? item.name, 80);
-      const choice = boundedText(item.valueLabel ?? item.value, 120);
-      if (option && choice) parts.push(`${option}: ${choice}`);
-      else if (choice ?? option) parts.push((choice ?? option)!);
-    }
+    const pair = Array.isArray(item) && item.length >= 2 ? item
+      : isObject(item) ? [item.optionLabel ?? item.option ?? item.name, item.valueLabel ?? item.value]
+      : null;
+    if (!pair) continue;
+    const option = boundedText(pair[0], 160);
+    const choice = boundedText(pair[1], 160);
+    const label = option && choice ? `${option}: ${choice}` : choice ?? option;
+    if (label) parts.push(label);
   }
-  const formatted = parts.join(" / ");
-  return formatted.length > 0 && formatted.length <= 256 ? formatted : undefined;
+  return parts.join(" / ") || undefined;
 }
 
 function parseVariantSelections(value: unknown): Map<string, string> {

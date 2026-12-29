@@ -61,6 +61,41 @@ describe("guest checkout projection normalization", () => {
     expect(wire).not.toContain("leak");
   });
 
+  it("keeps all three paid choices on the matching receipt line at Commerce's label limits", () => {
+    const selections = ["Edition", "Route", "Format"].map((name) => ({
+      optionLabel: name.padEnd(160, "x"), valueLabel: name.padEnd(160, "山"),
+    }));
+    const order = project({
+      state: "paid",
+      order: {
+        orderId: "order_1",
+        receiptId: "rcpt_1",
+        lines: [{ catalogItemId: "guide", quantity: 1 }, { catalogItemId: "atlas", quantity: 1 }],
+        variantSelections: [{ catalogItemId: "atlas", selections }],
+      },
+    }).order;
+    expect(order?.lines.map((line) => line.variant)).toEqual([
+      undefined, selections.map(({ optionLabel, valueLabel }) => `${optionLabel}: ${valueLabel}`).join(" / "),
+    ]);
+  });
+
+  it("still bounds structured choices and accepts pairs on the line itself", () => {
+    const pair = ["Edition", "Winter".padEnd(121, "x")];
+    const order = project({
+      state: "paid",
+      order: {
+        orderId: "order_1",
+        receiptId: "rcpt_1",
+        lines: [
+          { catalogItemId: "atlas", quantity: 1, selections: [pair] },
+          { catalogItemId: "guide", quantity: 1, selections: [pair, pair, pair, pair] },
+          { catalogItemId: "map", quantity: 1, selections: [["Size", "x".repeat(161)]] },
+        ],
+      },
+    }).order;
+    expect(order?.lines.map((line) => line.variant)).toEqual([`Edition: ${pair[1]}`, undefined, "Size"]);
+  });
+
   it("keeps normalized contact, delivery, pricing, and total without raw siblings", () => {
     const projected = project({
       state: "paid",
