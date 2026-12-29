@@ -100,6 +100,21 @@ describe("browser agent tools on the server cart", () => {
     expect(store.requests.at(-1)?.body).toEqual({ version: null, lines: [{ productId: "prod_tee", options: { Size: "M" }, quantity: 1 }] });
   });
 
+  it("sends full catalog labels on a cart update, refusing longer names or values before the write", async () => {
+    const store = fakeStore([{ catalogItemId: "prod_cap", quantity: 1 }]);
+    const actions = actionsFor(store);
+    const name = "Edition".padEnd(160, "山"), choice = "Map with tracks".padEnd(160, "森");
+    const update = (label: string, value: string) => ({
+      version: "v1", lines: [{ productId: "prod_map", options: { [label]: value }, quantity: 2 }],
+    });
+    for (const input of [update(`${name}x`, choice), update(name, `${choice}x`)]) {
+      expect(await actions.updateCart(input)).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+    }
+    const valid = update(name, choice);
+    await actions.updateCart(valid);
+    expect(store.requests).toEqual([{ path: "/cart/update.js", body: valid }]);
+  });
+
   it("refuses bad lines before any request", async () => {
     const store = fakeStore();
     const actions = actionsFor(store);

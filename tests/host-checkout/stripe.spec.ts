@@ -428,7 +428,10 @@ test("a full cart of long-named choices goes to Stripe, and an order with nothin
   for (const free of [false, true]) {
     if (free) await price(ids[0]!, "0");
     const context = await store.shopper(browser, info, { javaScriptEnabled: false });
-    await store.send(context, "POST", "/cart/add", new URLSearchParams({ id: ids[0]!, quantity: "1" }));
+    const picked = await store.send(context, "POST", "/cart/update.js", {
+      version: null, lines: [{ productId: parent, options: { [label("Edition ")]: choice(1).label }, quantity: 2 }],
+    });
+    expect(picked.json).toMatchObject({ ok: true, cart: { lines: [{ catalogItemId: ids[1], quantity: 2 }] } });
     const { cart } = (await store.send(context, "GET", "/cart.js")).json;
     const saved = await store.send(context, "POST", "/cart/update.js", { version: cart.version, lines: ids.map((catalogItemId) => ({ catalogItemId, quantity: 1 })) });
     expect(saved.json.cart.lines).toHaveLength(ids.length);

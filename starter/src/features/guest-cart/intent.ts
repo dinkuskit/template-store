@@ -39,6 +39,30 @@ export function isSafeGuestCartProductId(value: unknown): value is string {
   return SAFE_ID.test(value);
 }
 
+/** Browser actions and /cart/update.js must compare the full labels Commerce accepts for each choice. */
+export function canonicalOptionSelection(
+  productId: string,
+  rawOptions: Readonly<Record<string, unknown>>,
+): Readonly<{ key: string; options: Record<string, string> }> | null {
+  const entries = Object.entries(rawOptions);
+  if (entries.length === 0 || entries.length > 8) return null;
+  const normalized: [string, string][] = [];
+  const seenLabels = new Set<string>();
+  for (const [rawLabel, rawChoice] of entries) {
+    if (typeof rawChoice !== "string") return null;
+    const label = rawLabel.trim();
+    const choice = rawChoice.trim();
+    if (!label || label.length > 160 || !choice || choice.length > 160 || seenLabels.has(label)) return null;
+    seenLabels.add(label);
+    normalized.push([label, choice]);
+  }
+  normalized.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  return {
+    key: JSON.stringify([productId, normalized]),
+    options: Object.fromEntries(normalized),
+  };
+}
+
 export function isSafeGuestCartQuantity(value: unknown): value is number {
   return (
     typeof value === "number" &&

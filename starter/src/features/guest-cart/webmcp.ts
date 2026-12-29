@@ -1,4 +1,4 @@
-import { GUEST_CART_MAX_LINES, GUEST_CART_MAX_QUANTITY } from "./intent.js";
+import { canonicalOptionSelection, GUEST_CART_MAX_LINES, GUEST_CART_MAX_QUANTITY } from "./intent.js";
 import { parseGuestCartSnapshotResponse, type GuestCartCatalogSnapshot } from "./present.js";
 
 /**
@@ -203,29 +203,6 @@ function safeStorefrontProductUrl(value: string): boolean {
     return false;
   }
   return !decoded.split("/").includes("..");
-}
-
-function canonicalOptionSelection(
-  productId: string,
-  rawOptions: Readonly<Record<string, unknown>>,
-): Readonly<{ key: string; options: Record<string, string> }> | null {
-  const entries = Object.entries(rawOptions);
-  if (entries.length === 0 || entries.length > 8) return null;
-  const normalized: [string, string][] = [];
-  const seenLabels = new Set<string>();
-  for (const [rawLabel, rawChoice] of entries) {
-    if (typeof rawChoice !== "string") return null;
-    const label = rawLabel.trim();
-    const choice = rawChoice.trim();
-    if (!label || label.length > 80 || !choice || choice.length > 120 || seenLabels.has(label)) return null;
-    seenLabels.add(label);
-    normalized.push([label, choice]);
-  }
-  normalized.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-  return {
-    key: JSON.stringify([productId, normalized]),
-    options: Object.fromEntries(normalized),
-  };
 }
 
 function lineInputs(value: unknown): { catalogItemId?: string; productId?: string; options?: Record<string, string>; quantity: number }[] | string {
