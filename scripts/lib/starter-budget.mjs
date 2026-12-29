@@ -9,6 +9,7 @@ export const BUDGETS = Object.freeze([
   { fileCount: 200, unpackedBytes: 1_975_000, why: "The first archive of starter/ on its own, with about one percent to spare." },
   { fileCount: 200, unpackedBytes: 1_980_000, why: "Adds keyed homepage section blocks, query_card headings, and schema upgrade 010." },
   { fileCount: 200, unpackedBytes: 2_020_000, why: "Adds AcceptUI.js SAQ-A lightbox, D2-D4 frozen-offer/cancel controls, bound POST checks, and D12 409/503 error responses." },
+  { fileCount: 200, unpackedBytes: 2_035_000, why: "Replaces full-catalog search scans with bounded candidate visibility checks, fail-closed filtering, and isolated sitemap enumeration." },
 ]);
 
 /** What a new store was before starter/: the scaffold of commit 5dc3b45. */

@@ -253,56 +253,31 @@ export function pageCommerceItemId(
   return (pageId && links.get(pageId)) || SEEDED_PAGE_PRODUCTS[entry.id] || "";
 }
 
-export type ValidatedCategory = Readonly<{
-  id: string;
-  title: string;
-  description: string;
-}>;
-
-export type ValidatedProductFields = Omit<ProductEntry, "commerceItemId"> & Readonly<{
-  pageId: string;
-}>;
-
 export function validateCategoryEntry(
   entry: { id: string; data: Record<string, unknown> },
-): ValidatedCategory | null {
+): { id: string; title: string; description: string } | null {
   const title = text(entry.data, "title");
   if (!validProductSlug(entry.id) || !title) return null;
-  return {
-    id: entry.id,
-    title,
-    description: text(entry.data, "description") ?? "",
-  };
+  return { id: entry.id, title, description: text(entry.data, "description") ?? "" };
 }
 
 export function validateProductEntry(
   entry: { id: string; data: Record<string, unknown> },
   categoryMap: ReadonlyMap<string, { title: string; description?: string }>,
-): ValidatedProductFields | null {
+): (Omit<ProductEntry, "commerceItemId"> & Readonly<{ pageId: string }>) | null {
   const title = text(entry.data, "title");
-  const description = text(entry.data, "description") ?? "";
   const visualLabel = text(entry.data, "visual_label");
-  const categorySlugs = (Array.isArray(entry.data.categories)
-    ? entry.data.categories
-    : [])
-    .filter(validProductSlug);
-  if (
-    !validProductSlug(entry.id) ||
-    !title ||
-    categorySlugs.some((slug) => !categoryMap.has(slug))
-  ) {
-    return null;
-  }
-  const categoryTitles = categorySlugs.map((slug) => categoryMap.get(slug)!.title);
+  const categorySlugs = (Array.isArray(entry.data.categories) ? entry.data.categories : []).filter(validProductSlug);
+  if (!validProductSlug(entry.id) || !title || categorySlugs.some((slug) => !categoryMap.has(slug))) return null;
   return {
     id: entry.id,
     slug: entry.id,
     title,
-    description,
+    description: text(entry.data, "description") ?? "",
     visualLabel,
     pageId: typeof entry.data.id === "string" ? entry.data.id : "",
     categorySlugs,
-    categoryTitles,
+    categoryTitles: categorySlugs.map((slug) => categoryMap.get(slug)!.title),
     illustration: illustration(visualLabel),
   };
 }

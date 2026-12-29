@@ -37,61 +37,32 @@ function locationPath(block: string): string | null {
   }
 }
 
-/**
- * Makes EmDash's built-in sitemap list a product only while the storefront
- * shows it (template-store#312). EmDash knows whether a page is published;
- * Commerce knows whether its product is on the shop. A published page whose
- * product is a draft, archived, hidden, unpriced or sold on no page answers 404,
- * so it is taken out here, by the same rule as public search.
- *
- * It only ever takes entries out, so a page EmDash left out (unpublished, or the
- * owner's own No index choice) stays out. When what is visible can't be read
- * (backend/Commerce outage), it answers 503 Service Unavailable with
- * Cache-Control: no-store so crawlers do not treat an outage as a genuinely
- * empty catalog. It returns 200 with an empty product list only when Commerce
- * answers and genuinely has 0 visible products. The answer is never cached:
- * EmDash allows an hour, which would keep a hidden product listed.
- */
+/** Filters product sitemaps to live storefront-visible products; returns 503 no-store on backend outage. */
 const loadSitemapVisibleProductSlugs = async (
   context: InstalledCatalogContext,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ReadonlySet<string>> => {
   const [productCollection, categoryCollection, demonstrations] = await Promise.all([
-    getEmDashCollection<"products", Record<string, unknown>>("products", {
-      status: "published",
-    }),
-    getEmDashCollection<"categories", Record<string, unknown>>("categories", {
-      status: "published",
-    }),
+    getEmDashCollection<"products", Record<string, unknown>>("products", { status: "published" }),
+    getEmDashCollection<"categories", Record<string, unknown>>("categories", { status: "published" }),
     readDemonstrations(env).catch(() => null),
   ]);
-
   const profile = readStorefrontProfile(env);
-  const catalogAvailable = true;
-  const commerceProducts =
-    profile === "proof" && typeof context.runtime?.handlePublicPluginApiRoute !== "function"
-      ? []
-      : await readCommerceCatalog(context);
-
-  // Commerce keeps which page sells each product (template-no-commerce-box-20261029).
+  const hasRuntime = !(profile === "proof" && typeof context.runtime?.handlePublicPluginApiRoute !== "function");
+  const commerceProducts = hasRuntime ? await readCommerceCatalog(context) : [];
   const { products } = readProductEntries(
     productCollection.entries,
     categoryCollection.entries,
     commercePageLinks(commerceProducts),
   );
-  const activeCommerceIds = new Set(commerceProducts.map((item) => item.id));
-
-  const visible = new Set<string>();
   const visibilityOptions: SearchProductVisibilityOptions = {
     profile,
-    catalogAvailable: profile === "proof" && typeof context.runtime?.handlePublicPluginApiRoute !== "function"
-      ? false
-      : catalogAvailable,
-    activeCommerceIds,
+    catalogAvailable: hasRuntime,
+    activeCommerceIds: new Set(commerceProducts.map((item) => item.id)),
     managedListable: demonstrations?.managed.price.listable === true,
     unmanagedListable: demonstrations?.unmanaged.price.listable === true,
   };
-
+  const visible = new Set<string>();
   for (const product of products) {
     if (isSearchProductVisibleOnStorefront(product, visibilityOptions)) {
       visible.add(product.id);
