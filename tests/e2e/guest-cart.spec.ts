@@ -114,8 +114,11 @@ test("the cart works with script off: add, change, remove, and an honest checkou
   const card = shopper.locator("[data-product-page]");
   // Enter in the quantity field sends the form, as any plain form does. (A click right after typing races
   // the store's smooth scroll, which never settles for Playwright with script off.)
-  await card.locator("[data-add-to-cart-qty]").fill("2");
-  await card.locator("[data-add-to-cart-qty]").press("Enter");
+  const quantity = card.getByRole("spinbutton", { name: "Quantity" });
+  await expect(card.getByRole("button", { name: /^(Increase|Decrease) quantity$/u })).toHaveCount(0);
+  await quantity.press("ArrowUp");
+  await expect(quantity).toHaveValue("2");
+  await quantity.press("Enter");
   await expect(shopper).toHaveURL(/\/cart\?added=2$/u);
   await expect(shopper.locator("[data-guest-cart-status]")).toHaveText("Added to your cart.");
   const line = shopper.locator(`[data-guest-cart-line="${itemId}"]`);
