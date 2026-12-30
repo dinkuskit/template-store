@@ -76,7 +76,7 @@ export const seeOther = (location: string): Response => new Response(null, { sta
 
 /** Plain shop words for each refusal a shopper can meet. */
 export const CART_ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
-  PRODUCT_UNAVAILABLE: "That item is sold out or no longer for sale.",
+  PRODUCT_UNAVAILABLE: "An item is sold out or no longer for sale.",
   CHECKOUT_FROZEN: "Your cart is held while a payment is open. Finish paying, cancel the open payment if available, or wait for it to expire.",
   ATTEMPT_MISMATCH: "Your cart changed in another tab. Check it and try again.",
   CANCEL_IN_PROGRESS: "Cancellation is already running. Reload in a moment.",

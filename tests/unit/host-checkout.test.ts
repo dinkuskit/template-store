@@ -73,7 +73,7 @@ describe("starting a checkout", () => {
     ["a checkout from the hosted days", { status: "pending", orderId: null, code: "NO_LOCK" }, { ok: true, location: "/checkout/success" }],
     ["a store that couldn't be reached", { status: "pending", orderId: null, code: "STORE_UNAVAILABLE" }, { ok: false, error: { code: "CHECKOUT_PENDING", message: "Checkout could not start just now. Try again in a minute." } }],
     ["Commerce's words about an address", { status: "refused", code: "INVALID_CART", message: "The store does not ship to this country." }, { ok: false, error: { code: "INVALID_CART", message: "The store does not ship to this country." } }],
-    ["any other refusal", { status: "refused", code: "PRODUCT_UNAVAILABLE", message: "internal words" }, { ok: false, error: { code: "PRODUCT_UNAVAILABLE", message: "That item is sold out or no longer for sale." } }],
+    ["any other refusal", { status: "refused", code: "PRODUCT_UNAVAILABLE", message: "internal words" }, { ok: false, error: { code: "PRODUCT_UNAVAILABLE", message: "An item is sold out or no longer for sale." } }],
     ["a cart that is not the one the shopper was shown", { status: "refused", code: "REVIEWED_CART_MISMATCH", message: "internal words" }, { ok: false, error: { code: "REVIEWED_CART_MISMATCH", message: "Your cart or a price changed since you opened this page. Check your items and total, then continue." } }],
     ["a store that can't take payments", { status: "closed", readiness }, { ok: false, error: { code: "PAYMENTS_UNAVAILABLE", message: "Checkout is not available yet." } }],
   ];

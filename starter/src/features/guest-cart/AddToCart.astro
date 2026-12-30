@@ -15,8 +15,7 @@ const { product, variants = [], productId, formId = `add-to-cart-${product.id}` 
 const sellableVariants = variants.filter((member) => member.availability.sellable);
 const singleSellable = canAddCommerceProductToCart(product);
 const allowed = singleSellable || sellableVariants.length > 0;
-// A product with sizes sends its id and the chosen options, and Commerce works out the variant
-// (template-cart-size-picker-20261113); a single product sends its item id.
+// Commerce resolves the selected options (template-cart-size-picker-20261113).
 const byOptions = variants.length > 0 && Boolean(productId);
 const qtyInputId = `guest-cart-add-qty-${product.id}`;
 ---
@@ -41,12 +40,14 @@ const qtyInputId = `guest-cart-add-qty-${product.id}`;
     </form>
     <p data-add-to-cart-status role="status" aria-live="polite" aria-atomic="true"></p>
     <p data-add-to-cart-alert role="alert" aria-live="assertive" aria-atomic="true"></p>
+    <a data-add-recovery hidden></a>
     <p class="sr-only" data-add-to-cart-qty-status role="status" aria-live="polite" aria-atomic="true"></p>
   </div>
 ) : null}
 <style>
   .guest-cart-add{margin-top:1rem;display:grid}
   .guest-cart-add :global([hidden]){display:none}
+  [data-add-recovery]{color:inherit;line-height:44px;justify-self:start}
   .guest-cart-add__single{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.65rem}
   .guest-cart-add__qty{display:grid;gap:.3rem}
   .guest-cart-add__qty label{font-size:.9rem;font-weight:700}

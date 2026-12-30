@@ -2,11 +2,7 @@ import { CART_COUNT_COOKIE_NAME } from "./cart-cookie-name.js";
 import { GUEST_CART_MAX_QUANTITY } from "./intent.js";
 import { installStorefrontWebMcp } from "./webmcp.js";
 
-/**
- * The cart's page script only makes the store faster; every control is a plain form that works without it
- * (template-cart-real-form-20261113). It sends the same forms with fetch and swaps in what the server drew,
- * like Shopify's Section Rendering, and reads the item count from the readable cookie with no request.
- */
+// Enhance the same plain forms (template-cart-real-form-20261113); the server draws the cart.
 const BOUND = Symbol.for("dinkuskit.server-cart.bound");
 
 export function readCartCount(cookie: string = typeof document === "undefined" ? "" : document.cookie): number {
@@ -30,26 +26,20 @@ export function renderCartCount(count = readCartCount()): void {
 
 export function setAddToCartStatus(root: Element | null, message: string, isError: boolean): void {
   if (!root) return;
-  const status = root.querySelector<HTMLElement>("[data-add-to-cart-status]");
-  const alert = root.querySelector<HTMLElement>("[data-add-to-cart-alert]");
-  if (isError) {
-    if (status) status.textContent = "";
-    if (alert) alert.textContent = message;
-  } else {
-    if (alert) alert.textContent = "";
-    if (status) status.textContent = message;
-  }
-}
-
-function setStatus(form: Element, message: string, isError: boolean): void {
-  setAddToCartStatus(form.closest("[data-add-to-cart-root]"), message, isError);
+  const status = root.querySelector("[data-add-to-cart-status]");
+  const alert = root.querySelector("[data-add-to-cart-alert]");
+  if (status) status.textContent = isError ? "" : message;
+  if (alert) alert.textContent = isError ? message : "";
 }
 
 async function submitAdd(form: HTMLFormElement, submitter: HTMLElement | null): Promise<void> {
   const button = submitter instanceof HTMLButtonElement ? submitter : form.querySelector<HTMLButtonElement>("button[type=submit]");
+  const root = form.closest("[data-add-to-cart-root]");
+  const link = root?.querySelector<HTMLAnchorElement>("[data-add-recovery]");
+  const variant = form.elements.namedItem("productId") && button?.dataset.addToCart;
   if (button) button.disabled = true;
-  // Clear prior message before the network round-trip so consecutive adds still announce in the mounted live region.
-  setStatus(form, "", false);
+  if (link) link.hidden = true;
+  setAddToCartStatus(root, "", false);
   try {
     const response = await fetch("/cart/add.js", {
       method: "POST",
@@ -58,17 +48,23 @@ async function submitAdd(form: HTMLFormElement, submitter: HTMLElement | null): 
       credentials: "same-origin",
     });
     const body = await response.json().catch(() => null) as
-      | { ok?: boolean; cart?: { itemCount?: number }; error?: { message?: string } }
+      | { ok?: boolean; cart?: { itemCount?: number }; error?: { code?: string; message?: string } }
       | null;
     if (body?.ok) {
       renderCartCount(typeof body.cart?.itemCount === "number" ? body.cart.itemCount : readCartCount());
-      setStatus(form, "Added to your cart.", false);
+      setAddToCartStatus(root, "Added to your cart.", false);
     } else {
-      setStatus(form, body?.error?.message ?? "That cart change could not be made.", true);
+      setAddToCartStatus(root, body?.error?.message ?? "That cart change could not be made.", true);
+      // Commerce checks the whole cart, not just this choice.
+      if (link && body?.error?.code === "PRODUCT_UNAVAILABLE") {
+        const count = body.cart?.itemCount;
+        link.href = count ? "/cart" : variant ? `?variant=${encodeURIComponent(variant)}` : location.href.split("#")[0]!;
+        link.textContent = count ? "Review cart" : "Check availability";
+        link.hidden = false;
+      }
     }
   } catch {
-    // The answer was lost, so the add may have been saved. Sending it again could add it twice: point to the cart instead.
-    setStatus(form, "We could not tell whether that was added. Check your cart before adding it again.", true);
+    setAddToCartStatus(root, "We could not tell whether that was added. Check your cart before adding it again.", true);
   } finally {
     if (button) button.disabled = false;
   }
