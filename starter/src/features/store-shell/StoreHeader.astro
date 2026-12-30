@@ -15,8 +15,7 @@ if (settingsResult?.cacheHint && Astro.cache?.enabled) {
   Astro.cache.set(settingsResult.cacheHint);
 }
 const brandTitle = resolveStoreBrandTitle(settingsResult?.data);
-// The main menu is EmDash content: the seed creates it and owners edit it in
-// the admin under Menus. A store without it keeps the brand and cart only.
+// Without a primary menu, omit its controls too.
 const menu = await getMenu(MAIN_MENU_NAME).catch(() => null);
 const items: readonly StoreMenuItem[] = menu?.items ?? [];
 const path = Astro.url.pathname;
@@ -55,6 +54,14 @@ const linkProps = (item: StoreMenuItem) => ({
       <span class="store-menu-toggle__bars" aria-hidden="true"></span>Menu
     </button>
   )}
+  <script is:inline>
+    (() => {
+      const menu = document.currentScript.parentElement.querySelector("[data-store-menu-toggle]");
+      if (!menu) return;
+      menu.onclick = () => menu.setAttribute("aria-expanded", String(menu.getAttribute("aria-expanded") !== "true"));
+      menu.hidden = false;
+    })();
+  </script>
   {items.length > 0 && (
     <nav class="store-main-nav" id="store-main-nav" aria-label="Main" data-store-main-nav>
       <ul class="store-main-nav__list">
