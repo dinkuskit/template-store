@@ -33,6 +33,11 @@ for (const [name, pin] of Object.entries(pins)) {
   const out = resolve(outRoot, name);
   const stampPath = resolve(out, "source.json");
   if (existsSync(stampPath) && JSON.parse(readFileSync(stampPath, "utf8")).commit === pin.commit) {
+    const cachedSource = resolve(sourceRoot, name);
+    if (existsSync(cachedSource)) {
+      writePinStamp(cachedSource, pin.commit);
+      stripNestedGit(cachedSource);
+    }
     console.log(`playground plugins: ${name} ${pin.tag} ready`);
     continue;
   }

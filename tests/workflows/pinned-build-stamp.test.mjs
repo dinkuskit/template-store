@@ -37,6 +37,7 @@ test("writePinStamp rejects non-SHA values", () => {
 test("artifact preparation scripts write pin stamps and strip nested .git", () => {
   for (const rel of [
     "scripts/lib/pinned-build.mjs",
+    "scripts/lib/pinned-plugin.mjs",
     "scripts/prepare-source-deps.mjs",
     "scripts/prepare-playground-plugins.mjs",
   ]) {
@@ -44,4 +45,6 @@ test("artifact preparation scripts write pin stamps and strip nested .git", () =
     assert.match(src, /writePinStamp\(/u, `${rel} should call writePinStamp`);
     assert.match(src, /stripNestedGit\(/u, `${rel} should call stripNestedGit`);
   }
+  const access = readFileSync(join(root, "scripts/verify-access-routes.mjs"), "utf8");
+  assert.match(access, /return headOf\(commerceRoot\);/u, "verify-access-routes.mjs should read commerce commit via headOf()");
 });

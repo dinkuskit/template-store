@@ -51,6 +51,8 @@ export function headOf(dir) {
 export function ensurePinnedBuild({ label, pin, dir, root, isBuilt, beforeBuild = [], log = console.log }) {
   const ready = `${label}: ${pin.tag ? `${pin.tag} ` : ""}${pin.commit.slice(0, 12)} built`;
   if (isBuilt(dir) && headOf(dir) === pin.commit) {
+    writePinStamp(dir, pin.commit);
+    stripNestedGit(dir);
     log(ready);
     return dir;
   }

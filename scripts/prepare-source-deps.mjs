@@ -42,9 +42,9 @@ async function prepare(name, { repository, commit } = {}) {
     if (verified.status !== 0 || verified.stdout.trim() !== commit) {
       throw new Error("Prepared Commerce source did not resolve to the exact pinned commit.");
     }
-    writePinStamp(target, commit);
-    stripNestedGit(target);
   }
+  writePinStamp(target, commit);
+  stripNestedGit(target);
   console.log(`source prep: ${name} ${commit.slice(0, 12)} ready`);
 }
 

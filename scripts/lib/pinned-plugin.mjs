@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { stripNestedGit, writePinStamp } from "./pinned-build.mjs";
 
 /*
  * The Registry builds the host checkout proof is written against, each made once from the exact public commit the
@@ -55,9 +56,15 @@ export async function pinnedPlugin(name) {
       run("git", ["fetch", "--quiet", "--depth", "1", `https://github.com/dinkuskit/${name}.git`, commit], work);
       run("git", ["checkout", "--quiet", "--detach", commit], work);
       await build(name, work);
+      writePinStamp(work, commit);
+      stripNestedGit(work);
       rmSync(dir, { recursive: true, force: true });
       renameSync(work, dir);
     } finally { rmSync(lock, { recursive: true, force: true }); }
+  }
+  if (existsSync(dir)) {
+    writePinStamp(dir, commit);
+    stripNestedGit(dir);
   }
   return { dir, commit, manifest: JSON.parse(readFileSync(manifest, "utf8")), code: readFileSync(code, "utf8") };
 }
