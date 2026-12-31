@@ -1,9 +1,24 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 // The plugins this repository's tests and playground build from their public source, at the commits package.json pins
 // (dinkuskit.sourcePins and dinkuskit.playgroundPlugins). A merchant's store has no such pins: it runs npm releases.
+
+export const PIN_STAMP = ".dinkus-source-commit";
+
+/** Record the exact fetched commit in `dir` so commit verification works after `.git` is stripped. */
+export function writePinStamp(dir, commit) {
+  if (!/^[0-9a-f]{40}$/u.test(commit ?? "")) {
+    throw new Error(`Refusing to write invalid pin stamp commit: ${commit}`);
+  }
+  writeFileSync(resolve(dir, PIN_STAMP), `${commit}\n`, "utf8");
+}
+
+/** Remove a disposable checkout's nested `.git` directory so lifecycle sweepers never flag it as nested VCS. */
+export function stripNestedGit(dir) {
+  rmSync(resolve(dir, ".git"), { recursive: true, force: true });
+}
 
 /** One pin of package.json, checked. `tagged` also asks for the release tag the commit has. */
 export function readPin(root, group, name, { tagged = false } = {}) {
@@ -18,8 +33,13 @@ export function readPin(root, group, name, { tagged = false } = {}) {
   return { repository: pin.repository, ...(pin.tag ? { tag: pin.tag } : {}), commit: pin.commit };
 }
 
-/** The commit checked out in `dir`, or null. */
+/** The commit recorded in `dir` (via `.dinkus-source-commit` stamp or `.git` HEAD), or null. */
 export function headOf(dir) {
+  const stamp = resolve(dir, PIN_STAMP);
+  if (existsSync(stamp)) {
+    const observed = readFileSync(stamp, "utf8").trim();
+    if (/^[0-9a-f]{40}$/u.test(observed)) return observed;
+  }
   const result = spawnSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   return result.status === 0 ? result.stdout.trim() : null;
 }
@@ -50,6 +70,8 @@ export function ensurePinnedBuild({ label, pin, dir, root, isBuilt, beforeBuild 
   for (const [command, ...args] of beforeBuild) run(command, args);
   run("npm", ["run", "build"]);
   if (!isBuilt(dir)) throw new Error(`${label}: ${pin.commit} built no plugin under ${dir}`);
+  writePinStamp(dir, pin.commit);
+  stripNestedGit(dir);
   log(ready);
   return dir;
 }
