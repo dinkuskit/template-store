@@ -80,7 +80,7 @@ The browser verifier observes an opening managed quantity of eight, applies a
 real Inventory adjustment to five, then restores eight. It also observes the
 unmanaged product default to In stock, then Out of stock, Available on
 backorder, and back to In stock, with no quantity. Edit the hero in EmDash Pages → home, and edit names, collection names,
-descriptions, and illustration styles in Merchandise. Connected status is reserved
+descriptions, and editorial images in Products. Connected status is reserved
 for the exact seeded Everyday Tee and Canvas Cap entry IDs; all other entries
 are non-purchasable previews.
 The two connected Commerce identities, Regular/Sale prices, and availability are
@@ -123,13 +123,13 @@ upgrade, not a production deploy or a data migration for live stores.
 The same limit applies to the Home opener section. A database initialized before
 that section was added does not gain it when the seed file changes, and a fresh
 install verifier does not answer the upgrade. It is not a new collection. Stop
-the server, back up the database, then apply the seed with `skip` so existing
+the server, back up the database, and run the schema upgrade **before** applying the seed. EmDash validates even skipped content against the installed product fields. Use `skip` so existing
 page edits stay and the missing section is created:
 
 ```bash
 sqlite3 starter/.artifacts/dev/content.db ".backup starter/.artifacts/dev/pre-home-opener-backup.db"
-pnpm exec emdash seed --database=starter/.artifacts/dev/content.db --uploads-dir=starter/.artifacts/dev/uploads --on-conflict=skip starter/seed/seed.json
 pnpm search:upgrade --database=.artifacts/dev/content.db
+pnpm exec emdash seed --database=starter/.artifacts/dev/content.db --uploads-dir=starter/.artifacts/dev/uploads --on-conflict=skip starter/seed/seed.json
 ```
 
 Restart and confirm Sections shows Home opener. `pnpm search:upgrade` enables FTS5 search on legacy `pages`, `products`, and `categories` collections without seeding synthetic demo products or overwriting merchant content and field search exclusions (`searchable = 0`). Do not use `update`.

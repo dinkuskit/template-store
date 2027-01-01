@@ -1,3 +1,4 @@
+import { parse } from "csv-parse/sync";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { defaultMediaGet, eligibility, media } = vi.hoisted(() => {
@@ -59,7 +60,6 @@ const products = [
     data: {
       title: "Hat",
       description: "A <hat> for the shop",
-      visual_label: "CAP",
       id: "01HAT",
       categories: ["tees"],
     },
@@ -69,7 +69,6 @@ const products = [
     data: {
       title: "Cap",
       description: "A cap",
-      visual_label: "CAP",
       id: "01CAP",
       categories: ["tees"],
     },
@@ -79,7 +78,6 @@ const products = [
     data: {
       title: "Mug",
       description: "A mug",
-      visual_label: "TEE",
       id: "01MUG",
       categories: ["tees"],
     },
@@ -155,6 +153,32 @@ describe("installed Commerce feed facts", () => {
     expect(reviewReads).toEqual(["commerce-hat", "commerce-cap"]);
     expect(feed.products.map((item) => [item.id, item.rating])).toEqual([["commerce-hat", rating], ["commerce-cap", undefined]]);
     expect(feed.products[0]).toMatchObject({ canonicalUrl: "https://shop.example.test/products/hat", price: { minor: "1250" } });
+  });
+
+  it("uses each published page's standard category without guessing a Google id", async () => {
+    const picks = ["aa-2-17", "bu", "zz-9999"];
+    getCollection.mockImplementation(async (name: string) => ({
+      entries: name === "products" ? products.map((entry, index) => ({
+        ...entry, data: { ...entry.data, product_category: picks[index] },
+      })) : categories,
+    }) as never);
+    const feedChannels = ["google-merchant", "meta-catalog"];
+    const ctx = context(["commerce-mug", "commerce-hat", "commerce-cap"].map(id => catalogItem(id, { feedChannels })));
+    const facts = await buildInstalledCommerceFeedFacts(ctx);
+    const google = buildGoogleMerchantFeed(facts, { channel });
+    expect(google.match(/<g:google_product_category>.*?<\/g:google_product_category>/g)).toEqual([
+      "<g:google_product_category>173</g:google_product_category>",
+    ]);
+    const rows: Record<string, string>[] = parse(buildMetaCatalogFeed(facts), { columns: true });
+    expect(Object.fromEntries(rows.map(row => [row.id, row.google_product_category]))).toEqual({
+      "commerce-mug": "", "commerce-hat": "173", "commerce-cap": "",
+    });
+    const agent = await buildInstalledAgentCatalogFeed(ctx);
+    expect(agent.products.map(item => item.category)).toEqual([
+      undefined,
+      { taxonomy: "shopify", version: "2026-11", id: "aa-2-17", name: "Hats" },
+      { taxonomy: "shopify", version: "2026-11", id: "bu", name: "Bundles" },
+    ]);
   });
 
   it("keeps simple fulfillment and derives family fulfillment only from choices", async () => {
@@ -570,7 +594,7 @@ describe("installed Commerce feed facts", () => {
     const productCount = 20;
     const cmsProducts = Array.from({ length: productCount }, (_, index) => ({
       id: `item-${index}`,
-      data: { title: `Item ${index}`, description: `Desc ${index}`, visual_label: "CAP", id: `01ITEM${index}`, categories: ["tees"] },
+      data: { title: `Item ${index}`, description: `Desc ${index}`, id: `01ITEM${index}`, categories: ["tees"] },
     }));
     const catalogItems = Array.from({ length: productCount }, (_, index) => ({
       id: `commerce-item-${index}`,

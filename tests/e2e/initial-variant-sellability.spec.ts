@@ -17,7 +17,7 @@ for (const javaScriptEnabled of [false, true]) {
 
     const sku = `COLD-${testInfo.project.name}-${javaScriptEnabled ? "JS" : "PLAIN"}`.toUpperCase();
     const slug = sku.toLowerCase();
-    const created = await request.post("/_emdash/api/content/products", { headers, data: { slug, data: { title: "Option tee", visual_label: "Tee" } } });
+    const created = await request.post("/_emdash/api/content/products", { headers, data: { slug, data: { title: "Option tee" } } });
     expect(created.ok(), await created.text()).toBe(true);
     const entry = (await created.json()).data;
     const pageId: string = (entry.item ?? entry).id;
@@ -35,8 +35,13 @@ for (const javaScriptEnabled of [false, true]) {
       const [, large, xl] = choice.product.members.map(member => member.catalogItemId);
       expect(large).toBeTruthy();
       expect(xl).toBeTruthy();
+      const shipBy = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+      const expected = new Date(shipBy).toLocaleDateString("en-US", { dateStyle: "medium", timeZone: "UTC" });
+      const backorder = `Available on backorder. Expected to ship ${expected}.`;
       for (const [id, regular, stockStatus] of [[small, "24", "in-stock"], [large!, "26", "on-backorder"], [xl!, "28", "out-of-stock"]]) {
-        const saved = await catalogOp<{ saved: boolean }>(request, { op: "prices", catalogItemId: id, productId: small, regular, sale: "", stockStatus });
+        const saved = await catalogOp<{ saved: boolean }>(request, {
+          op: "prices", catalogItemId: id, productId: small, regular, sale: "", stockStatus, ...(id === large ? { shipBy } : {}),
+        });
         expect(saved.saved).toBe(true);
       }
       expect((await request.post(`/_emdash/api/content/products/${pageId}/publish`, { headers })).ok()).toBe(true);
@@ -57,7 +62,7 @@ for (const javaScriptEnabled of [false, true]) {
       });
       expect(refused.status()).toBe(422);
       expect((await (await shopper.request.get("/cart.js")).json()).cart.lines).toEqual([]);
-      for (const [id, label, status, amount] of [[small, "Small", "In stock", "$24.00"], [large!, "Large", "Available on backorder", "$26.00"]]) {
+      for (const [id, label, status, amount] of [[small, "Small", "In stock", "$24.00"], [large!, "Large", backorder, "$26.00"]]) {
         if (javaScriptEnabled) {
           // Vite may finish this page's module after navigation. Its price decoration is appended
           // after the picker listeners, so do not race a fast cached navigation with the radio check.
@@ -85,6 +90,7 @@ for (const javaScriptEnabled of [false, true]) {
           await shopper.goto(`/variants/${xl}`);
         }
         await expect(shopper.locator("[data-add-to-cart]")).toBeDisabled();
+        await expect(shopper.locator("[data-product-status]")).toHaveText("Out of stock");
       }
       const cart = (await (await shopper.request.get("/cart.js")).json()).cart;
       expect(cart.lines).toHaveLength(2);

@@ -48,7 +48,7 @@ export async function sellProduct(request: APIRequestContext, product: {
   status?: "in-stock" | "out-of-stock" | "available-on-backorder"; data?: Record<string, unknown>;
 }): Promise<{ pageId: string; itemId: string }> {
   const slug = product.slug ?? product.sku.toLowerCase();
-  const response = await request.post("/_emdash/api/content/products", { headers, data: { slug, status: "draft", data: { title: product.title, visual_label: "Hat", ...product.data } } });
+  const response = await request.post("/_emdash/api/content/products", { headers, data: { slug, status: "draft", data: { title: product.title, ...product.data } } });
   expect(response.ok(), await response.text()).toBe(true);
   const created = (await response.json()).data;
   const pageId: string = (created.item ?? created).id;
@@ -117,7 +117,7 @@ export async function openProductPage(admin: Page, pageId: string) {
  */
 export async function draftProductPage(admin: Page, { title, sku, slug }: { title: string; sku: string; slug?: string }) {
   const { request } = admin;
-  const response = await request.post("/_emdash/api/content/products", { headers, data: { slug: slug ?? sku.toLowerCase(), data: { title, visual_label: "Hat" } } });
+  const response = await request.post("/_emdash/api/content/products", { headers, data: { slug: slug ?? sku.toLowerCase(), data: { title } } });
   expect(response.ok(), await response.text()).toBe(true);
   const created = (await response.json()).data;
   const pageId: string = (created.item ?? created).id;

@@ -1,13 +1,12 @@
-import { illustration, pageCommerceItemId, type Illustration } from "./product-routes.js";
+import { editorialImage, pageCommerceItemId, type ProductEntry } from "./product-routes.js";
 
 export type MerchRecord = Readonly<{
   id: string;
   title: string;
   category: string;
   description: string;
-  visualLabel: string | null;
+  image: ProductEntry["image"];
   availabilitySource: "managed" | "unmanaged" | "preview";
-  illustration: Illustration | null;
 }>;
 
 export type MerchCollection = Readonly<{
@@ -58,7 +57,7 @@ export function buildMerchCollections(
   }
   for (const entry of entries) {
     if (entry.id === UNPRICED_DEMONSTRATION_ITEM_ID) continue; // Commerce draft is never public.
-    const { title, categories, description, visual_label: visualLabel } = entry.data;
+    const { title, categories, description, image } = entry.data;
     const categorySlugs = Array.isArray(categories)
       ? categories.filter((value): value is string => typeof value === "string")
       : [];
@@ -75,11 +74,10 @@ export function buildMerchCollections(
       title: title.trim(),
       category: "",
       description: typeof description === "string" ? description.trim() : "",
-      visualLabel: typeof visualLabel === "string" && visualLabel.trim() ? visualLabel.trim() : null,
+      image: editorialImage(image, title),
       availabilitySource: commerceItemId === "dinkus-template-managed-product"
         ? "managed"
         : commerceItemId === "dinkus-template-unmanaged-product" ? "unmanaged" : "preview",
-      illustration: illustration(typeof visualLabel === "string" ? visualLabel : null),
     };
     for (const slug of categorySlugs) {
       const name = collectionNames.get(slug);

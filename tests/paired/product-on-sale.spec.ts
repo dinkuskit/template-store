@@ -75,7 +75,7 @@ test.afterAll(() => setRole(ROLE.ADMIN));
 /** A new Content > Products page whose owner saves its price in its Commerce panel: the first Save makes the product, a Draft. */
 async function draftProduct(page: Page, sku: string, title: string) {
   const { request } = page;
-  const created = (await (await request.post("/_emdash/api/content/products", { headers, data: { slug: sku.toLowerCase(), data: { title, visual_label: "Hat" } } })).json()).data;
+  const created = (await (await request.post("/_emdash/api/content/products", { headers, data: { slug: sku.toLowerCase(), data: { title } } })).json()).data;
   const pageId: string = (created.item ?? created).id;
   await page.goto("/_emdash/admin/content/products/" + pageId);
   await dismissWelcome(page);
@@ -223,7 +223,7 @@ test("publishing a product page sells its Commerce product, only for someone who
   // 9-12. Authority and links changed inside one request, through the same real routes. SQLite triggers land each
   // change at an exact point between this request's own writes: when EmDash writes the page, or when Commerce
   // writes the product. A new page gets its own product through Commerce's catalog route, made for that page.
-  const second = (await (await request.post("/_emdash/api/content/products", { headers, data: { slug: sku.toLowerCase() + "-again", data: { title: "Paired hat again", visual_label: "Hat" } } })).json()).data;
+  const second = (await (await request.post("/_emdash/api/content/products", { headers, data: { slug: sku.toLowerCase() + "-again", data: { title: "Paired hat again" } } })).json()).data;
   const againId: string = (second.item ?? second).id;
   const againCreated = await request.post(`/_emdash/api/plugins/${commerce}/catalog`, { headers, data: { op: "create", commandId: `${sku.toLowerCase()}-again`, name: "Paired hat again", sku: `${sku}-AGAIN`, entryId: againId, regular: "12", stockStatus: "in-stock" } });
   expect(againCreated.ok(), await againCreated.text()).toBe(true);

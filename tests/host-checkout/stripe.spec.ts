@@ -235,6 +235,38 @@ test("a checkout form left open buys nothing the shopper wasn't shown, not even 
   }
 });
 
+test("a quantity draft cannot undo another tab's Add on a different line", async ({}, info) => {
+  const first = (await store.product("forest-map", "Forest map", "19")).catalogItemId;
+  const second = (await store.product("city-map", "City map", "26")).catalogItemId;
+  for (const javaScriptEnabled of [false, true]) {
+    const context = await store.shopper(browser, info, { javaScriptEnabled });
+    try {
+      const page = await context.newPage();
+      const add = (id: string) => store.send(context, "POST", "/cart/add", new URLSearchParams({ id, quantity: "1" }));
+      const qty = (id: string) => page.locator(`[data-guest-cart-qty="${id}"]`);
+      await add(first);
+      await add(second);
+      await page.goto("/cart");
+      await qty(second).fill("2");
+      await add(first);
+
+      // A stale save would also leave three items, but the wrong three. Check both ids and the saved subtotal.
+      const button = javaScriptEnabled ? `[data-guest-cart-update="${second}"]` : "[data-guest-cart-proceed]";
+      await page.locator(button).press("Enter");
+      await expect(page.locator("[data-guest-cart-alert]")).toContainText("Your cart changed in another tab");
+      await expect(qty(first)).toHaveValue("2");
+      await expect(qty(second)).toHaveValue("1");
+      await expect(page.locator("[data-guest-cart-subtotal-amount]")).toHaveText("$64.00");
+
+      // The new form works, including after the script swapped it in.
+      await qty(second).fill("2");
+      await page.locator("[data-guest-cart-proceed]").press("Enter");
+      await expect(page).toHaveURL(`${SITE}/checkout`);
+      await expect(page.locator("[data-guest-cart-subtotal-amount]")).toHaveText("$90.00");
+    } finally { await context.close(); }
+  }
+});
+
 test("one Update can remove two items that sold out and keep the rest of the cart", async ({}, info) => {
   const keep = (await store.product("trail-guide", "Trail guide", "12")).catalogItemId;
   const maps = [(await store.product("hill-map", "Hill map", "5")).catalogItemId, (await store.product("lake-map", "Lake map", "5")).catalogItemId];

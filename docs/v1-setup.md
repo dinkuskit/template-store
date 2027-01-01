@@ -90,8 +90,13 @@ store runs each storefront upgrade in
 SQLite, has not recorded, after EmDash's own migrations, and records it in the
 `dinkus:storefront-upgrades` option. It waits until EmDash has seeded the store
 or the owner has set it up, so a brand-new store gets the seed's schema
-untouched. A step only adds or relaxes and keeps owner edits; a failed step
-never fails the request and is retried a minute later.
+untouched. Upgrade `011_product_media` adds an optional Media Library image.
+It removes the old artwork field only if it still has a starter label and no
+product, draft or revision has a saved value. Otherwise the string field stays
+optional. Commerce pictures take precedence. Run upgrades
+before any manual re-seed: EmDash validates even skipped content against the
+installed fields. A failed upgrade never fails the request and is retried a
+minute later.
 `EMDASH_MIGRATIONS_MODE=manual` or `check` turns it off with EmDash's own
 migrations. A template change to the schema in `starter/seed/seed.json` adds its step to
 that list in the same change.

@@ -19,9 +19,9 @@
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { spawnSync } from "node:child_process";
 import { extractCommerceRoutes } from "./access-route-extractor.mjs";
 import { assessSuppliedCommerceManifest, deriveBypasses, deriveConditionalBypasses, normalizeManifestRoutes, readInstalledCommerce, readInstalledPlugin, readRegistryShip } from "./lib/access-policy.mjs";
+import { headOf } from "./lib/pinned-build.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const commerceManifestArg = process.argv.find((value) => value.startsWith("--commerce-manifest="));
@@ -122,8 +122,7 @@ const shipMissing = "Ship's release is not prepared, so its routes are not liste
 const wildcard = wildcardBypassExists();
 function commerceSourceCommit() {
   if (!commerceRoot) return null;
-  const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: commerceRoot, encoding: "utf8" });
-  return head.status === 0 ? head.stdout.trim() : null;
+  return headOf(commerceRoot);
 }
 
 // A supplied file is deployment authority only when it matches the installed

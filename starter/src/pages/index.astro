@@ -17,7 +17,7 @@ import {
 } from "../features/store-shell/index.js";
 import { offerSharedPage } from "../features/page-caching/index.js";
 import { catalogGuidanceCopy, isDemoStoreNoticeEnabled, storeBannerText } from "../features/store-shell/checkout-copy.js";
-import { canonicalProductPath, commercePageLinks, readProductEntries } from "../features/store-shell/product-routes.js";
+import { commercePageLinks, readProductEntries } from "../features/store-shell/product-routes.js";
 import "../features/store-shell/global.css";
 
 const { entry: page, error: pageError } = await getEmDashEntry("pages", "home");
@@ -36,7 +36,7 @@ const productLinks = readProductEntries(productCollection.entries, categoryEntri
 if (productLinks.errors.length > 0) {
   console.error(`[product-url] excluded published product entries: ${productLinks.errors.join("; ")}`);
 }
-const productPaths = new Map(productLinks.products.map((product) => [product.commerceItemId, canonicalProductPath(product.slug)]));
+const productPages = new Map(productLinks.products.map((product) => [product.commerceItemId, product]));
 const checkoutAvailable = Boolean(await acquireCheckoutAdmission(Astro).catch(() => null));
 const showDemoBanner = isDemoStoreNoticeEnabled(profile, Astro.locals);
 const guidanceState = catalogUnavailable ? "unavailable" : commerceProducts.length === 0 ? "empty" : "ready";
@@ -91,7 +91,7 @@ if (!catalogUnavailable && checkoutAvailable && !pageError && !productCollection
         <strong>{guidance.heading}</strong>
         <p>{guidance.detail}</p>
       </section>
-      <CommerceCatalog products={commerceProducts} unavailable={catalogUnavailable} productPaths={productPaths} checkoutAvailable={checkoutAvailable} />
+      <CommerceCatalog products={commerceProducts} unavailable={catalogUnavailable} productPages={productPages} checkoutAvailable={checkoutAvailable} />
       {productLinks.errors.length > 0 && (
         <aside data-product-url-errors hidden>{productLinks.errors.join(" | ")}</aside>
       )}

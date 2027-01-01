@@ -193,7 +193,6 @@ test("shipping profile uses installed catalog and fail-closes without an install
       data: {
         title: "Outage Linked Parka",
         description: "Commerce-linked shipping product hidden when catalog is unavailable",
-        visual_label: "hoodie",
       },
     },
   });

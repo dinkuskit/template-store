@@ -7,7 +7,7 @@ import { BlockTypeRegistry, OptionsRepository, SchemaRegistry } from "emdash";
 import { runMigrations } from "emdash/db";
 import { createDialect } from "emdash/db/sqlite";
 import { applySeed } from "emdash/seed";
-import { PAGE_URL_PATTERN, PRODUCT_CATEGORY_FIELD_INPUT, STORE_FOLDER_GROUP, VISUAL_LABEL_FIELD_LABEL } from "../../starter/src/features/store-shell/product-schema-upgrade.js";
+import { PAGE_URL_PATTERN, PRODUCT_CATEGORY_FIELD_INPUT, STORE_FOLDER_GROUP } from "../../starter/src/features/store-shell/product-schema-upgrade.js";
 import {
   STOREFRONT_UPGRADES,
   STOREFRONT_UPGRADES_OPTION,
@@ -48,12 +48,12 @@ describe("storefront upgrades a store runs on its own", () => {
     expect(await recorded()).toBeNull();
     expect((await products()).visual_label?.required).toBe(1);
 
-    expect(await upgradeStorefront(db)).toEqual(["001_storefront_search", "002_product_fields", "003_page_addresses", "004_category_products", "005_commerce_box_off", "006_store_folder", "007_start_in_staging", "008_product_category", "009_collection_seo", "010_homepage_section_blocks"]);
+    expect(await upgradeStorefront(db)).toEqual(["001_storefront_search", "002_product_fields", "003_page_addresses", "004_category_products", "005_commerce_box_off", "006_store_folder", "007_start_in_staging", "008_product_category", "009_collection_seo", "010_homepage_section_blocks", "011_product_media"]);
     expect(await recorded()).toEqual(ALL);
     // template-site-visibility-20261122: an upgraded store that never chose starts in staging.
     expect((await sql<{ value: string }>`select value from options where name = 'site:staging'`.execute(db)).rows[0]?.value).toBe("true");
     const after = await products();
-    expect(after.visual_label).toMatchObject({ required: 0, label: VISUAL_LABEL_FIELD_LABEL });
+    expect(after.visual_label?.required).toBe(0);
     expect(after.summary && after.details).toBeTruthy();
     // The seed's demonstrations name no Commerce product, so the box comes off.
     expect(after.commerce_item_id).toBeUndefined();
@@ -69,6 +69,53 @@ describe("storefront upgrades a store runs on its own", () => {
     await sql`update _emdash_collections set url_pattern = null where slug = 'pages'`.execute(db);
     expect(await upgradeStorefront(db)).toEqual([]);
     expect(await pageAddress()).toBeNull();
+  });
+
+  // Model a store that never used artwork. Isolate current values from revision-only values.
+  const defaultArtLabel = "Placeholder art (optional, used only when Commerce has no image)";
+  async function prepareUnusedArtwork() {
+    await upgradeStorefront(db, { upgrades: STOREFRONT_UPGRADES.slice(0, 10) });
+    await sql`update _emdash_fields set required = 0, label = ${defaultArtLabel}
+      where slug = 'visual_label'`.execute(db);
+    await sql`update ec_products set visual_label = '   '`.execute(db);
+    await sql`update revisions set data = json_remove(data, '$.visual_label') where collection = 'products'`.execute(db);
+  }
+
+  it("keeps a merchant's saved artwork even when the field still has its default label", async () => {
+    await prepareUnusedArtwork();
+    await sql`update ec_products set visual_label = 'Supplier artwork A17' where slug = 'canvas-cap'`.execute(db);
+    expect(await upgradeStorefront(db)).toEqual(["011_product_media"]);
+    expect((await products()).visual_label).toMatchObject({ required: 0, label: defaultArtLabel });
+    expect((await sql`select visual_label from ec_products where slug = 'canvas-cap'`.execute(db)).rows)
+      .toEqual([{ visual_label: "Supplier artwork A17" }]);
+    expect(await upgradeStorefront(db)).toEqual([]);
+  });
+
+  it("keeps artwork saved only in a product draft revision", async () => {
+    await prepareUnusedArtwork();
+    await sql`insert into revisions (id, collection, entry_id, data)
+      select 'art-draft', 'products', id, json_object('visual_label', 'Draft artwork')
+      from ec_products where slug = 'canvas-cap'`.execute(db);
+    await sql`update ec_products set draft_revision_id = 'art-draft' where slug = 'canvas-cap'`.execute(db);
+    expect(await upgradeStorefront(db)).toEqual(["011_product_media"]);
+    expect((await products()).visual_label).toMatchObject({ required: 0, label: defaultArtLabel });
+    expect((await sql`select json_extract(data, '$.visual_label') as art from revisions where id = 'art-draft'`.execute(db)).rows)
+      .toEqual([{ art: "Draft artwork" }]);
+  });
+
+  it("removes the empty artwork field on a pre-011 store and keeps its products intact on rerun", async () => {
+    await prepareUnusedArtwork();
+    const rows = async () => (await sql`select id, title, slug, description from ec_products order by id`.execute(db)).rows;
+    const before = await rows();
+    expect(before.length).toBeGreaterThan(0);
+    expect(await upgradeStorefront(db)).toEqual(["011_product_media"]);
+    expect((await products()).visual_label).toBeUndefined();
+    expect((await sql`select name from pragma_table_info('ec_products') where name = 'visual_label'`.execute(db)).rows).toEqual([]);
+    expect((await products()).image?.required).toBe(0);
+    expect(await rows()).toEqual(before);
+    expect(await upgradeStorefront(db)).toEqual([]);
+    expect((await products()).visual_label).toBeUndefined();
+    expect(await rows()).toEqual(before);
   });
 
   it("lists products and categories in EmDash's sitemap, and keeps an owner's No index and later switch-off (template-store#312)", async () => {
@@ -237,7 +284,7 @@ describe("a fresh store from the current seed", () => {
       try {
         await runMigrations(beforeDb as never);
         await applySeed(beforeDb as never, JSON.parse(readFileSync("tests/fixtures/seed-before-product-categories.json", "utf8")), options);
-        await upgradeStorefront(beforeDb, { upgrades: STOREFRONT_UPGRADES.slice(0, -2) });
+        await upgradeStorefront(beforeDb, { upgrades: STOREFRONT_UPGRADES.slice(0, 8) });
         const opts = new OptionsRepository(beforeDb as never);
         await opts.set("emdash:setup_complete", true);
         await opts.set("site:staging", false);
@@ -251,13 +298,13 @@ describe("a fresh store from the current seed", () => {
         await beforeDb.destroy();
       }
 
-      // First startup on the new code runs only 009_collection_seo and keeps persisted rows + settings.
+      // First startup on the new code runs steps 009 onward and keeps persisted rows + settings.
       const startup1 = new Kysely<never>({ dialect: createDialect({ url }) });
       let productSlugsBefore: string[];
       try {
         productSlugsBefore = (await sql<{ slug: string }>`select slug from ec_products where status = 'published' order by slug`.execute(startup1)).rows.map((r) => r.slug);
         expect(productSlugsBefore.length).toBeGreaterThan(0);
-        expect(await upgradeStorefront(startup1)).toEqual(["009_collection_seo", "010_homepage_section_blocks"]);
+        expect(await upgradeStorefront(startup1)).toEqual(["009_collection_seo", "010_homepage_section_blocks", "011_product_media"]);
         const afterSeo = (await sql<{ slug: string; has_seo: number; routable: number }>`
           select slug, has_seo, routable from _emdash_collections where slug in ('products', 'categories') order by slug`.execute(startup1)).rows;
         expect(afterSeo).toEqual([
