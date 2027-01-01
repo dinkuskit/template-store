@@ -12,6 +12,10 @@
  * its pages and public files may not take a place the store has, and its config may not move, alias or load the store's
  * files itself.
  *
+ * What the store serves shoppers, starter/src and every file of this repository it imports, is Astro, CSS and plain
+ * scripts: no .jsx or .tsx file, and no import of react, react-dom or @cloudflare/kumo, or of anything inside them such as
+ * react/jsx-runtime. React stays in EmDash's admin, which starter/package.json still depends on for it.
+ *
  * Nothing is run or built. Astro files are read with Astro's own compiler, so a page means here what it means in the
  * build. A file it can't read fails, and so does an import it can't find or that is worked out as it runs. Installed
  * packages aren't opened: one from a registry can't import the store's files.
@@ -56,6 +60,12 @@ function reasonAgainst(name, { from, build }) {
 const PLAYGROUND_NAME = /^playground(?:-[\w-]+)?(?:\.\w+)*$/u;
 /** Loads the pinned plugins' own test doubles by a path it works out; no store ships it. */
 const MAY_COMPUTE = /^packages\/host\/tests\//u;
+/** What the store serves shoppers. */
+const STOREFRONT = /^starter\/src\//u;
+/** What the storefront may not import, by name or by a path inside it. */
+const UI_PACKAGE = /^(?:react|react-dom|@cloudflare\/kumo)(?:\/|$)/u;
+/** Files only React's JSX is written in. */
+const UI_FILE = /\.[jt]sx$/u;
 /** Files that hold no code. Every other kind has to be one `importsOf` can read. */
 const NO_CODE = /(?:\.(?:jsonc?|ya?ml|sh|svg|png|jpe?g|gif|webp|avif|ico|woff2?|txt|xml|csv)|\/(?:LICENSE|\.[^/]+))$/u;
 
@@ -239,6 +249,8 @@ export function checkImportBoundaries(root) {
     const name = nameOf(path);
     return [path, { from: null, rule: { from: name.startsWith("starter/") ? "starter" : "packages", build: STORE_BUILD.test(name) } }];
   }));
+  /** What each file imports of React or Kumo, and the files of this repository it imports. */
+  const uiImports = new Map(), edges = new Map();
   for (const [path, { from: first, rule }] of reached) {
     const file = nameOf(path), real = nameOf(realpathSync.native(path));
     const chain = [];
@@ -260,6 +272,7 @@ export function checkImportBoundaries(root) {
       // Another site's address, or a glob's exception to its other patterns.
       if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/iu.test(specifier) || (kind === "glob" && specifier.startsWith("!"))) continue;
       const bare = specifier.replace(/(?<=.)[?#].*$/u, "");
+      if (kind === "import" && UI_PACKAGE.test(bare)) uiImports.set(path, [...(uiImports.get(path) ?? []), { at, bare }]);
       const beside = resolve(dirname(path), bare);
       // Vite reads a leading slash as the store's own root. One that starts with # is package.json's to resolve; none is in use.
       const bases = bare.startsWith("/") ? [join(rule.from === "starter" ? storeHome : home, bare)] : /^(?:\.{1,2}(?:\/|$)|#)/u.test(bare) || (kind === "style" && isFile(beside)) ? [beside] : resolveAlias[rule.from](bare, kind === "glob");
@@ -273,13 +286,31 @@ export function checkImportBoundaries(root) {
           else if (/(?:^|\/)node_modules\//u.test(nameOf(base))) continue; // An installed package has no way back into the store.
           else if (!hit) failures.push(`${at}imports "${specifier}", which can't be found, so it can't be checked${route}`);
           else if (name.startsWith("../")) failures.push(`${at}imports "${specifier}", which is outside this repository${route}`);
-          else if (!reached.has(target)) reached.set(target, { from: path, rule });
+          else {
+            edges.set(path, [...(edges.get(path) ?? []), target]);
+            if (!reached.has(target)) reached.set(target, { from: path, rule });
+          }
         }
       }
     }
   }
+  failures.push(...checkStorefront(guarded.filter((path) => STOREFRONT.test(nameOf(path))), uiImports, edges, nameOf));
   const apps = checkOverlays(home);
   return { failures: [...new Set([...failures, ...apps.failures])], files: guarded.length, apps: apps.count };
+}
+
+/** Every JSX file and every React or Kumo import in the storefront, or in a file of this repository it reaches. */
+function checkStorefront(storefront, uiImports, edges, nameOf) {
+  const failures = [], via = new Map(storefront.map((path) => [path, null]));
+  for (const [path, first] of via) {
+    const chain = [];
+    for (let from = first; from; from = via.get(from)) chain.unshift(nameOf(from));
+    const route = chain.length ? ` (reached from ${chain.join(" -> ")})` : "";
+    if (UI_FILE.test(path)) failures.push(`${nameOf(path)}: is a JSX file, which the storefront may not have; it is Astro, CSS and plain scripts${route}`);
+    for (const { at, bare } of uiImports.get(path) ?? []) failures.push(`${at}imports ${bare}, which the storefront may not use; React and Kumo stay in EmDash's admin${route}`);
+    for (const target of edges.get(path) ?? []) if (!via.has(target)) via.set(target, path);
+  }
+  return failures;
 }
 
 /** What only apps/overlay.mjs may do, since it is where the store's own files are looked up first. */
