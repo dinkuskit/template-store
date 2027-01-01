@@ -103,7 +103,7 @@ describe("storefront upgrades a store runs on its own", () => {
       .toEqual([{ art: "Draft artwork" }]);
   });
 
-  it("removes unused artwork after upgrades 001–010 without changing the products", async () => {
+  it("removes the empty artwork field on a pre-011 store and keeps its products intact on rerun", async () => {
     await prepareUnusedArtwork();
     const rows = async () => (await sql`select id, title, slug, description from ec_products order by id`.execute(db)).rows;
     const before = await rows();
@@ -111,8 +111,11 @@ describe("storefront upgrades a store runs on its own", () => {
     expect(await upgradeStorefront(db)).toEqual(["011_product_media"]);
     expect((await products()).visual_label).toBeUndefined();
     expect((await sql`select name from pragma_table_info('ec_products') where name = 'visual_label'`.execute(db)).rows).toEqual([]);
+    expect((await products()).image?.required).toBe(0);
     expect(await rows()).toEqual(before);
     expect(await upgradeStorefront(db)).toEqual([]);
+    expect((await products()).visual_label).toBeUndefined();
+    expect(await rows()).toEqual(before);
   });
 
   it("lists products and categories in EmDash's sitemap, and keeps an owner's No index and later switch-off (template-store#312)", async () => {
