@@ -46,6 +46,12 @@ for (const javaScriptEnabled of [false, true]) {
       }
       expect((await request.post(`/_emdash/api/content/products/${pageId}/publish`, { headers })).ok()).toBe(true);
       const shopper = await context.newPage();
+      const expectSku = async (expected: string) => {
+        const row = shopper.locator("[data-product-sku]");
+        await expect(row).toBeVisible();
+        await expect(row).toHaveText(`SKU ${expected}`);
+        await expect(row).toHaveAttribute("data-product-sku", expected);
+      };
       // Both the canonical selected-option URL and the agent/feed landing must render honestly from cold HTML.
       const paths = javaScriptEnabled ? [`/variants/${xl}`] : [`/products/${slug}?variant=${xl}`, `/variants/${xl}`];
       for (const path of paths) {
@@ -55,6 +61,7 @@ for (const javaScriptEnabled of [false, true]) {
         await expect(shopper.locator("[data-add-to-cart]")).toHaveAttribute("data-add-to-cart-sellable", "false");
         await expect(shopper.locator("[data-add-to-cart]")).toBeDisabled();
         await expect(shopper.locator("[data-add-to-cart]")).toHaveText("Sold out");
+        await expectSku(`${sku}-XL`);
       }
       // Disabled presentation is not a security boundary: a forged POST still cannot add the sold-out member.
       const refused = await shopper.request.post("/cart/add.js", {
@@ -75,6 +82,7 @@ for (const javaScriptEnabled of [false, true]) {
         }
         await expect(shopper.locator("[data-product-status]")).toHaveText(status);
         await expect(shopper.locator("[data-variant-price]")).toHaveText(amount);
+        await expectSku(id === small ? sku : `${sku}-L`);
         const add = shopper.locator("[data-add-to-cart]");
         await expect(add).toBeEnabled();
         await expect(add).toHaveText("Add to cart");
