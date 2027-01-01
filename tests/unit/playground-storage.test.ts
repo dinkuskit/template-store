@@ -305,6 +305,7 @@ describe("Playground Media Library seeding, handleMediaDelete compatibility, and
     const linkedMedia = new Map<string, string | null>();
     const createdBySku = new Map<string, string>();
     let failMediaCount = 0;
+    let failGetCount = 0;
 
     const runtime = {
       db,
@@ -350,6 +351,10 @@ describe("Playground Media Library seeding, handleMediaDelete compatibility, and
           }
           if (body.op === "prices") return { success: true, data: { saved: true } };
           if (body.op === "get") {
+            if (failGetCount === 0) {
+              failGetCount += 1;
+              return { success: false, error: { code: "TRANSIENT", message: "simulated recovery read failure" } };
+            }
             const id = String(body.catalogItemId);
             const imageId = linkedMedia.get(id) ?? null;
             return {
@@ -385,7 +390,16 @@ describe("Playground Media Library seeding, handleMediaDelete compatibility, and
     expect(uploadSpy).not.toHaveBeenCalled();
     expect(await new OptionsRepository(db as never).get(PLAYGROUND_SEED_MARKER_OPTION)).toBeNull();
 
-    // Retry heals all Commerce op:"media" links and commits the completion marker.
+    // Recovery attempt fails during op:"get" -> MUST propagate and NOT commit the completion marker.
+    await expect(
+      ensurePlaygroundDemoCatalog(db as never, {
+        runtime,
+        origin: "https://playground.dinkuskit.com",
+      }),
+    ).rejects.toThrow(/simulated recovery read failure/);
+    expect(await new OptionsRepository(db as never).get(PLAYGROUND_SEED_MARKER_OPTION)).toBeNull();
+
+    // Next retry heals all Commerce op:"media" links and commits the completion marker.
     const retried = await ensurePlaygroundDemoCatalog(db as never, {
       runtime,
       origin: "https://playground.dinkuskit.com",

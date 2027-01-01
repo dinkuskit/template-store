@@ -168,7 +168,7 @@ export async function linkPlaygroundDemoProductMedia(
           origin,
           "catalog",
           { op: "get", catalogItemId },
-        ).catch(() => null);
+        );
         if (current?.media !== undefined && current.media.image === null) {
           shouldLink = true;
         }
