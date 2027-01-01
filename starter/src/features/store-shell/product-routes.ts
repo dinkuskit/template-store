@@ -3,6 +3,7 @@ import { sql, type Kysely } from "kysely";
 import type { PublicCommerceProduct } from "../commerce-catalog/index.js";
 import { readInstalledCommerceProduct, type InstalledCatalogContext } from "../commerce-catalog/installed.js";
 import { readCommerceImage, type PublicCommerceImage } from "../commerce-catalog/media.js";
+import { PRODUCT_CATEGORY_FIELD } from "../product-category/index.js";
 import { SEEDED_PAGE_PRODUCTS } from "./seeded-page-products.js";
 
 export { SEEDED_PAGE_PRODUCTS };
@@ -16,6 +17,7 @@ export type ProductEntry = Readonly<{
   commerceItemId: string;
   categorySlugs: readonly string[];
   categoryTitles: readonly string[];
+  standardCategoryId?: string;
 }>;
 
 export type ProductCollection = Readonly<{
@@ -319,9 +321,11 @@ export function readProductEntries(
       continue;
     }
     const { pageId: _pageId, ...productFields } = validated;
+    const standardCategoryId = text(entry.data, PRODUCT_CATEGORY_FIELD);
     products.push({
       ...productFields,
       commerceItemId,
+      ...(standardCategoryId ? { standardCategoryId } : {}),
     });
   }
   return { products, errors, unlinked };
