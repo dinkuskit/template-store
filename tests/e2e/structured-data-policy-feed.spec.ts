@@ -158,14 +158,18 @@ test("published Commerce products, policies, and feeds share one public revision
     expectMemberMetadata(selectedHoodie, mediumHoodieId, "60.00", "OutOfStock");
     expect(selectedHoodie.url).toBe(hoodieCanonical);
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", hoodieCanonical ?? "");
-    await expect(page).toHaveURL(/\/products\/demo-hoodie$/);
+    await expect.poll(() => new URL(page.url()).searchParams.get("variant")).toBe(mediumHoodieId);
     await page.getByLabel("Small").check();
     await expect(page.locator("[data-variant-price]")).toHaveText("$56.00");
     await expect(page.locator("[data-product-status]")).toHaveText("In stock");
     await expect(page.locator("[data-product-status]")).toHaveAttribute("data-availability-status", "in-stock");
     expect(await productScript(page)).toEqual(initialHoodie);
     await page.getByLabel("Medium").check();
+    await expect.poll(() => new URL(page.url()).searchParams.get("variant")).toBe(mediumHoodieId);
     await page.reload();
+    await expect(page.getByLabel("Medium")).toBeChecked();
+    expect(await productScript(page)).toEqual(selectedHoodie);
+    await page.goto("/products/demo-hoodie");
     await expect(page.getByLabel("Small")).toBeChecked();
     expect(await productScript(page)).toEqual(initialHoodie);
 
