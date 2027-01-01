@@ -17,7 +17,8 @@ import { readInstalledCommerceProduct, readInstalledCommerceProductByPage } from
 import { buildProductPreviewJsonLd } from "@dinkuskit/commerce/features/structured-data";
 import { linkedProductJsonLd } from "../../features/store-shell/linked-product-jsonld.js";
 import { allowsProductJsonLd, canonicalUrl, jsonLdScript } from "../../features/store-shell/structured-data.js";
-import { availabilityLabels, productImage, resolveStorefrontImage } from "../../features/commerce-catalog/index.js";
+import { backorderShipDate } from "@dinkuskit/commerce/features/feeds";
+import { availabilityLabels, productImage, resolveStorefrontImage, type PublicCommerceVariant } from "../../features/commerce-catalog/index.js";
 import { variantPickerView, NO_OFFER_JSON_LD_KEY, type VariantPickerMember } from "../../features/store-shell/variant-picker.js";
 import { categoryPath, loadStorefrontRouteContext, loadStoreSiteTitle, productPath } from "../../features/store-shell/index.js";
 import { hydrateProductCollectionMembership, productPageOffersCart, readProductEntries } from "../../features/store-shell/product-routes.js";
@@ -121,19 +122,26 @@ const variantOptions = [...new Set(variants.flatMap((member) => member.selection
     values: [...new Set(variants.flatMap((member) => member.selections.filter(([option]) => option === label).map(([, value]) => value)))],
   }));
 const selectedValue = (option: string) => selectedVariant?.selections.find(([name]) => name === option)?.[1];
+// Match the Google feed's date window. A calendar day must not shift with the server's time zone.
+const now = new Date();
+function stockLabel(availability: PublicCommerceVariant["availability"]) {
+  const label = availabilityLabels[availability.status] ?? "Availability unavailable";
+  const date = backorderShipDate(availability, now);
+  return date ? `${label}. Expected to ship ${new Date(date).toLocaleDateString("en-US", { dateStyle: "medium", timeZone: "UTC" })}.` : label;
+}
 const variantMembers: VariantPickerMember[] = variants.map((member) => ({
   id: member.id,
   values: Object.fromEntries(member.selections),
   price: member.priceText,
   availability: member.availability.status,
-  status: availabilityLabels[member.availability.status] ?? "Availability unavailable",
+  status: stockLabel(member.availability),
   sellable: member.availability.sellable,
 }));
 const initialPicker = variantPickerView(variantMembers, Object.fromEntries(selectedVariant?.selections ?? []));
 const cartProduct = linkedProduct && selectedVariant
   ? { ...linkedProduct, id: selectedVariant.id, availability: { ...selectedVariant.availability, listable: true } }
   : linkedProduct;
-const linkedStatus = selectedVariant?.availability.status ?? linkedProduct?.availability.status;
+const linkedAvailability = selectedVariant?.availability ?? linkedProduct?.availability;
 const purchaseNotice = linkedProductPurchaseNotice({
   offersCart,
   checkoutAvailable,
@@ -146,7 +154,7 @@ const purchaseNotice = linkedProductPurchaseNotice({
 const productName = linkedProduct?.name.trim() || item?.title;
 const managed = item?.availabilitySource === "managed" ? demonstrations?.managed ?? null : null;
 const unmanaged = item?.availabilitySource === "unmanaged" ? demonstrations?.unmanaged ?? null : null;
-const status = linkedStatus ? availabilityLabels[linkedStatus] ?? "Availability unavailable" : managed ? `${managed.inventory.available} available` : unmanaged ? ({
+const status = linkedAvailability ? stockLabel(linkedAvailability) : managed ? `${managed.inventory.available} available` : unmanaged ? ({
   "in-stock": "In stock", "out-of-stock": "Out of stock", "available-on-backorder": "Available on backorder",
   "availability-unavailable": "Availability unavailable", "low-stock": "Low stock",
 } as Record<string, string>)[unmanaged.storefront.status] ?? "Availability unavailable" : "Preview only · not purchasable";
@@ -260,7 +268,7 @@ const siteTitle = await loadStoreSiteTitle();
             {variantMembers.length > 0 && <script type="application/json" data-variant-members set:html={jsonLdScript(variantMembers)} />}
             {managed && <p class="product-detail__price" data-product-price><PriceDisplay regularText={managed.price.regularText} saleText={managed.price.saleText} /></p>}
             {unmanaged && <p class="product-detail__price" data-product-price><PriceDisplay regularText={unmanaged.price.regularText} saleText={unmanaged.price.saleText} /></p>}
-            <p class="product-detail__status" data-product-status data-availability-status={linkedStatus ?? unmanaged?.storefront.status}
+            <p class="product-detail__status" data-product-status data-availability-status={linkedAvailability?.status ?? unmanaged?.storefront.status}
               role={variantOptions.length ? "status" : undefined} aria-atomic={variantOptions.length ? "true" : undefined}>{status}</p>
             {cartProduct && offersCart && <AddToCart product={cartProduct} variants={variants} productId={linkedProduct?.id} formId={addFormId} />}
             {lookupUnavailable ? <p class="product-detail__notice" role="status">Product availability is temporarily unavailable. Please try again.</p> : testCheckoutOpen ? <p class="product-detail__notice" data-sandbox-checkout-available>Test-mode checkout. No real charges.</p> : linkedProduct && profile !== "shipping" ? <p class="product-detail__notice" data-checkout-unavailable>{offersCart ? "Demo product. Checkout is unavailable." : "Demo product. Cart and checkout are unavailable."}</p> : linkedProduct ? (purchaseNotice && <p class="product-detail__notice" data-not-purchasable>{purchaseNotice}</p>) : item.availabilitySource === "preview" || !demonstrations ? <p class="product-detail__notice">This is an editorial preview. It is not purchasable.</p> : <p class="product-detail__notice">Availability is shown for this local integration proof. Purchasing is not available here.</p>}
@@ -394,7 +402,7 @@ const siteTitle = await loadStoreSiteTitle();
   .product-details :global(.product-specs dt){font-weight:800}
   .product-details :global(.product-specs dd){margin:0}
   .product-detail__price{display:flex;gap:.7rem;align-items:baseline;font-size:1.5rem}.product-detail__price[hidden]{display:none}.product-detail__price s{color:var(--store-muted)}
-  .product-detail__status{font-size:1.25rem;font-weight:800;margin:2rem 0 .5rem}
+  .product-detail__status{font-size:1.25rem;font-weight:800;margin:2rem 0 .5rem;text-wrap:balance}
   .product-detail__notice{line-height:1.5;color:var(--store-muted)}
   .product-detail__back{display:inline-block;margin-top:2rem;color:inherit;font-weight:800;text-underline-offset:.25em}
   .product-options-fallback{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin:1rem 0}
