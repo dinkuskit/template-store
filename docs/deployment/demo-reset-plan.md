@@ -34,7 +34,7 @@ The Everyday Hoodie is one product with a Size option (Small, Medium); each size
 
 ### Demo product images
 
-The demo seed uploads the nine SVGs in `starter/public/images/products/` to EmDash Media and assigns their IDs to newly created Commerce products. The local copies remain available for older demo catalogs without media. Editorial previews use the Media Library files seeded from `starter/seed/merch/`.
+The demo seed uploads the nine SVGs in `starter/public/images/products/` to EmDash Media and assigns their IDs to newly created Commerce products. The local copies remain available for older demo catalogs without media. Editorial previews use the Media Library files seeded from `starter/seed/merch/`. Keep `starter/public/merch/` too: saved Query Cards can still reference the original `/merch/*.svg` URLs.
 
 ---
 

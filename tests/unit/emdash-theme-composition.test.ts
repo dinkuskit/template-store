@@ -412,9 +412,9 @@ describe("EmDash composition primitives & seed contract", () => {
         skipMediaDownload: true,
       });
       await sql`update ec_products set description = 'Owner wording' where slug = 'everyday-tee'`.execute(setupDb);
-      // Steps 005 and 011 remove the old Commerce link and art fields. Every other saved value stays.
+      // Step 005 removes the Commerce link. Step 011 must keep every populated artwork value.
       columns = (await sql<{ name: string }>`select name from pragma_table_info('ec_products')`.execute(setupDb)).rows
-        .filter((row) => row.name !== "commerce_item_id" && row.name !== "visual_label")
+        .filter((row) => row.name !== "commerce_item_id")
         .map((row) => `"${row.name}"`)
         .join(", ");
       before = (await products(setupDb, columns)).rows;
@@ -432,7 +432,7 @@ describe("EmDash composition primitives & seed contract", () => {
         const fields = (await sql<{ slug: string; required: number }>`
           select f.slug, f.required from _emdash_fields f join _emdash_collections c on c.id = f.collection_id
           where c.slug = 'products'`.execute(verifyDb)).rows;
-        expect(fields.map((field) => field.slug)).not.toContain("visual_label");
+        expect(fields.find((field) => field.slug === "visual_label")?.required).toBe(0);
         expect(fields.map((field) => field.slug)).toEqual(expect.arrayContaining(["summary", "details", "product_category"]));
         expect(fields.map((field) => field.slug)).not.toContain("commerce_item_id");
         const blockTypes = (await sql<{ slug: string }>`

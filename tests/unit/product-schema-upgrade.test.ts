@@ -56,7 +56,7 @@ describe("storefront product schema upgrade (template-sells-anything-20261027)",
   });
 
   // `pnpm search:upgrade` runs only the upgrade, with no re-seed, so these tests do too.
-  it("drops the old required placeholder art and adds summary, details and their block types with no re-seed", async () => {
+  it("makes populated legacy art optional and adds summary, details and their block types with no re-seed", async () => {
     const blockTypes = async () => (await sql<{ slug: string }>`select slug from _emdash_block_types order by slug`.execute(db)).rows.map((row) => row.slug);
     expect((await fields()).visual_label?.required).toBe(1);
     expect((await fields()).summary).toBeUndefined();
@@ -65,7 +65,7 @@ describe("storefront product schema upgrade (template-sells-anything-20261027)",
     await ensureStorefrontProductFields(db);
     await upgradeStorefrontProductMedia(db);
     const after = await fields();
-    expect(after.visual_label).toBeUndefined();
+    expect(after.visual_label?.required).toBe(0);
     expect(after.image).toMatchObject({ required: 0, type: "image" });
     expect(after.summary?.type).toBe("portableText");
     expect(after.details?.type).toBe("blocks");

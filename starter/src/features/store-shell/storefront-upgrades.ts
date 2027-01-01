@@ -13,9 +13,9 @@ export interface StorefrontUpgrade {
 
 /**
  * The schema changes newer templates make to a store set up from an older seed,
- * oldest first, the way EmDash lists its own migrations. Each step only adds or
- * relaxes, keeps owner edits and is safe to run twice. Steps 005 and 011 remove
- * retired fields for the Commerce link and apparel artwork. 007 sets no schema: it starts a store
+ * oldest first, the way EmDash lists its own migrations. Each step keeps owner
+ * edits and is safe to run twice. Step 005 removes the retired Commerce link;
+ * 011 removes the old artwork field only when unused. 007 starts a store
  * that never chose staging or Live in staging (template-site-visibility-20261122).
  * A template change to the schema in
  * seed/seed.json adds its step here in the same change; a step's name never

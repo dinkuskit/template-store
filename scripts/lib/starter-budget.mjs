@@ -10,6 +10,7 @@ export const BUDGETS = Object.freeze([
   { fileCount: 200, unpackedBytes: 1_980_000, why: "Adds keyed homepage section blocks, query_card headings, and schema upgrade 010." },
   { fileCount: 200, unpackedBytes: 2_020_000, why: "Adds AcceptUI.js SAQ-A lightbox, D2-D4 frozen-offer/cancel controls, bound POST checks, and D12 409/503 error responses." },
   { fileCount: 200, unpackedBytes: 2_035_000, why: "Replaces full-catalog search scans with bounded candidate visibility checks, fail-closed filtering, and isolated sitemap enumeration." },
+  { fileCount: 204, unpackedBytes: 2_053_000, why: "Preserves four public /merch/ SVGs for saved Query Cards alongside the local files EmDash requires inside the seed directory." },
 ]);
 
 /** What a new store was before starter/: the scaffold of commit 5dc3b45. */

@@ -76,9 +76,22 @@ export async function upgradeStorefrontProductMedia(db: unknown): Promise<void> 
   if (!legacy || legacy.type !== "string") return;
   if (legacy.label === "Illustration style (TEE, HOODIE, CAP, or BEANIE)" ||
       legacy.label === "Placeholder art (optional, used only when Commerce has no image)") {
-    await registry.deleteField("products", legacy.slug);
-  } else if (legacy.required) {
-    // Keep repurposed fields and their values. EmDash's schema API cannot relax required.
+    // The default label doesn't imply the field is unused. Include trashed products,
+    // drafts and historical snapshots; an unreadable snapshot also blocks deletion.
+    const saved = await sql`
+      select 1 from ec_products where trim(coalesce(visual_label, '')) <> ''
+      union all
+      select 1 from revisions where collection = 'products' and case
+        when json_valid(data) then trim(coalesce(json_extract(data, '$.visual_label'), '')) <> ''
+        else 1 end
+      limit 1`.execute(db as Kysely<never>);
+    if (!saved.rows.length) {
+      await registry.deleteField("products", legacy.slug);
+      return;
+    }
+  }
+  if (legacy.required) {
+    // Keep populated or renamed fields optional. EmDash's schema API cannot relax required.
     await sql`update _emdash_fields set required = 0 where id = ${legacy.id}`.execute(db as Kysely<never>);
   }
 }
