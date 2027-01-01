@@ -32,9 +32,9 @@ This document defines the seeding and reset procedure for the hosted DinkusKit T
 
 The Everyday Hoodie is one product with a Size option (Small, Medium); each size is its own `DEMO-HOSTED-*` SKU and is reset to the same baseline.
 
-### Demo Product Placeholder Assets
+### Demo product images
 
-Local SVG placeholders for the nine demo products live under `starter/public/images/products/{tote,tray,mug,hoodie,shirt,socks,bottle,cap,throw}.svg` and are served at `/images/products/<kind>.svg`. Keeping these static assets under `/images/products/` rather than `/products/` avoids colliding with the `/products/[id]` route and the Cloudflare Worker's slug-only `/products/[a-zA-Z0-9_-]+` boundary check (which previously returned a JSON 404 before static asset lookup), while keeping Commerce demo placeholders distinct from the seeded editorial garment illustrations under `/merch/*.svg`.
+The demo seed uploads the nine SVGs in `starter/public/images/products/` to EmDash Media and assigns their IDs to newly created Commerce products. The local copies remain available for older demo catalogs without media. Editorial previews use the Media Library files seeded from `starter/seed/merch/`.
 
 ---
 

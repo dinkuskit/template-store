@@ -24,6 +24,7 @@ export interface CommerceSeedRuntime {
   handlePluginApiRoute(pluginId: string, method: string, path: string, request: Request, user?: unknown): Promise<RouteResult>;
   getPluginRouteMeta(pluginId: string, path: string): unknown;
   db?: unknown;
+  storage?: NonNullable<Parameters<typeof applySeed>[2]>["storage"];
 }
 
 /** The seed's clerk, an Administrator, as EmDash hands a signed-in person to a private plugin route. */
@@ -92,6 +93,7 @@ async function createProduct(
   origin: string,
   product: DemoProductSeed,
   entryId: string,
+  image: string | null,
 ): Promise<Map<string, string>> {
   const op = <T>(body: Record<string, unknown>) => callCommerceRoute<T>(runtime, pluginId, origin, CATALOG_ROUTE, body);
   const pricePayload = (sku: string) => ({
@@ -108,6 +110,7 @@ async function createProduct(
     entryId,
     ...pricePayload(product.sku),
   });
+  if (image) await op({ op: "media", catalogItemId, image, gallery: [] });
   const items = new Map<string, string>([[catalogItemId, product.sku]]);
   if (product.variant) {
     // Commerce adds one option at a time; each later option names the revision it read.
@@ -155,13 +158,21 @@ export async function ensureDemoCatalogThroughCommerce(
   const entries = buildDemoProductEntries(DEMO_PRODUCTS.map((product) => ({ sku: product.sku, catalogItemId: "pending" })));
   const [pages, listed] = await Promise.all([
     (async () => {
+      // Bundle the local demo assets for EmDash's seed uploader, including on Workers.
+      const files = import.meta.glob<string>("../../../public/images/products/*.svg", { query: "?raw", import: "default" });
+      const mediaFiles: Record<string, string> = {};
+      if (runtime.storage) {
+        for (const [path, read] of Object.entries(files)) {
+          mediaFiles[path.split("/").pop()!] = Buffer.from(await read()).toString("base64");
+        }
+      }
       await applySeed(db, { version: "1", content: { products: entries } } as SeedFile, {
-        includeContent: true, onConflict: "skip", skipMediaDownload: true,
+        includeContent: true, onConflict: "skip", storage: runtime.storage, mediaFiles,
       });
-      const rows = await sql<{ id: string; slug: string }>`
-        select id, slug from ec_products
+      const rows = await sql<{ id: string; slug: string; image: string | null }>`
+        select id, slug, case when json_valid(image) then json_extract(image, '$.id') end as image from ec_products
         where slug in (${sql.join(entries.map((entry) => entry.slug))}) and status = 'published' and deleted_at is null`.execute(db as never);
-      return new Map(rows.rows.map((row) => [row.slug, row.id]));
+      return new Map(rows.rows.map((row) => [row.slug, row]));
     })(),
     callCommerceRoute<{ products: { catalogItemId: string; sku: string }[] }>(runtime, pluginId, origin, CATALOG_ROUTE, { op: "list" }),
   ]);
@@ -172,13 +183,13 @@ export async function ensureDemoCatalogThroughCommerce(
   const missing = DEMO_PRODUCTS
     .filter((product) => !skus.has(product.sku.toUpperCase()))
     .map((product) => {
-      const entryId = pages.get(demoPageSlug(product));
-      if (!entryId) throw new Error(`The demo page ${demoPageSlug(product)} is not published, so ${product.sku} has no page to sell from`);
-      return { product, entryId };
+      const page = pages.get(demoPageSlug(product));
+      if (!page) throw new Error(`The demo page ${demoPageSlug(product)} is not published, so ${product.sku} has no page to sell from`);
+      return { product, page };
     });
   // Distinct products own disjoint pages, SKUs, and catalog records, so they can be created concurrently.
   const [createdItems] = await Promise.all([
-    Promise.all(missing.map(({ product, entryId }) => createProduct(runtime, pluginId, origin, product, entryId))),
+    Promise.all(missing.map(({ product, page }) => createProduct(runtime, pluginId, origin, product, page.id, page.image))),
     ensureStorefrontSearchSupport(db as never),
   ]);
   const created: string[] = [];

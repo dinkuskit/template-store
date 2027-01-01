@@ -1,6 +1,7 @@
 ---
 import { AddToCart } from "../guest-cart/ui.ts";
-import { catalogCardAvailability, type PublicCommerceProduct } from "./index.js";
+import { canonicalProductPath, type ProductEntry } from "../store-shell/product-routes.js";
+import { catalogCardAvailability, productImage, type PublicCommerceProduct } from "./index.js";
 import ProductMedia from "./ProductMedia.astro";
 import PriceDisplay from "../store-shell/PriceDisplay.astro";
 import { storeServices } from "../store-host/services.js";
@@ -8,12 +9,12 @@ import { catalogNoticeText } from "../store-shell/checkout-copy.js";
 interface Props {
   products: PublicCommerceProduct[];
   unavailable?: boolean;
-  /** Commerce item id -> published EmDash product page path. */
-  productPaths?: ReadonlyMap<string, string>;
+  /** Commerce item id -> published EmDash product page. */
+  productPages?: ReadonlyMap<string, ProductEntry>;
   /** Installed checkout admission; the footnote stays quiet when checkout works. */
   checkoutAvailable?: boolean;
 }
-const { products, unavailable = false, productPaths = new Map(), checkoutAvailable = false } = Astro.props;
+const { products, unavailable = false, productPages, checkoutAvailable = false } = Astro.props;
 const { demoPlaceholderImage } = storeServices.resolve(Astro.locals);
 const notice = catalogNoticeText({ unavailable, productCount: products.length, checkoutAvailable });
 ---
@@ -21,10 +22,11 @@ const notice = catalogNoticeText({ unavailable, productCount: products.length, c
   <h2 id="commerce-catalog">Shop</h2>
   {unavailable ? <p role="alert">The product catalog is temporarily unavailable.</p> : products.length === 0 ? <p data-commerce-empty>No products are listed yet. Products appear here after they are published with a Regular price.</p> : <div class="shop-grid">
     {products.map(product => {
-      const href = productPaths.get(product.id);
+      const page = productPages?.get(product.id);
+      const href = page && canonicalProductPath(page.slug);
       const availability = catalogCardAvailability(product);
       const body = <>
-      <ProductMedia image={product.image} productId={product.id} fallbackSrc={demoPlaceholderImage(product.sku, href?.split("/").pop())} fallbackAlt={`${product.name} placeholder image`} />
+      <ProductMedia image={productImage(product, page?.image)} productId={product.id} fallbackSrc={demoPlaceholderImage(product.sku, page?.slug)} fallbackAlt={`${product.name} placeholder image`} />
       <div class="shop-card__body">
         <h3>{product.name}</h3>
         <div class="shop-card__facts">

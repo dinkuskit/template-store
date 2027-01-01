@@ -216,7 +216,7 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
     overrides: Record<string, unknown> = {},
   ): Promise<string> {
     const created = await admin.request.post(`/_emdash/api/content/${collection}`, {
-      headers, data: { slug, status: "draft", data: { title, text: "Current published editorial content.", image: "/merch/cap.svg", link: "/products/canvas-cap", ...overrides } },
+      headers, data: { slug, status: "draft", data: { title, text: "Current published editorial content.", image: "/images/products/cap.svg", link: "/products/canvas-cap", ...overrides } },
     });
     expect(created.status(), await created.text()).toBe(201);
     const id = (await created.json()).data.item.id as string;
@@ -264,7 +264,7 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
     await expect(cards.locator("article")).toHaveCount(1);
     await expect(cards.getByRole("link", { name: "First block notice" })).toHaveAttribute("href", "/products/canvas-cap");
     await expect(cards.getByText("Draft block notice", { exact: true })).toHaveCount(0);
-    await expect(cards.locator("img")).toHaveAttribute("src", "/merch/cap.svg");
+    await expect(cards.locator("img")).toHaveAttribute("src", "/images/products/cap.svg");
     await expect(cards.locator('a[href^="javascript:"]')).toHaveCount(0);
     await page.screenshot({ path: resolve(evidence, "public-query-card.png"), fullPage: true, animations: "disabled" });
 

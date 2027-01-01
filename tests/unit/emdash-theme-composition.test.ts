@@ -8,6 +8,7 @@ import { createDialect } from "emdash/db/sqlite";
 import { applySeed, validateSeed } from "emdash/seed";
 import { Kysely, sql } from "kysely";
 import { describe, expect, it } from "vitest";
+import { upgradeStorefrontProductMedia } from "../../starter/src/features/store-shell/product-schema-upgrade.js";
 import {
   evaluatePublicBoundary,
   slashlessRedirectPath,
@@ -205,8 +206,8 @@ describe("EmDash composition primitives & seed contract", () => {
 
       // 5. Unpublished (draft) content stays outside default/anonymous search and suggestions
       await sql`
-        insert into ec_products (id, slug, status, title, description, visual_label, created_at, updated_at)
-        values ('draft-secret-parka', 'draft-secret-parka', 'draft', 'Secret Prototype Parka', 'Unpublished draft item', 'hoodie', datetime('now'), datetime('now'))
+        insert into ec_products (id, slug, status, title, description, created_at, updated_at)
+        values ('draft-secret-parka', 'draft-secret-parka', 'draft', 'Secret Prototype Parka', 'Unpublished draft item', datetime('now'), datetime('now'))
       `.execute(db);
       await sql`
         insert into ec_pages (id, slug, status, title, created_at, updated_at)
@@ -242,6 +243,8 @@ describe("EmDash composition primitives & seed contract", () => {
       await sql`update ec_categories set title = 'Caps & Hats' where slug = 'hats'`.execute(db);
 
       const currentSeed = JSON.parse(readFileSync(resolve("starter/seed/seed.json"), "utf8"));
+      // EmDash validates even skipped content against the installed fields.
+      await upgradeStorefrontProductMedia(db);
       await applySeed(db as never, currentSeed, {
         includeContent: true,
         onConflict: "skip",
@@ -311,6 +314,8 @@ describe("EmDash composition primitives & seed contract", () => {
         setupDb,
       );
       const currentSeed = JSON.parse(readFileSync(resolve("starter/seed/seed.json"), "utf8"));
+      // EmDash validates even skipped content against the installed fields.
+      await upgradeStorefrontProductMedia(setupDb);
       await applySeed(setupDb as never, currentSeed, {
         includeContent: true,
         onConflict: "skip",
@@ -407,10 +412,9 @@ describe("EmDash composition primitives & seed contract", () => {
         skipMediaDownload: true,
       });
       await sql`update ec_products set description = 'Owner wording' where slug = 'everyday-tee'`.execute(setupDb);
-      // Step 005 takes the Commerce product box off (template-no-commerce-box-20261029): the seed's demonstration
-      // ids name no Commerce product, so no page needs it. Every other saved value stays.
+      // Steps 005 and 011 remove the old Commerce link and art fields. Every other saved value stays.
       columns = (await sql<{ name: string }>`select name from pragma_table_info('ec_products')`.execute(setupDb)).rows
-        .filter((row) => row.name !== "commerce_item_id")
+        .filter((row) => row.name !== "commerce_item_id" && row.name !== "visual_label")
         .map((row) => `"${row.name}"`)
         .join(", ");
       before = (await products(setupDb, columns)).rows;
@@ -428,7 +432,7 @@ describe("EmDash composition primitives & seed contract", () => {
         const fields = (await sql<{ slug: string; required: number }>`
           select f.slug, f.required from _emdash_fields f join _emdash_collections c on c.id = f.collection_id
           where c.slug = 'products'`.execute(verifyDb)).rows;
-        expect(fields.find((field) => field.slug === "visual_label")?.required).toBe(0);
+        expect(fields.map((field) => field.slug)).not.toContain("visual_label");
         expect(fields.map((field) => field.slug)).toEqual(expect.arrayContaining(["summary", "details", "product_category"]));
         expect(fields.map((field) => field.slug)).not.toContain("commerce_item_id");
         const blockTypes = (await sql<{ slug: string }>`

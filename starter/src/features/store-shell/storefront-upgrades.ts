@@ -1,5 +1,5 @@
 import { OptionsRepository, invalidateSchemaObjectCache } from "emdash";
-import { ensureStorefrontCategoryProducts, ensureStorefrontCollectionSeo, ensureStorefrontHomepageSectionBlocks, ensureStorefrontPageAddresses, ensureStorefrontProductCategory, ensureStorefrontProductFields, ensureStorefrontStoreFolder, removeStorefrontCommerceBox } from "./product-schema-upgrade.ts";
+import { ensureStorefrontCategoryProducts, ensureStorefrontCollectionSeo, ensureStorefrontHomepageSectionBlocks, ensureStorefrontPageAddresses, ensureStorefrontProductCategory, ensureStorefrontProductFields, ensureStorefrontStoreFolder, removeStorefrontCommerceBox, upgradeStorefrontProductMedia } from "./product-schema-upgrade.ts";
 import { ensureStorefrontSearchSupport } from "./search-upgrade.ts";
 import { startUndecidedStoreInStaging } from "../site-visibility/index.ts";
 
@@ -14,9 +14,8 @@ export interface StorefrontUpgrade {
 /**
  * The schema changes newer templates make to a store set up from an older seed,
  * oldest first, the way EmDash lists its own migrations. Each step only adds or
- * relaxes, keeps owner edits and is safe to run twice. The one exception is
- * 005, which removes the Commerce product field the store no longer reads
- * (template-drop-older-store-box-20261101). 007 sets no schema: it starts a store
+ * relaxes, keeps owner edits and is safe to run twice. Steps 005 and 011 remove
+ * retired fields for the Commerce link and apparel artwork. 007 sets no schema: it starts a store
  * that never chose staging or Live in staging (template-site-visibility-20261122).
  * A template change to the schema in
  * seed/seed.json adds its step here in the same change; a step's name never
@@ -33,6 +32,7 @@ export const STOREFRONT_UPGRADES: readonly StorefrontUpgrade[] = [
   { name: "008_product_category", run: ensureStorefrontProductCategory },
   { name: "009_collection_seo", run: ensureStorefrontCollectionSeo },
   { name: "010_homepage_section_blocks", run: ensureStorefrontHomepageSectionBlocks },
+  { name: "011_product_media", run: upgradeStorefrontProductMedia },
 ];
 
 function recordedNames(value: unknown): string[] {

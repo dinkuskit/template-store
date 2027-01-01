@@ -29,7 +29,7 @@ test("products are visible in the canonical category catalog", async ({ page, re
   await expect(page.locator("[data-merch-item=dinkus-template-unpriced-product]")).toHaveCount(0);
   await expect(page.locator("[data-merch-item=everyday-tee]")).toHaveAttribute("data-merch-source", "managed");
   await expect(page.locator("[data-merch-item=canvas-cap]")).toHaveAttribute("data-merch-source", "unmanaged");
-  const illustrations = page.locator("[data-merch-catalog] .merch-card__visual img");
+  const illustrations = page.locator("[data-merch-catalog] img[data-commerce-image][data-placeholder=false]");
   await expect(illustrations).toHaveCount(5);
   for (const image of await illustrations.all()) {
     await image.scrollIntoViewIfNeeded();

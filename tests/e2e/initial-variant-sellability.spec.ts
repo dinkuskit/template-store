@@ -17,7 +17,7 @@ for (const javaScriptEnabled of [false, true]) {
 
     const sku = `COLD-${testInfo.project.name}-${javaScriptEnabled ? "JS" : "PLAIN"}`.toUpperCase();
     const slug = sku.toLowerCase();
-    const created = await request.post("/_emdash/api/content/products", { headers, data: { slug, data: { title: "Option tee", visual_label: "Tee" } } });
+    const created = await request.post("/_emdash/api/content/products", { headers, data: { slug, data: { title: "Option tee" } } });
     expect(created.ok(), await created.text()).toBe(true);
     const entry = (await created.json()).data;
     const pageId: string = (entry.item ?? entry).id;
