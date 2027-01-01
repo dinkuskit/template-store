@@ -76,9 +76,15 @@ for (const javaScriptEnabled of [false, true]) {
           await expect(shopper.locator("[data-product-price] [data-rough-callout]")).toBeAttached();
           await shopper.getByRole("radio", { name: label, exact: true }).check();
         } else {
-          await shopper.locator("[data-product-options-fallback] select").selectOption(id);
-          await shopper.locator("[data-product-options-fallback] button").click();
-          await expect(shopper).toHaveURL(new RegExp(`[?&]variant=${id}$`, "u"));
+          const picker = shopper.locator("[data-product-options-fallback]");
+          await expect(picker).toContainText(id === small ? "Selected: XL" : "Selected: Small");
+          await picker.locator("summary").press("Enter");
+          const option = picker.getByRole("link", { name: new RegExp(`^${label} `, "u") });
+          await expect(option).toContainText(amount);
+          await option.press("Enter");
+          await expect(shopper).toHaveURL(new RegExp(`[?&]variant=${id}#product-option$`, "u"));
+          await expect(picker).toContainText(`Selected: ${label}`);
+          await expect(shopper.locator("[data-add-to-cart]")).toHaveAttribute("data-add-to-cart", id);
         }
         await expect(shopper.locator("[data-product-status]")).toHaveText(status);
         await expect(shopper.locator("[data-variant-price]")).toHaveText(amount);
@@ -95,6 +101,11 @@ for (const javaScriptEnabled of [false, true]) {
         if (javaScriptEnabled) {
           await shopper.getByRole("radio", { name: "XL (sold out)", exact: true }).check();
         } else {
+          // Back must show what Add will submit, even before switching between two buyable sizes.
+          await shopper.goBack();
+          await expect(shopper.locator("[data-product-options-fallback]")).toContainText(`Selected: ${label}`);
+          await expect(shopper.locator("[data-variant-choice]:checked")).toHaveValue(label);
+          if (id === small) continue;
           await shopper.goto(`/variants/${xl}`);
         }
         await expect(shopper.locator("[data-add-to-cart]")).toBeDisabled();
