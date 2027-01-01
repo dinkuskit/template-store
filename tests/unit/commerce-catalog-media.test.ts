@@ -35,6 +35,17 @@ describe("commerce catalog image presentation", () => {
     expect(commerceImageSrcset("/photos/hat.png", null, "https://shop.example.test")).toContain("w=1200");
   });
 
+  it("serves Media Library SVGs without asking Astro to rasterize them", async () => {
+    const resolved = await resolveCommerceImage(image, {
+      origin: "https://shop.example.test",
+      async getMedia() {
+        return { mimeType: "image/svg+xml", storageKey: "01HAT.svg", status: "ready" };
+      },
+    });
+    expect(resolved?.src).toBe("/_emdash/api/media/file/01HAT.svg");
+    expect(resolved?.srcset).toBeUndefined();
+  });
+
   it("uses a placeholder instead of an unsafe or unreadable file", async () => {
     const resolver = {
       origin: "https://shop.example.test",

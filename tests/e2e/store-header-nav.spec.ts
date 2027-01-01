@@ -183,7 +183,6 @@ test("the seeded main menu leads from every store page to the shop and its categ
       data: {
         title: "Lifecycle Waxed Coat",
         description: "Published then unpublished search verification item",
-        visual_label: "hoodie",
       },
     },
   });
@@ -262,7 +261,6 @@ test("the seeded main menu leads from every store page to the shop and its categ
       data: {
         title: "Orphaned Catalog Jacket",
         description: "Published CMS entry whose linked Commerce product left the catalog",
-        visual_label: "hoodie",
       },
     },
   });

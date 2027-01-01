@@ -29,7 +29,6 @@ const merchEntries = [
       categories: ["tees"],
       commerce_item_id: "dinkus-template-managed-product",
       description: "Soft tee",
-      visual_label: "TEE",
     },
   },
   {
@@ -39,7 +38,6 @@ const merchEntries = [
       categories: ["hats"],
       commerce_item_id: "dinkus-template-unmanaged-product",
       description: "Simple cap",
-      visual_label: "CAP",
     },
   },
   {
@@ -49,7 +47,6 @@ const merchEntries = [
       categories: ["tees"],
       commerce_item_id: "preview",
       description: "Preview",
-      visual_label: "TEE",
     },
   },
 ] as const;

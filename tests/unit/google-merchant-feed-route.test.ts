@@ -80,7 +80,7 @@ describe("/feeds/google-merchant.xml", () => {
     siteSettings.mockReset().mockResolvedValue({ title: "Creek Outfitters", tagline: "Goods for field and studio." });
     vi.mocked(getEmDashCollection).mockImplementation(async (name: string) => ({
       entries: name === "products"
-        ? [{ id: "hat", data: { title: "Hat", description: "A hat", visual_label: "CAP", id: "01HAT", categories: ["tees"] } }]
+        ? [{ id: "hat", data: { title: "Hat", description: "A hat", id: "01HAT", categories: ["tees"] } }]
         : [{ id: "tees", data: { title: "Tees", description: "Layers" } }],
     }) as never);
   });

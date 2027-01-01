@@ -23,6 +23,7 @@ const FILES = new Set([
   "wrangler.jsonc", "seed/seed.json",
 ]);
 const FOLDERS = [
+  /^seed\/merch\/[\w-]+\.svg$/u,
   /^docs\/[\w-]+\.md$/u,
   /^public\/(?:[\w-]+\/)*[\w.-]+\.(?:svg|png|jpe?g|webp|avif|ico|woff2?|txt)$/u,
   /^scripts\/(?:lib\/)?[\w-]+\.(?:mjs|ts|sh)$/u,

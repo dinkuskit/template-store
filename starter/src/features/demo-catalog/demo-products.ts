@@ -14,14 +14,12 @@ export function demoProductKind(product: Pick<DemoProductSeed, "sku" | "variant"
   return product.variant ? kind.replace(/-[a-z]+$/u, "") : kind;
 }
 
-const VISUAL: Record<string, string> = { shirt: "TEE", cap: "CAP", hoodie: "HOODIE" };
-
 /**
  * Local placeholder image for a seeded demo product, or null otherwise.
  * The SKU alone is not proof: the product must also be linked to the seeded
  * `demo-<kind>` EmDash entry, so a merchant item reusing a demo SKU gets none.
  * Served under `/images/products/*.svg` so static placeholder assets never
- * collide with the `/products/[id]` route or the `/merch/*.svg` illustrations.
+ * collide with the `/products/[id]` route.
  */
 export function demoPlaceholderImage(sku: string, entryId: string | null | undefined): string | null {
   const product = DEMO_PRODUCTS.find((candidate) => candidate.sku === sku.toUpperCase());
@@ -48,7 +46,7 @@ export function buildDemoProductEntries(links: readonly DemoCatalogLink[]) {
       title: product.name,
       categories: [],
       description: product.description,
-      visual_label: VISUAL[demoProductKind(product)] ?? "TEE",
+      image: { $media: { file: `${demoProductKind(product)}.svg`, alt: product.name } },
     },
   }));
 }

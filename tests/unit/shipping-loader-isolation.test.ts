@@ -7,7 +7,6 @@ const merchEntries = [
       title: "Boxy Tee",
       category: "Tees",
       description: "Preview",
-      visual_label: "TEE",
     },
   },
 ] as const;

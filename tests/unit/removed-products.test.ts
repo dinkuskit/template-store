@@ -19,8 +19,8 @@ describe("products whose Commerce product left the catalog", () => {
 
   it("leave their category", () => {
     const groups = buildMerchCollections([
-      { id: "journey-hat", data: { title: "Journey hat", categories: ["hats"], commerce_item_id: "cat_journey_hat", visual_label: "cap" } },
-      { id: "canvas-cap", data: { title: "Canvas cap", categories: ["hats"], commerce_item_id: "cat_canvas_cap", visual_label: "cap" } },
+      { id: "journey-hat", data: { title: "Journey hat", categories: ["hats"], commerce_item_id: "cat_journey_hat" } },
+      { id: "canvas-cap", data: { title: "Canvas cap", categories: ["hats"], commerce_item_id: "cat_canvas_cap" } },
     ], [{ id: "hats", data: { title: "Hats" } }]);
     const shown = withoutRemovedProducts(groups, new Set(["journey-hat"]));
     expect(shown.find((group) => group.slug === "hats")?.items.map((item) => item.id)).toEqual(["canvas-cap"]);

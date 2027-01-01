@@ -128,7 +128,7 @@ test("static mode fails when a seed.json product is missing a media mapping or a
       content: {
         products: [
           { id: "missing-all", slug: "missing-all", data: { title: "Missing Media" } },
-          { id: "missing-visual", slug: "missing-visual", data: { title: "Missing Visual", visual_label: "JACKET" } },
+          { id: "missing-visual", slug: "missing-visual", data: { title: "Missing Visual", image: { $media: { file: "merch/jacket.svg" } } } },
           { id: "unknown-media-id", slug: "unknown-media-id", data: { title: "Bad Ref", image: "med-does-not-exist" } },
         ],
       },
@@ -140,7 +140,7 @@ test("static mode fails when a seed.json product is missing a media mapping or a
     const result = await verifyStaticMediaMapping({ rootDir: fixture.rootDir });
     assert.equal(result.ok, false);
     assert.ok(result.failures.some((msg) => msg.includes('"missing-all"') && msg.includes("missing an explicit media asset")));
-    assert.ok(result.failures.some((msg) => msg.includes('"missing-visual"') && msg.includes("starter/public/merch/jacket.svg")));
+    assert.ok(result.failures.some((msg) => msg.includes('"missing-visual"') && msg.includes("merch/jacket.svg")));
     assert.ok(result.failures.some((msg) => msg.includes('"unknown-media-id"') && msg.includes("med-does-not-exist")));
   } finally {
     fixture.cleanup();
@@ -149,14 +149,14 @@ test("static mode fails when a seed.json product is missing a media mapping or a
 
 test("static mode rejects unmatched seed media IDs when seed.media is absent and rejects non-.svg extension substitutes", async () => {
   const fixture = makeTempFixture({
-    "starter/public/merch/tee.png": "png-bytes-not-svg",
+    "starter/seed/merch/tee.png": "png-bytes-not-svg",
     "starter/public/images/products/shirt.png": "png-bytes-not-svg",
     "starter/seed/seed.json": {
       version: "1",
       content: {
         products: [
           { id: "orphan-ref", slug: "orphan-ref", data: { title: "Orphan Ref", image: "med-does-not-exist" } },
-          { id: "png-only-merch", slug: "png-only-merch", data: { title: "PNG Only", visual_label: "TEE" } },
+          { id: "png-only-merch", slug: "png-only-merch", data: { title: "PNG Only", image: { $media: { file: "merch/tee.svg" } } } },
         ],
       },
     },
@@ -173,7 +173,7 @@ test("static mode rejects unmatched seed media IDs when seed.media is absent and
       ),
     );
     assert.ok(
-      result.failures.some((msg) => msg.includes('"png-only-merch"') && msg.includes("starter/public/merch/tee.svg")),
+      result.failures.some((msg) => msg.includes('"png-only-merch"') && msg.includes("merch/tee.svg")),
     );
     assert.ok(
       result.failures.some((msg) => msg.includes("DEMO-HOSTED-SHIRT") && msg.includes("starter/public/images/products/shirt.svg")),
@@ -190,7 +190,7 @@ test("static mode fails when a demo-seed-policy product lacks its media asset", 
     "starter/seed/seed.json": {
       version: "1",
       content: {
-        products: [{ id: "tee", slug: "tee", data: { title: "Tee", visual_label: "TEE" } }],
+        products: [{ id: "tee", slug: "tee", data: { title: "Tee", image: "/merch/tee.svg" } }],
       },
     },
     "starter/src/features/demo-catalog/demo-seed-policy.ts": `
@@ -219,7 +219,7 @@ test("static mode rejects unguarded /images/ usage, bypassed ProductMedia, undef
     "starter/seed/seed.json": {
       version: "1",
       content: {
-        products: [{ id: "tee", slug: "tee", data: { title: "Tee", visual_label: "TEE" } }],
+        products: [{ id: "tee", slug: "tee", data: { title: "Tee", image: "/merch/tee.svg" } }],
       },
     },
     "starter/src/features/demo-placeholder.ts": `

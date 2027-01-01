@@ -18,7 +18,11 @@ describe("demo EmDash product entries", () => {
     const entries = buildDemoProductEntries(links);
     expect(entries).toHaveLength(DEMO_PRODUCTS.length);
     expect(entries.every((entry) => entry.status === "published")).toBe(true);
-    expect(entries.every((entry) => !("commerce_item_id" in entry.data))).toBe(true);
+    for (const entry of entries) {
+      expect(entry.data).not.toHaveProperty("commerce_item_id");
+      expect(entry.data).not.toHaveProperty("visual_label");
+      expect(entry.data.image.$media).toEqual({ file: `${entry.slug.slice(5)}.svg`, alt: entry.data.title });
+    }
     expect(demoProductPages(links).find((page) => page.slug === "demo-hoodie")?.catalogItemId).toBe("item-3");
     // Commerce holds each page's link once the seed records its sale (template-no-commerce-box-20261029).
     const pages = entries.map((entry) => ({ ...entry, data: { ...entry.data, id: `ulid-${entry.id}` } }));

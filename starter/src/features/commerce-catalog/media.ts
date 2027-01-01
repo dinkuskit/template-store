@@ -36,8 +36,8 @@ export interface CommerceMediaFile {
 
 export interface ResolvedCommerceImage extends PublicCommerceImage {
   src: string;
-  srcset: string;
-  sizes: string;
+  srcset?: string;
+  sizes?: string;
 }
 
 export interface CommerceImageResolver {
@@ -205,7 +205,10 @@ export async function resolveCommerceImage(
     height: image.height,
     placeholder: image.placeholder,
     src,
-    srcset: commerceImageSrcset(src, image.width, resolver.origin),
-    sizes: COMMERCE_IMAGE_SIZES,
+    // SVGs scale natively. Astro disables raster transforms for them by default.
+    ...(item.mimeType === "image/svg+xml" ? {} : {
+      srcset: commerceImageSrcset(src, image.width, resolver.origin),
+      sizes: COMMERCE_IMAGE_SIZES,
+    }),
   };
 }
