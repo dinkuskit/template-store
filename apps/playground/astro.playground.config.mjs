@@ -44,7 +44,7 @@ export default defineConfig({
     emdash({
       database: playgroundDatabase({ binding: "PLAYGROUND_DB" }),
       storage: {
-        entrypoint: "@emdash-cms/cloudflare/db/playground",
+        entrypoint: fileURLToPath(new URL("./src/features/playground/storage.ts", import.meta.url)),
         config: {},
       },
       // EmDash creates one SQLite-backed DO and anonymous admin per visitor.

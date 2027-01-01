@@ -21,7 +21,7 @@ const REPOSITORY = resolve(STARTER_DIR, "..");
 export const STARTER_SLOTS = Object.freeze(["src/features/store-shell/DemoGuide.astro"]);
 
 const PAGE_EXTENSIONS = new Set([".astro", ".ts", ".js", ".mjs", ".md", ".mdx", ".html"]);
-const CONTENT_TYPES = Object.freeze({ ".pdf": "application/pdf", ".svg": "image/svg+xml", ".png": "image/png", ".txt": "text/plain; charset=utf-8" });
+const CONTENT_TYPES = Object.freeze({ ".pdf": "application/pdf", ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp", ".txt": "text/plain; charset=utf-8" });
 
 function filesUnder(dir) {
   if (!existsSync(dir)) return [];

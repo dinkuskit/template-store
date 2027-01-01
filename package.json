@@ -70,6 +70,7 @@
     "verify:media-mapping": "node scripts/verify-media-mapping.mjs",
     "verify:playground-config": "node scripts/verify-playground-config.mjs",
     "verify:playground-http": "pnpm prepare:sources && node scripts/verify-playground-checkout-http.mjs",
+    "verify:playground-media": "pnpm prepare:sources && node scripts/verify-playground-media-e2e.mjs",
     "verify:playground-cutover": "pnpm prepare:sources && node scripts/verify-playground-store-cutover.mjs",
     "search:upgrade": "cd starter && node scripts/upgrade-storefront-search.ts",
     "verify:quick": "bin/verify-web quick",

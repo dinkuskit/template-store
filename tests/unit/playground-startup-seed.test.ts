@@ -47,6 +47,7 @@ interface FakeProductState {
   name: string;
   revision: number;
   onSale: boolean;
+  image: string | null;
   members: FakeVariantMember[];
   prices: Map<string, { regular: string; sale: string; stockStatus: string }>;
 }
@@ -137,6 +138,7 @@ function createFakeCommerceRuntime(
             name: String(body.name),
             revision: 0,
             onSale: false,
+            image: null,
             members: [{ catalogItemId, sku, selections: [] }],
             prices: new Map(),
           };
@@ -220,6 +222,33 @@ function createFakeCommerceRuntime(
           stockStatus: String(body.stockStatus ?? "in-stock"),
         });
         return { success: true, data: { saved: true } };
+      }
+
+      if (path === "catalog" && op === "get") {
+        const catalogItemId = String(body.catalogItemId);
+        const state = itemToProduct.get(catalogItemId);
+        if (!state) return { success: false, error: { code: "NOT_FOUND", message: catalogItemId } };
+        return {
+          success: true,
+          data: {
+            product: { id: state.catalogItemId, sku: state.sku },
+            media: {
+              catalogItemId: state.catalogItemId,
+              image: state.image ? { mediaId: state.image } : null,
+              gallery: [],
+            },
+          },
+        };
+      }
+
+      if (path === "catalog" && op === "media") {
+        const catalogItemId = String(body.catalogItemId);
+        const state = itemToProduct.get(catalogItemId);
+        if (!state) return { success: false, error: { code: "NOT_FOUND", message: catalogItemId } };
+        if (body.image !== undefined) {
+          state.image = typeof body.image === "string" && body.image ? body.image : null;
+        }
+        return { success: true, data: { changed: true } };
       }
 
       if (path === "catalog-items/set-on-sale") {
@@ -309,11 +338,12 @@ describe("playground startup seeding (D1a)", () => {
     // Variant option revisions were applied strictly in order (option 0 undefined -> option 1 revision 1).
     expect(fake.optionRevisionsBySku.get("DEMO-HOSTED-HOODIE-S")).toEqual([undefined, 1]);
 
-    // Every product is on sale, and every SKU (including all 6 hoodie variants) got exact prices & availability.
+    // Every product is on sale, has its deterministic Media Library image linked, and every SKU (including all 6 hoodie variants) got exact prices & availability.
     for (const product of DEMO_PRODUCTS) {
       const state = fake.products.get(product.sku.toUpperCase());
       expect(state).toBeDefined();
       expect(state!.onSale).toBe(true);
+      expect(state!.image).toBeTruthy();
       const expectedSkus = product.variant
         ? product.variant.members.map((member) => member.sku)
         : [product.sku];
