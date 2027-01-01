@@ -331,6 +331,12 @@ const siteTitle = await loadStoreSiteTitle();
     if (addStatus) {
       addStatus.textContent = "";
     }
+    const nextUrl = new URL(location.href);
+    if (view.member) nextUrl.searchParams.set("variant", view.member.id);
+    else nextUrl.searchParams.delete("variant");
+    if (nextUrl.href !== location.href) {
+      try { history.replaceState(history.state, "", nextUrl); } catch {}
+    }
   }
   // Back can restore radios without a change event, even after pageshow.
   // Leave the Add confirmation alone if the displayed choice still matches.

@@ -1,14 +1,18 @@
 {
+  "claimed_files": [
+    "starter/src/pages/products/[id].astro",
+    "tests/e2e/product-stock-status.spec.ts"
+  ],
   "closeout": null,
   "created_at": "2026-10-08T19:35:31+00:00",
   "current_focus": {
     "cadence": "sequential",
     "confirmed": true,
-    "confirmed_at": "2026-11-25T04:50:32+00:00",
-    "domain": "agent catalog feed listing",
-    "started_at": "2026-11-25T04:50:32+00:00",
+    "confirmed_at": "2027-01-01T16:21:17+00:00",
+    "domain": "product page variant URL sync",
+    "started_at": "2027-01-01T16:21:16+00:00",
     "status": "confirmed",
-    "summary": "The owner agreed the five standard category decisions on 24 Nov 2026 and said to build them."
+    "summary": "Implement 5-line inline history.replaceState variant URL sync in starter/src/pages/products/[id].astro inside update(), with E2E tests covering bare/stale initial loads, UTM/hash/history.state preservation, constant history.length, unmatched-combo variant deletion, Back/cart round-trip, and replaceState throw resilience."
   },
   "decisions": [
     {
@@ -7282,6 +7286,91 @@
       "superseded_by": null,
       "updated_at": "2026-11-25T04:50:33+00:00",
       "verification_ref": null
+    },
+    {
+      "baseline_ref": null,
+      "candidate_refs": [],
+      "choice": "Adopt Option A (unanimous 3/3 Tier-0 Roundtable Converge 20270101-160217-7cc5): inside update() in starter/src/pages/products/[id].astro (after DOM price, SKU, stock, button, and JSON-LD updates, keeping #428 bind + pageshow syncChoice), build new URL(location.href), set searchParams variant to view.member.id when matched or delete variant when unmatched, preserve all other query params, hash, and history.state, and call history.replaceState(history.state, '', nextUrl) inside try/catch only when nextUrl.href !== location.href. Leave unmodified initial loads (bare, valid, or stale ?variant=) untouched, keep <link rel=canonical> on base /products/<slug>, keep shared edge caching restricted to url.search === '', and keep SSR HTTP 200 fallback and WebMCP show_variant 404 unchanged.",
+      "context_ref": null,
+      "created_at": "2027-01-01T16:21:16+00:00",
+      "deferred_reason": null,
+      "delivery_ref": null,
+      "dependencies": [
+        "template-cart-size-picker-20261113"
+      ],
+      "domain": "product page variant URL sync",
+      "gate_evaluation": {
+        "confidence": 0.77,
+        "decision_type": "durable",
+        "declared_scope": "durable",
+        "model": "jev-1.13.0",
+        "overlock_risk": "bundled_extra_invariants",
+        "passed": true,
+        "provider": "jev",
+        "reason": "Gatekeeper (jev:jev-1.13.0) verified scope=durable (type=durable, risk=bundled_extra_invariants).",
+        "recommended_scope": "durable",
+        "scope_faithful_probability": 0.74
+      },
+      "history": [
+        {
+          "at": "2027-01-01T16:21:16+00:00",
+          "choice": "Adopt Option A (unanimous 3/3 Tier-0 Roundtable Converge 20270101-160217-7cc5): inside update() in starter/src/pages/products/[id].astro (after DOM price, SKU, stock, button, and JSON-LD updates, keeping #428 bind + pageshow syncChoice), build new URL(location.href), set searchParams variant to view.member.id when matched or delete variant when unmatched, preserve all other query params, hash, and history.state, and call history.replaceState(history.state, '', nextUrl) inside try/catch only when nextUrl.href !== location.href. Leave unmodified initial loads (bare, valid, or stale ?variant=) untouched, keep <link rel=canonical> on base /products/<slug>, keep shared edge caching restricted to url.search === '', and keep SSR HTTP 200 fallback and WebMCP show_variant 404 unchanged.",
+          "from": "proposed",
+          "implementation_ref": null,
+          "note": "user accepted the scoped decision",
+          "repair_required": false,
+          "review_classifications": [],
+          "review_ref": null,
+          "review_result": null,
+          "review_source_identity": null,
+          "to": "locked",
+          "verification_ref": null
+        },
+        {
+          "at": "2027-01-01T16:28:05+00:00",
+          "choice": "Adopt Option A (unanimous 3/3 Tier-0 Roundtable Converge 20270101-160217-7cc5): inside update() in starter/src/pages/products/[id].astro (after DOM price, SKU, stock, button, and JSON-LD updates, keeping #428 bind + pageshow syncChoice), build new URL(location.href), set searchParams variant to view.member.id when matched or delete variant when unmatched, preserve all other query params, hash, and history.state, and call history.replaceState(history.state, '', nextUrl) inside try/catch only when nextUrl.href !== location.href. Leave unmodified initial loads (bare, valid, or stale ?variant=) untouched, keep <link rel=canonical> on base /products/<slug>, keep shared edge caching restricted to url.search === '', and keep SSR HTTP 200 fallback and WebMCP show_variant 404 unchanged.",
+          "from": "locked",
+          "implementation_ref": null,
+          "note": "bounded implementation recorded",
+          "repair_required": false,
+          "review_classifications": [],
+          "review_ref": null,
+          "review_result": null,
+          "review_source_identity": null,
+          "to": "implemented",
+          "verification_ref": null
+        },
+        {
+          "at": "2027-01-01T16:28:05+00:00",
+          "choice": "Adopt Option A (unanimous 3/3 Tier-0 Roundtable Converge 20270101-160217-7cc5): inside update() in starter/src/pages/products/[id].astro (after DOM price, SKU, stock, button, and JSON-LD updates, keeping #428 bind + pageshow syncChoice), build new URL(location.href), set searchParams variant to view.member.id when matched or delete variant when unmatched, preserve all other query params, hash, and history.state, and call history.replaceState(history.state, '', nextUrl) inside try/catch only when nextUrl.href !== location.href. Leave unmodified initial loads (bare, valid, or stale ?variant=) untouched, keep <link rel=canonical> on base /products/<slug>, keep shared edge caching restricted to url.search === '', and keep SSR HTTP 200 fallback and WebMCP show_variant 404 unchanged.",
+          "from": "implemented",
+          "implementation_ref": "file:starter/src/pages/products/[id].astro",
+          "note": "verification recorded in cumulative context",
+          "repair_required": false,
+          "review_classifications": [],
+          "review_ref": null,
+          "review_result": null,
+          "review_source_identity": null,
+          "to": "verified",
+          "verification_ref": null
+        }
+      ],
+      "id": "template-variant-url-sync-20270101",
+      "implementation_ref": "file:starter/src/pages/products/[id].astro",
+      "question": "How should interactive product variant selections update the browser URL bar on top of SSR ?variant=<id> and #428 Back reconciliation?",
+      "rationale": "Gives Shopify Dawn-style shareable and reloadable variant URLs without Back-trapping history entries, stays well inside the ~2.6 KiB starter size budget (~150 B), preserves UTMs/hash/history.state, guards against Safari throttling and sandboxed iframe SecurityErrors, and complements #428 pageshow reconciliation.",
+      "repair_required": false,
+      "review_classifications": [],
+      "review_history": [],
+      "review_ref": null,
+      "review_result": null,
+      "review_source_identity": null,
+      "revisit_when": null,
+      "scope": "durable",
+      "status": "verified",
+      "superseded_by": null,
+      "updated_at": "2027-01-01T16:28:05+00:00",
+      "verification_ref": "test:tests/e2e/product-stock-status.spec.ts"
     }
   ],
   "last_activation": {
@@ -7304,5 +7393,5 @@
   "status": "active",
   "title": "Reconcile current main into PR43 checkout repair",
   "track_id": "gt-join-2082043c036aa939e706c9c093908348",
-  "updated_at": "2026-11-25T04:50:33+00:00"
+  "updated_at": "2027-01-01T16:28:05+00:00"
 }

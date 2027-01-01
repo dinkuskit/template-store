@@ -109,7 +109,16 @@ test("clicking a home card lands on its product page with a Commerce price", asy
   await expectSelectedMetadata("60.00", "OutOfStock");
   await expect(page.locator("[data-add-to-cart]")).toBeDisabled();
   await page.getByLabel("Medium").check();
+  await expect(page.locator("[data-variant-price]")).toHaveText("$60.00");
+  const mediumId = await page.locator("[data-add-to-cart]").getAttribute("data-add-to-cart");
+  await expect.poll(() => new URL(page.url()).searchParams.get("variant")).toBe(mediumId);
   await page.reload();
+  await expect(page.getByLabel("Black")).toBeChecked();
+  await expect(page.getByLabel("Medium")).toBeChecked();
+  expect(new URL(page.url()).searchParams.get("variant")).toBe(mediumId);
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", hoodieCanonical ?? "");
+  expect(JSON.parse(await page.locator('script[type="application/ld+json"]').textContent() ?? "")).toEqual(hoodieAfterChange);
+  await page.goto("/products/demo-hoodie");
   await expect(page.getByLabel("Black")).toBeChecked();
   await expect(page.getByLabel("Small")).toBeChecked();
   expect(JSON.parse(await page.locator('script[type="application/ld+json"]').textContent() ?? "")).toEqual(hoodieJsonLd);
