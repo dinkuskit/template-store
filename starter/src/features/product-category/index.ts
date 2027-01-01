@@ -7,6 +7,8 @@
  * (template-product-category-feeds-20261124).
  */
 
+import type { ProductStandardCategory } from "@dinkuskit/commerce/features/feeds";
+
 /** The products field that holds a product's standard category. */
 export const PRODUCT_CATEGORY_FIELD = "product_category";
 /** The taxonomy release this template pins; a newer one is a named upgrade step. */
@@ -15,17 +17,9 @@ export const PRODUCT_TAXONOMY_VERSION = "2026-11";
 const ID = /^[a-z]{2}(-\d{1,4}){0,10}$/;
 const GID = "gid://shopify/TaxonomyCategory/";
 
-export interface StandardCategory {
-  readonly taxonomy: "shopify";
-  readonly version: string;
-  /** Bare Shopify id, such as "aa-1-13-8". */
-  readonly id: string;
-  /** The category's own name, such as "Hats". */
-  readonly name: string;
+export interface StandardCategory extends ProductStandardCategory {
   /** Ancestors and the category joined with " > ", as Shopify writes it. */
   readonly fullName: string;
-  /** Google product category id from Shopify's own mapping; absent when Shopify maps none. */
-  readonly googleId?: string;
 }
 
 interface TaxonomyTable {

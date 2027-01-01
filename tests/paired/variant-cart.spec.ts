@@ -38,7 +38,7 @@ test("a shopper's chosen Size checks out at that Size's price, and a sold-out Si
   // Desktop and phone runs share one store, so each sells its own hoodie.
   const sku = testInfo.project.name === "phone" ? "SIZED-HOODIE-PHONE" : "SIZED-HOODIE";
   const slug = sku.toLowerCase();
-  const created = (await (await request.post("/_emdash/api/content/products", { headers, data: { slug, data: { title: "Sized hoodie", visual_label: "Hoodie" } } })).json()).data;
+  const created = (await (await request.post("/_emdash/api/content/products", { headers, data: { slug, data: { title: "Sized hoodie" } } })).json()).data;
   const pageId: string = (created.item ?? created).id;
   try {
     // The owner's steps, through the private catalog route the CLI and agents use: a product, a Size choice
@@ -157,7 +157,7 @@ test("a digital choice checks out with no delivery address, and a physical one a
   };
   const sku = testInfo.project.name === "phone" ? "GROW-GUIDE-PHONE" : "GROW-GUIDE";
   const slug = sku.toLowerCase();
-  const created = (await (await request.post("/_emdash/api/content/products", { headers, data: { slug, data: { title: "Grow guide", visual_label: "Guide" } } })).json()).data;
+  const created = (await (await request.post("/_emdash/api/content/products", { headers, data: { slug, data: { title: "Grow guide" } } })).json()).data;
   const pageId: string = (created.item ?? created).id;
   try {
     // Print is the product itself (physical); PDF is a digital version of it.

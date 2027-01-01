@@ -99,6 +99,7 @@ test("home links to the demo mug", async () => {
 test("two mugs reach checkout and another shopper's cart stays empty", async () => {
   const product = await until(PRODUCT, html => html.includes('action="/cart/add"'), "missing add-to-cart form");
   assert.ok(/<h1[^>]*>[^<]*Mug/.test(product), "The mug page needs a product heading");
+  assert.match(product, /<img [^>]*src="\/_emdash\/api\/media\/file\/[^" ]+"[^>]*data-placeholder="false"/);
   const id = /name="id" value="([^"]+)"/.exec(product)?.[1];
   assert.ok(id, "The form needs a product ID");
 

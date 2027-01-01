@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { COMMERCE_ID } from "./helpers/product-page";
 
-// Demo profile: seeded Commerce items get published product entries, placeholder
+// Demo profile: seeded Commerce items get published product entries, Media Library
 // images, and whole-card links from the home page.
 test("clicking a home card lands on its product page with a Commerce price", async ({ page, request }) => {
   test.setTimeout(180_000);
@@ -22,7 +22,10 @@ test("clicking a home card lands on its product page with a Commerce price", asy
   const demoCards = page.locator('a[data-product-link][href^="/products/demo-"]');
   await expect(demoCards).not.toHaveCount(0);
   for (const card of await demoCards.all()) {
-    await expect(card.locator("img[data-demo-placeholder]")).toBeVisible();
+    const image = card.locator("img[data-commerce-image][data-placeholder=false]");
+    await expect(image).toHaveAttribute("src", /^\/_emdash\/api\/media\/file\//);
+    await image.scrollIntoViewIfNeeded();
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
     await expect(card.locator("[data-commerce-image-placeholder]")).toHaveCount(0);
   }
 
@@ -33,7 +36,7 @@ test("clicking a home card lands on its product page with a Commerce price", asy
   await expect(page.locator("[data-product-price]")).toHaveText("$32.00");
   await expect(page.locator("[data-product-status]")).toHaveText("In stock");
   await expect(page.locator("[data-product-sku]")).toHaveText("SKU DEMO-HOSTED-SHIRT");
-  await expect(page.locator(".product-detail img[data-demo-placeholder]")).toBeVisible();
+  await expect(page.locator(".product-detail img[data-commerce-image][data-placeholder=false]")).toBeVisible();
   await expect(page.locator('script[type="application/ld+json"]')).toHaveCount(1);
   const shirtJsonLd = JSON.parse(await page.locator('script[type="application/ld+json"]').textContent() ?? "");
   expect(shirtJsonLd["@type"]).toBe("Product");
@@ -64,6 +67,7 @@ test("clicking a home card lands on its product page with a Commerce price", asy
   const publicResponse = await request.get(`/_emdash/api/plugins/${COMMERCE_ID}/catalog/public/item?itemId=${encodeURIComponent(productId!)}`);
   expect(publicResponse.ok()).toBe(true);
   const publicBody = await publicResponse.json();
+  expect(publicBody.data.image).toMatchObject({ id: expect.any(String), placeholder: false });
   const projectedMembers = publicBody.data.variants.members as { catalogItemId: string; sku?: string }[];
   const expectSelectedMetadata = async (price: string, availability: string) => {
     const selectedId = await page.locator("[data-add-to-cart]").getAttribute("data-add-to-cart");

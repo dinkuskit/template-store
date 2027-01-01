@@ -248,6 +248,42 @@ test("an alias is read whichever way the config spells it", (t) => {
   ]) assert.deepEqual(failuresOf(t, { "starter/astro.config.mjs": config, [TAX]: `import "@demo/../../apps/playground/src/contract.js";` }), [`${TAX}:1: imports ${CONTRACT}, which belongs to the playground`]);
 });
 
+const NOT_FOR_SHOPPERS = "which the storefront may not use; React and Kumo stay in EmDash's admin";
+/** Each way React or Kumo could reach a shopper's page: [what it is, the file, its text, the failure]. */
+const UI = [
+  ["React", TAX, `import { useState } from "react";`, `${TAX}:1: imports react, ${NOT_FOR_SHOPPERS}`],
+  ["React DOM", TAX, `export {};\nimport { createRoot } from "react-dom/client";`, `${TAX}:2: imports react-dom/client, ${NOT_FOR_SHOPPERS}`],
+  ["React's JSX runtime", TAX, `import { jsx } from "react/jsx-runtime";`, `${TAX}:1: imports react/jsx-runtime, ${NOT_FOR_SHOPPERS}`],
+  ["React's JSX dev runtime", TAX, `import { jsxDEV } from "react/jsx-dev-runtime";`, `${TAX}:1: imports react/jsx-dev-runtime, ${NOT_FOR_SHOPPERS}`],
+  ["Kumo", TAX, `import { Button } from "@cloudflare/kumo";`, `${TAX}:1: imports @cloudflare/kumo, ${NOT_FOR_SHOPPERS}`],
+  ["a type from React", TAX, `import type { FC } from "react";\nexport type C = FC;`, `${TAX}:1: imports react, ${NOT_FOR_SHOPPERS}`],
+  ["React loaded as it runs", TAX, `export const load = () => import("react-dom");`, `${TAX}:1: imports react-dom, ${NOT_FOR_SHOPPERS}`],
+  ["a page's frontmatter", CART, `---\nimport { Button } from "@cloudflare/kumo/components/button";\n---\n<Button />`, `${CART}:2: imports @cloudflare/kumo/components/button, ${NOT_FOR_SHOPPERS}`],
+  ["a page's script", CART, `<h1>Cart</h1>\n<script>\n  import { createRoot } from "react-dom/client";\n</script>`, `${CART}:3: imports react-dom/client, ${NOT_FOR_SHOPPERS}`],
+  ["a .tsx file", "starter/src/components/Cart.tsx", "export const Cart = () => <p>Cart</p>;", "starter/src/components/Cart.tsx: is a JSX file, which the storefront may not have; it is Astro, CSS and plain scripts"],
+  ["a .jsx file", "starter/src/components/Cart.jsx", "export const Cart = () => <p>Cart</p>;", "starter/src/components/Cart.jsx: is a JSX file, which the storefront may not have; it is Astro, CSS and plain scripts"],
+];
+for (const [what, file, text, failure] of UI) {
+  test(`the storefront refuses ${what}`, (t) => {
+    assert.deepEqual(failuresOf(t, { [file]: text }), [failure]);
+  });
+}
+
+test("the storefront refuses React through a file of the store's in between, and says how it was reached", (t) => {
+  assert.deepEqual(failuresOf(t, { [TAX]: `import "../../../lib/ui.js";`, "starter/lib/ui.ts": `import "./widget.js";`, "starter/lib/widget.tsx": `import { jsx } from "react/jsx-runtime";\nexport const w = jsx;` }), [
+    `starter/lib/widget.tsx: is a JSX file, which the storefront may not have; it is Astro, CSS and plain scripts (reached from ${TAX} -> starter/lib/ui.ts)`,
+    `starter/lib/widget.tsx:1: imports react/jsx-runtime, ${NOT_FOR_SHOPPERS} (reached from ${TAX} -> starter/lib/ui.ts)`,
+  ]);
+});
+
+test("React stays allowed where shoppers never get it: the store's build, and packages named like React", (t) => {
+  assert.deepEqual(failuresOf(t, {
+    "starter/scripts/admin-preview.mjs": `import { createElement } from "react";\nexport const preview = createElement;`,
+    "starter/lib/unused.tsx": "export const unused = () => <p />;",
+    [TAX]: `import "react-helmet-async";\nexport const label = "react";`,
+  }), []);
+});
+
 test("the command names every import and exits 1", (t) => {
   const root = store(t, { [TAX]: `import "../../../../apps/playground/src/contract.js";`, "starter/src/pages/a.ts": `import "../../../scripts/seed.js";` });
   const { status, stdout, stderr } = run(root);

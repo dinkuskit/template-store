@@ -1,4 +1,4 @@
-import { handleMediaGet } from "emdash";
+import { getEmDashCollection, handleMediaGet } from "emdash";
 import { getDb } from "emdash/runtime";
 import {
   buildGoogleMerchantFeed,
@@ -10,6 +10,7 @@ import {
 } from "../commerce-catalog/installed.js";
 import type { PublicCommerceProduct, PublicCommerceVariant, PublicFeedChannel } from "../commerce-catalog/index.js";
 import { resolveCommerceImage, type CommerceMediaFile } from "../commerce-catalog/media.js";
+import { standardCategory } from "../product-category/index.js";
 import { canonicalProductPath, commercePageLinks, readProductEntries } from "../store-shell/product-routes.js";
 import { canonicalUrl } from "../store-shell/structured-data.js";
 import type { AgentProductFeedFacts } from "./agent-feeds.js";
@@ -26,11 +27,11 @@ export interface CommerceFeedFactsOptions {
 }
 
 async function publishedLinks(links: ReadonlyMap<string, string>) {
-  const productsCollection = await import("emdash").then(({ getEmDashCollection }) =>
-    getEmDashCollection<"products", Record<string, unknown>>("products", { status: "published" }));
-  const categories = await import("emdash").then(({ getEmDashCollection }) =>
-    getEmDashCollection<"categories", Record<string, unknown>>("categories", { status: "published" }));
-  return readProductEntries(productsCollection.entries, categories.entries, links).products;
+  const published = (name: "products" | "categories") =>
+    getEmDashCollection<typeof name, Record<string, unknown>>(name, { status: "published" });
+  const products = await published("products");
+  const categories = await published("categories");
+  return readProductEntries(products.entries, categories.entries, links).products;
 }
 
 /** List only options and values represented by priced, listable members, once per Commerce ID. */
@@ -150,6 +151,7 @@ export async function buildInstalledCommerceFeedFacts(
 
   return Promise.all(included.map(async ({ product, entry, eligibility }) => {
     const imageUrls = await publicImageUrls(product, origin, runtime?.getPublicMediaUrl, mediaById);
+    const category = await standardCategory(entry.standardCategoryId);
     const productUrl = canonicalUrl(canonicalProductPath(entry.slug), context.site, context.request.url);
     return {
       product: catalogProduct(product),
@@ -161,6 +163,7 @@ export async function buildInstalledCommerceFeedFacts(
           return [m.id, u.href];
         })) } : {}),
         title: product.name,
+        ...(category ? { standardCategory: category } : {}),
         ...(entry.description ? { description: entry.description } : {}),
         ...(imageUrls.length ? { imageUrls } : {}),
       },

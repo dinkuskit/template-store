@@ -1,8 +1,7 @@
 ---
-import { handleMediaGet } from "emdash";
-import { getDb } from "emdash/runtime";
+import { resolveStorefrontImage } from "./index.js";
 import ProductMedia from "./ProductMedia.astro";
-import { resolveCommerceImage, type PublicCommerceImage, type ResolvedCommerceImage } from "./media.js";
+import type { PublicCommerceImage, ResolvedCommerceImage } from "./media.js";
 
 interface Props {
   image: PublicCommerceImage | null;
@@ -16,21 +15,10 @@ interface Props {
 }
 
 const { image, gallery, productId, fallbackSrc = null, fallbackAlt = "", stageClass = "" } = Astro.props;
-const emdash = Astro.locals.emdash as { getPublicMediaUrl?: (storageKey: string) => string } | undefined;
-const resolver = {
-  origin: Astro.url.origin,
-  getPublicMediaUrl: emdash?.getPublicMediaUrl,
-  async getMedia(id: string) {
-    const result = await handleMediaGet(await getDb(), id);
-    const item = result.success ? result.data?.item : null;
-    if (!item?.storageKey || !item.mimeType) return null;
-    return { mimeType: item.mimeType, storageKey: item.storageKey, status: item.status };
-  },
-};
 // The primary picture first, then Commerce's gallery, each once; omit unservable media.
 const pictures = (await Promise.all([image, ...gallery].filter((entry): entry is PublicCommerceImage => Boolean(entry))
   .filter((entry, index, all) => all.findIndex((other) => other.id === entry.id) === index)
-  .map((entry) => resolveCommerceImage(entry, resolver))))
+  .map((entry) => resolveStorefrontImage(entry, { request: Astro.request, runtime: Astro.locals.emdash }))))
   .filter((entry): entry is ResolvedCommerceImage => Boolean(entry));
 const first = pictures[0] ?? null;
 const multiple = pictures.length > 1;
@@ -38,7 +26,7 @@ const multiple = pictures.length > 1;
 <div class:list={["product-gallery", { "product-gallery--multiple": multiple }]} data-product-gallery={productId}
   role={multiple ? "region" : undefined} aria-label={multiple ? "Product pictures" : undefined} tabindex={multiple ? 0 : undefined}>
   <div class={stageClass} data-product-stage-visual>
-    <ProductMedia image={first ?? image} productId={productId} fallbackSrc={fallbackSrc} fallbackAlt={fallbackAlt} priority />
+    <ProductMedia image={image} resolved={first} productId={productId} fallbackSrc={fallbackSrc} fallbackAlt={fallbackAlt} priority />
   </div>
   {multiple && (
     <div class="product-gallery__extras" data-gallery-extras>

@@ -2,6 +2,8 @@ import { getEmDashReferences } from "emdash";
 import { sql, type Kysely } from "kysely";
 import type { PublicCommerceProduct } from "../commerce-catalog/index.js";
 import { readInstalledCommerceProduct, type InstalledCatalogContext } from "../commerce-catalog/installed.js";
+import { readCommerceImage, type PublicCommerceImage } from "../commerce-catalog/media.js";
+import { PRODUCT_CATEGORY_FIELD } from "../product-category/index.js";
 import { SEEDED_PAGE_PRODUCTS } from "./seeded-page-products.js";
 
 export { SEEDED_PAGE_PRODUCTS };
@@ -11,16 +13,12 @@ export type ProductEntry = Readonly<{
   slug: string;
   title: string;
   description: string;
-  /** Optional placeholder art; most products have none and show Commerce's image. */
-  visualLabel: string | null;
+  image: PublicCommerceImage | null;
   commerceItemId: string;
   categorySlugs: readonly string[];
   categoryTitles: readonly string[];
-  illustration: Illustration | null;
+  standardCategoryId?: string;
 }>;
-
-/** The template's own placeholder art; a store may sell anything (template-sells-anything-20261027). */
-export type Illustration = "tee" | "hoodie" | "cap" | "beanie";
 
 export type ProductCollection = Readonly<{
   slug: string;
@@ -226,12 +224,10 @@ function text(data: Record<string, unknown>, key: string): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-/** Placeholder art named by the optional field, or none for every other value. */
-export function illustration(value: string | null | undefined): Illustration | null {
-  const normalized = value?.trim().toLowerCase();
-  return normalized === "tee" || normalized === "hoodie" || normalized === "cap" || normalized === "beanie"
-    ? normalized
-    : null;
+/** Only a Media Library id, never an editorial URL, reaches the storefront resolver. */
+export function editorialImage(value: unknown, title: string): PublicCommerceImage | null {
+  if (!value || typeof value !== "object" || !("id" in value)) return null;
+  return readCommerceImage({ alt: title, width: null, height: null, ...value, placeholder: false }, title);
 }
 
 /** Each page's product as Commerce lists it: page entry id to Commerce product id. */
@@ -266,7 +262,6 @@ export function validateProductEntry(
   categoryMap: ReadonlyMap<string, { title: string; description?: string }>,
 ): (Omit<ProductEntry, "commerceItemId"> & Readonly<{ pageId: string }>) | null {
   const title = text(entry.data, "title");
-  const visualLabel = text(entry.data, "visual_label");
   const categorySlugs = (Array.isArray(entry.data.categories) ? entry.data.categories : []).filter(validProductSlug);
   if (!validProductSlug(entry.id) || !title || categorySlugs.some((slug) => !categoryMap.has(slug))) return null;
   return {
@@ -274,11 +269,10 @@ export function validateProductEntry(
     slug: entry.id,
     title,
     description: text(entry.data, "description") ?? "",
-    visualLabel,
+    image: editorialImage(entry.data.image, title),
     pageId: typeof entry.data.id === "string" ? entry.data.id : "",
     categorySlugs,
     categoryTitles: categorySlugs.map((slug) => categoryMap.get(slug)!.title),
-    illustration: illustration(visualLabel),
   };
 }
 
@@ -327,9 +321,11 @@ export function readProductEntries(
       continue;
     }
     const { pageId: _pageId, ...productFields } = validated;
+    const standardCategoryId = text(entry.data, PRODUCT_CATEGORY_FIELD);
     products.push({
       ...productFields,
       commerceItemId,
+      ...(standardCategoryId ? { standardCategoryId } : {}),
     });
   }
   return { products, errors, unlinked };

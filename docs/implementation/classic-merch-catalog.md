@@ -4,7 +4,7 @@ Status: implemented locally on `feat/merch-catalog-foundation` (2026-09-25).
 
 The existing EmDash seed now owns a `merchandise` collection alongside Pages.
 A human can edit the hero in Pages `home`, and each card's display title,
-collection name, description, and visual placeholder label in Merchandise.
+collection name, description, and editorial image in Products.
 Published entries are grouped by their collection name into the in-page
 navigation and responsive grid. No product-card editorial field contains a
 quantity or price; connected prices are read from Commerce.
@@ -13,7 +13,7 @@ Connected availability is bound in code only for the exact seed entry IDs:
 `everyday-tee` reads the existing Commerce + Inventory managed product and
 `canvas-cap` reads the existing Commerce manual-availability product. Every
 other entry is a non-purchasable preview, regardless of its editable title,
-category, description, or illustration style. No EmDash field can promote an
+category, description, or image. No EmDash field can promote an
 arbitrary card into a connected product. Those two Commerce identities and
 their availability are still provisioned by demo runtimes; a future Commerce
 admin UI must own merchant changes to them. The local, original garment SVGs
@@ -49,8 +49,8 @@ The catalog now links to server-rendered `/categories/<slug>` and
 URLs use immutable, URL-safe EmDash
 entry IDs rather than editable titles. Invalid IDs are omitted from the catalog.
 Both routes look up published Merchandise entries only and return 404 for
-missing or draft entries. Category names, descriptions, titles, and illustration
-styles remain editable in EmDash.
+missing or draft entries. Category names, descriptions, titles, and editorial
+images remain editable in EmDash.
 
 Product pages read current Commerce + Inventory managed availability for the
 exact `everyday-tee` ID and Commerce manual availability for the exact

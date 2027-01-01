@@ -33,9 +33,10 @@ const alertText = [page.error, view.snapshotError].filter(Boolean).join(" ");
     </form>
   )}
   {view.empty && <p data-guest-cart-empty tabindex="-1">Your cart is empty. <a href="/">Continue shopping</a>.</p>}
-  {/* One cart form, Shopify-style (template-cart-checkout-saves-quantities-20261123): every quantity, Update and
-      Check out belong to it, so Check out saves what the shopper typed before it opens checkout. */}
-  <form id="guest-cart-form" method="post" action="/cart/update" data-cart-change-form data-guest-cart-form></form>
+  {/* Update and Check out submit every quantity, even the ones the shopper didn't edit. */}
+  <form id="guest-cart-form" method="post" action="/cart/update" data-cart-change-form data-guest-cart-form>
+    <input type="hidden" name="version" value={page.result.cart?.version} />
+  </form>
   {removeTogether && <p id="cart-remove-together">Set the quantity to 0 for each unavailable item, then choose Update once to remove them together.</p>}
   <div data-guest-cart-lines>
     {view.lines.map((line) => (

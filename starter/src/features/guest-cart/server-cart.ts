@@ -531,7 +531,7 @@ async function resolveLines(ctx: ServerCartContext, lines: readonly ServerCartLi
 /**
  * Change the cart: `next` turns the current lines into the wanted ones. A paid cart is finished, so the change
  * goes into a fresh cart (Commerce reads a paid cart as empty). A cart changed elsewhere meanwhile is read again
- * once. `version` (an agent quoting what it read) turns that retry off: a stale version changes nothing.
+ * once. Quoting a `version` turns that retry off: a stale version changes nothing.
  */
 export async function changeServerCart(
   ctx: ServerCartContext,
@@ -590,7 +590,7 @@ export async function changeServerCart(
       const { status } = await settleCart(ctx, key);
       if (status === "ended" || status === "paid") {
         if (options.version === undefined) continue;
-        // An agent quoted the held cart's version, and settling moved it on: it reads the cart again first.
+        // Settlement changed the quoted version. Read the cart again first.
         refusal = "CONTENTION";
       }
     }
@@ -926,12 +926,12 @@ export function readUpdatesForm(form: FormData): Readonly<{ updates: ReadonlyMap
   return updates.size > 0 && updates.size <= GUEST_CART_MAX_LINES ? { updates, checkout: form.has("checkout") } : null;
 }
 
-/** Set several lines' quantities in one cart write; 0 removes a line, and an id no longer in the cart is ignored. */
-export function setServerCartQuantities(ctx: ServerCartContext, updates: ReadonlyMap<string, number>): Promise<ServerCartResult> {
+/** New forms quote a version; older forms keep their retry. Zero removes the line. */
+export function setServerCartQuantities(ctx: ServerCartContext, updates: ReadonlyMap<string, number>, version?: string): Promise<ServerCartResult> {
   return changeServerCart(ctx, (lines) => lines.flatMap((line) => {
     const quantity = updates.get(line.catalogItemId);
     return quantity === undefined ? [line] : quantity > 0 ? [{ catalogItemId: line.catalogItemId, quantity }] : [];
-  }));
+  }), { version });
 }
 
 /** A script (the page's own or an agent's) asks for JSON; a plain form gets a redirect. */

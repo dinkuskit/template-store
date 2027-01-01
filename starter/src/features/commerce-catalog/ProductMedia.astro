@@ -1,11 +1,11 @@
 ---
-import { handleMediaGet } from "emdash";
-import { getDb } from "emdash/runtime";
-import { resolveCommerceImage, type PublicCommerceImage, type ResolvedCommerceImage } from "./media.js";
+import { resolveStorefrontImage } from "./index.js";
+import type { PublicCommerceImage, ResolvedCommerceImage } from "./media.js";
 
 interface Props {
   image: PublicCommerceImage | null;
   productId: string;
+  resolved?: ResolvedCommerceImage | null;
   /** Local placeholder shown when Commerce has no image (seeded demo products only). */
   fallbackSrc?: string | null;
   fallbackAlt?: string;
@@ -14,17 +14,9 @@ interface Props {
 }
 
 const { image, productId, fallbackSrc = null, fallbackAlt = "", priority = false } = Astro.props;
-const emdash = Astro.locals.emdash as { getPublicMediaUrl?: (storageKey: string) => string } | undefined;
-const resolved: ResolvedCommerceImage | null = await resolveCommerceImage(image, {
-  origin: Astro.url.origin,
-  getPublicMediaUrl: emdash?.getPublicMediaUrl,
-  async getMedia(id) {
-    const result = await handleMediaGet(await getDb(), id);
-    const item = result.success ? result.data?.item : null;
-    if (!item?.storageKey || !item.mimeType) return null;
-    return { mimeType: item.mimeType, storageKey: item.storageKey, status: item.status };
-  },
-});
+const resolved = Astro.props.resolved === undefined
+  ? await resolveStorefrontImage(image, { request: Astro.request, runtime: Astro.locals.emdash })
+  : Astro.props.resolved;
 ---
 <div class="commerce-product-media" data-pigment-drift-media>
   <span class="product-media__pigment-wash" data-pigment-drift="product-media" aria-hidden="true"></span>

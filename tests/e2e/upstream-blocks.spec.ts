@@ -265,6 +265,8 @@ test("first-class page blocks preserve the Portable Text rollback and render a b
     await expect(cards.getByRole("link", { name: "First block notice" })).toHaveAttribute("href", "/products/canvas-cap");
     await expect(cards.getByText("Draft block notice", { exact: true })).toHaveCount(0);
     await expect(cards.locator("img")).toHaveAttribute("src", "/merch/cap.svg");
+    await cards.locator("img").scrollIntoViewIfNeeded();
+    await expect.poll(() => cards.locator("img").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
     await expect(cards.locator('a[href^="javascript:"]')).toHaveCount(0);
     await page.screenshot({ path: resolve(evidence, "public-query-card.png"), fullPage: true, animations: "disabled" });
 

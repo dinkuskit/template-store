@@ -158,7 +158,12 @@ test("rewrites loopback sitemap child locs onto the verifier origin", async () =
     if (serveSvgIfProductImage(url.pathname, res)) return;
     if (url.pathname === "/") {
       res.writeHead(200, { "content-type": "text/html" });
-      res.end(html([]));
+      res.end('<html><body><img src="/_emdash/api/media/file/tee.svg" alt="Tee"></body></html>');
+      return;
+    }
+    if (url.pathname === "/_emdash/api/media/file/tee.svg") {
+      res.writeHead(200, { "content-type": "image/svg+xml" });
+      res.end('<svg xmlns="http://www.w3.org/2000/svg"/>');
       return;
     }
     if (url.pathname === "/home") {
@@ -193,7 +198,7 @@ test("rewrites loopback sitemap child locs onto the verifier origin", async () =
     assert.match(result.stdout, /Sitemap availability/);
     assert.match(result.stdout, /PASS Product images/);
     assert.equal(fetched.includes("/sitemap-pages.xml"), true);
-    assert.equal(fetched.includes("/merch/tee.svg"), true);
+    assert.equal(fetched.includes("/_emdash/api/media/file/tee.svg"), true);
     assert.equal(fetched.includes("/images/products/tote.svg"), true);
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose));

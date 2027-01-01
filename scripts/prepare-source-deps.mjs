@@ -2,6 +2,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
+import { headOf, stripNestedGit, writePinStamp } from "./lib/pinned-build.mjs";
 
 // The source of the Commerce release the playground runs (dinkuskit.playgroundPlugins.commerce), whose storage and seed
 // helpers have to match that release. Only the playground and its tests need it: a store takes Commerce from npm.
@@ -27,8 +28,7 @@ async function prepare(name, { repository, commit } = {}) {
     throw new Error("package.json's playground Commerce pin must be the public git repository and a full commit.");
   }
   const target = resolve(sourceRoot, name);
-  const observed = git(["rev-parse", "HEAD"], target, true);
-  if (observed.status !== 0 || observed.stdout.trim() !== commit) {
+  if (headOf(target) !== commit) {
     if (!target.startsWith(`${sourceRoot}/`)) {
       throw new Error("Refusing to replace a source dependency outside .artifacts/source-deps.");
     }
@@ -43,6 +43,8 @@ async function prepare(name, { repository, commit } = {}) {
       throw new Error("Prepared Commerce source did not resolve to the exact pinned commit.");
     }
   }
+  writePinStamp(target, commit);
+  stripNestedGit(target);
   console.log(`source prep: ${name} ${commit.slice(0, 12)} ready`);
 }
 

@@ -8,6 +8,7 @@ import { acquireCheckoutAdmission } from "../../features/guest-cart/host-checkou
 import { canAddCommerceProductToCart } from "../../features/guest-cart/index.js";
 import { isDemoStoreNoticeEnabled, linkedProductPurchaseNotice, storeBannerText } from "../../features/store-shell/checkout-copy.js";
 import { AddToCart } from "../../features/guest-cart/ui.ts";
+import ProductMedia from "../../features/commerce-catalog/ProductMedia.astro";
 import ProductGallery from "../../features/commerce-catalog/ProductGallery.astro";
 import { productDetailComponents } from "../../features/store-shell/blocks/index.js";
 import UnknownBlock from "../../features/store-shell/blocks/UnknownBlock.astro";
@@ -16,7 +17,8 @@ import { readInstalledCommerceProduct, readInstalledCommerceProductByPage } from
 import { buildProductPreviewJsonLd } from "@dinkuskit/commerce/features/structured-data";
 import { linkedProductJsonLd } from "../../features/store-shell/linked-product-jsonld.js";
 import { allowsProductJsonLd, canonicalUrl, jsonLdScript } from "../../features/store-shell/structured-data.js";
-import { availabilityLabels } from "../../features/commerce-catalog/index.js";
+import { backorderShipDate } from "@dinkuskit/commerce/features/feeds";
+import { availabilityLabels, productImage, resolveStorefrontImage, type PublicCommerceVariant } from "../../features/commerce-catalog/index.js";
 import { variantPickerView, NO_OFFER_JSON_LD_KEY, type VariantPickerMember } from "../../features/store-shell/variant-picker.js";
 import { categoryPath, loadStorefrontRouteContext, loadStoreSiteTitle, productPath } from "../../features/store-shell/index.js";
 import { hydrateProductCollectionMembership, productPageOffersCart, readProductEntries } from "../../features/store-shell/product-routes.js";
@@ -70,7 +72,6 @@ const source = productCollection.entries.find((entry) => entry.id === item?.id);
 const entryData = source?.data ?? {};
 const summary = Array.isArray(entryData.summary) && entryData.summary.length ? entryData.summary as PortableTextBlock[] : null;
 const details = Array.isArray(entryData.details) && entryData.details.length ? entryData.details as BlockValue[] : null;
-const illustrationSrc = item?.illustration ? `/merch/${item.illustration}.svg` : null;
 let lookupUnavailable = false;
 let linkedProduct = pageProduct;
 // Shipping pages always resolve Commerce; other profiles resolve plain linked
@@ -120,20 +121,27 @@ const variantOptions = [...new Set(variants.flatMap((member) => member.selection
     values: [...new Set(variants.flatMap((member) => member.selections.filter(([option]) => option === label).map(([, value]) => value)))],
   }));
 const selectedValue = (option: string) => selectedVariant?.selections.find(([name]) => name === option)?.[1];
+// Match the Google feed's date window. A calendar day must not shift with the server's time zone.
+const now = new Date();
+function stockLabel(availability: PublicCommerceVariant["availability"]) {
+  const label = availabilityLabels[availability.status] ?? "Availability unavailable";
+  const date = backorderShipDate(availability, now);
+  return date ? `${label}. Expected to ship ${new Date(date).toLocaleDateString("en-US", { dateStyle: "medium", timeZone: "UTC" })}.` : label;
+}
 const variantMembers: VariantPickerMember[] = variants.map((member) => ({
   id: member.id,
   sku: member.sku,
   values: Object.fromEntries(member.selections),
   price: member.priceText,
   availability: member.availability.status,
-  status: availabilityLabels[member.availability.status] ?? "Availability unavailable",
+  status: stockLabel(member.availability),
   sellable: member.availability.sellable,
 }));
 const initialPicker = variantPickerView(variantMembers, Object.fromEntries(selectedVariant?.selections ?? []));
 const cartProduct = linkedProduct && selectedVariant
   ? { ...linkedProduct, id: selectedVariant.id, availability: { ...selectedVariant.availability, listable: true } }
   : linkedProduct;
-const linkedStatus = selectedVariant?.availability.status ?? linkedProduct?.availability.status;
+const linkedAvailability = selectedVariant?.availability ?? linkedProduct?.availability;
 const purchaseNotice = linkedProductPurchaseNotice({
   offersCart,
   checkoutAvailable,
@@ -146,7 +154,7 @@ const purchaseNotice = linkedProductPurchaseNotice({
 const productName = linkedProduct?.name.trim() || item?.title;
 const managed = item?.availabilitySource === "managed" ? demonstrations?.managed ?? null : null;
 const unmanaged = item?.availabilitySource === "unmanaged" ? demonstrations?.unmanaged ?? null : null;
-const status = linkedStatus ? availabilityLabels[linkedStatus] ?? "Availability unavailable" : managed ? `${managed.inventory.available} available` : unmanaged ? ({
+const status = linkedAvailability ? stockLabel(linkedAvailability) : managed ? `${managed.inventory.available} available` : unmanaged ? ({
   "in-stock": "In stock", "out-of-stock": "Out of stock", "available-on-backorder": "Available on backorder",
   "availability-unavailable": "Availability unavailable", "low-stock": "Low stock",
 } as Record<string, string>)[unmanaged.storefront.status] ?? "Availability unavailable" : "Preview only · not purchasable";
@@ -171,6 +179,9 @@ const selectedProductJsonLd = (variant: (typeof variants)[number] | null) => {
     ...(item.description ? { description: item.description } : {}),
   }, variant));
 };
+const previewImage = !linkedProduct && item?.image
+  ? await resolveStorefrontImage(item.image, { request: Astro.request, runtime: Astro.locals.emdash })
+  : null;
 // Editorial pages use the preview builder. Unavailable routes emit no data.
 const productJsonLd = allowsProductJsonLd(Astro.response.status ?? 200) && item && productName &&
   (item.availabilitySource === "preview" || !lookupUnavailable) &&
@@ -181,7 +192,7 @@ const productJsonLd = allowsProductJsonLd(Astro.response.status ?? 200) && item 
       url: productCanonical,
       name: productName,
       ...(item.description ? { description: item.description } : {}),
-      ...(illustrationSrc ? { images: [new URL(illustrationSrc, productCanonical).href] } : {}),
+      ...(previewImage ? { images: [new URL(previewImage.src, productCanonical).href] } : {}),
     })
   : null;
 // A picked combination with no member shows Product facts without an Offer.
@@ -217,9 +228,9 @@ const siteTitle = await loadStoreSiteTitle();
     <nav class="browse-breadcrumb" aria-label="Breadcrumb"><a href="/">Catalog</a><span aria-hidden="true">/</span>{category && <><a href={categoryPath(category.slug)}>{category.name}</a><span aria-hidden="true">/</span></>}<span aria-current="page">{noLongerAvailable ? "No longer available" : productName ?? "Not found"}</span></nav>
       {noLongerAvailable ? <section class="product-removed" data-product-removed><h1>This product is no longer available</h1><p>It has been removed from the shop.</p><a href="/">Browse the shop</a></section> : item ? (<>
         <article class="product-detail" data-product-page={item.id} data-product-source={item.availabilitySource} data-commerce-item={linkedProduct?.id}>
-            {linkedProduct ? <ProductGallery image={linkedProduct.image} gallery={linkedProduct.gallery} productId={linkedProduct.id} fallbackSrc={demoPlaceholderImage(linkedProduct.sku, item.id)} fallbackAlt={`${productName} placeholder image`} stageClass={["product-detail__visual", item.illustration && `product-detail__visual--${item.illustration}`].filter(Boolean).join(" ")} /> : (
-              <div class:list={["product-detail__visual", item.illustration && `product-detail__visual--${item.illustration}`]} data-product-stage-visual>
-                {illustrationSrc ? <img src={illustrationSrc} alt={`${item.title} illustration`} width="640" height="480" /> : <p class="product-detail__no-image" data-product-image-placeholder={item.id}>No image</p>}
+            {linkedProduct ? <ProductGallery image={productImage(linkedProduct, item.image)} gallery={linkedProduct.gallery} productId={linkedProduct.id} fallbackSrc={demoPlaceholderImage(linkedProduct.sku, item.id)} fallbackAlt={`${productName} placeholder image`} stageClass="product-detail__visual" /> : (
+              <div class="product-detail__visual" data-product-stage-visual>
+                <ProductMedia image={item.image} resolved={previewImage} productId={item.id} priority />
               </div>
             )}
           <div class="product-detail__body">
@@ -257,7 +268,7 @@ const siteTitle = await loadStoreSiteTitle();
             {variantMembers.length > 0 && <script type="application/json" data-variant-members set:html={jsonLdScript(variantMembers)} />}
             {managed && <p class="product-detail__price" data-product-price><PriceDisplay regularText={managed.price.regularText} saleText={managed.price.saleText} /></p>}
             {unmanaged && <p class="product-detail__price" data-product-price><PriceDisplay regularText={unmanaged.price.regularText} saleText={unmanaged.price.saleText} /></p>}
-            <p class="product-detail__status" data-product-status data-availability-status={linkedStatus ?? unmanaged?.storefront.status}
+            <p class="product-detail__status" data-product-status data-availability-status={linkedAvailability?.status ?? unmanaged?.storefront.status}
               role={variantOptions.length ? "status" : undefined} aria-atomic={variantOptions.length ? "true" : undefined}>{status}</p>
             {cartProduct && offersCart && <AddToCart product={cartProduct} variants={variants} productId={linkedProduct?.id} formId={addFormId} />}
             {lookupUnavailable ? <p class="product-detail__notice" role="status">Product availability is temporarily unavailable. Please try again.</p> : testCheckoutOpen ? <p class="product-detail__notice" data-sandbox-checkout-available>Test-mode checkout. No real charges.</p> : linkedProduct && profile !== "shipping" ? <p class="product-detail__notice" data-checkout-unavailable>{offersCart ? "Demo product. Checkout is unavailable." : "Demo product. Cart and checkout are unavailable."}</p> : linkedProduct ? (purchaseNotice && <p class="product-detail__notice" data-not-purchasable>{purchaseNotice}</p>) : item.availabilitySource === "preview" || !demonstrations ? <p class="product-detail__notice">This is an editorial preview. It is not purchasable.</p> : <p class="product-detail__notice">Availability is shown for this local integration proof. Purchasing is not available here.</p>}
@@ -380,7 +391,6 @@ const siteTitle = await loadStoreSiteTitle();
   .product-detail{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:clamp(1.5rem,5vw,5rem);align-items:center;margin:1rem 0 5rem}
   /* The frame also sits inside ProductGallery, which this page's scope does not reach. */
   .product-detail :global(.product-detail__visual){min-width:0;aspect-ratio:4/3;overflow:hidden;border:1.5px solid var(--store-ink-border);border-radius:var(--store-radius-card);background:var(--store-surface-subtle);box-shadow:4px 4px 0 var(--store-shadow)}
-  .product-detail :global(.product-detail__visual--hoodie){background:light-dark(#dce2df,#182624)}.product-detail :global(.product-detail__visual--cap){background:light-dark(#e6ddd1,#25201a)}.product-detail :global(.product-detail__visual--beanie){background:light-dark(#e2e1d6,#21221b)}
   .product-detail :global(.product-detail__visual img){display:block;width:100%;height:100%;object-fit:cover}
   .product-detail__body{min-width:0;overflow-wrap:anywhere}
   .product-detail__eyebrow{color:var(--store-accent);font-family:var(--font-mono);font-size:.75rem;font-weight:800;letter-spacing:.14em;text-transform:uppercase}
@@ -388,7 +398,6 @@ const siteTitle = await loadStoreSiteTitle();
   .product-detail__description{font-size:clamp(1.05rem,2vw,1.3rem);line-height:1.6}
   .product-detail__summary{font-size:clamp(1.05rem,2vw,1.2rem);line-height:1.6}
   .product-detail__summary :global(a){color:inherit;text-underline-offset:.2em}
-  .product-detail__no-image{display:grid;place-items:center;height:100%;margin:0;color:var(--store-muted);letter-spacing:.04em}
   .product-details{display:grid;gap:1rem;max-width:48rem;margin:-2rem 0 5rem}
   .product-details :global(.product-section){border:1.5px solid var(--store-ink-border);border-radius:var(--store-radius-card);background:var(--store-surface);padding:0 1.2rem}
   .product-details :global(.product-section summary){padding:1rem 0;font-weight:800;font-size:1.15rem;cursor:pointer}
@@ -399,7 +408,7 @@ const siteTitle = await loadStoreSiteTitle();
   .product-details :global(.product-specs dt){font-weight:800}
   .product-details :global(.product-specs dd){margin:0}
   .product-detail__price{display:flex;gap:.7rem;align-items:baseline;font-size:1.5rem}.product-detail__price[hidden]{display:none}.product-detail__price s{color:var(--store-muted)}
-  .product-detail__status{font-size:1.25rem;font-weight:800;margin:2rem 0 .5rem}
+  .product-detail__status{font-size:1.25rem;font-weight:800;margin:2rem 0 .5rem;text-wrap:balance}
   .product-detail__notice{line-height:1.5;color:var(--store-muted)}
   .product-detail__back{display:inline-block;margin-top:2rem;color:inherit;font-weight:800;text-underline-offset:.25em}
   .product-options-fallback{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin:1rem 0}

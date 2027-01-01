@@ -123,11 +123,7 @@ export const postChange: APIRoute = async (context) => {
   return result.ok ? seeOther("/cart") : seeOther(withQuery("/cart", "cart_error", result.error.code));
 };
 
-/**
- * POST /cart/update (a plain form): the cart page's Update and Check out buttons, Shopify-style
- * (template-cart-checkout-saves-quantities-20261123). Every typed quantity is saved in one cart write, then Check out
- * goes on to /checkout; a refused change stays on /cart with its message. Unchanged quantities write nothing.
- */
+/** POST /cart/update: save all typed quantities together before checkout (template-cart-checkout-saves-quantities-20261123). */
 export const postUpdateForm: APIRoute = async (context) => {
   if (!sameStoreRequest(context)) return refused(context, "FORBIDDEN");
   const form = await readBoundedForm(context.request, MAX_BODY_BYTES);
@@ -136,11 +132,14 @@ export const postUpdateForm: APIRoute = async (context) => {
   if (!read) return refused(context, "INVALID_CART");
   const current = await readServerCart(contextOf(context));
   if (!current.ok) return seeOther(current.error.code === "NO_CART" ? "/cart" : withQuery("/cart", "cart_error", current.error.code));
-  const changed = (current.cart?.lines ?? []).some((line) => {
+  const { lines, version } = current.cart;
+  const quoted = form?.get("version");
+  if (quoted != null && quoted !== version) return seeOther("/cart?cart_error=CONTENTION");
+  const changed = lines.some((line) => {
     const quantity = read.updates.get(line.catalogItemId);
     return quantity !== undefined && quantity !== line.quantity;
   });
-  const result = changed ? await setServerCartQuantities(contextOf(context), read.updates) : current;
+  const result = changed ? await setServerCartQuantities(contextOf(context), read.updates, quoted ?? undefined) : current;
   if (!result.ok) return seeOther(withQuery("/cart", "cart_error", result.error.code));
   return seeOther(read.checkout ? "/checkout" : "/cart");
 };

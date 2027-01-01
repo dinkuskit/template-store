@@ -1,10 +1,6 @@
 import { BlockTypeRegistry, SchemaRegistry, type ApplySeedBlockTypeInput, type CreateFieldInput } from "emdash";
 import { sql, type Kysely } from "kysely";
 
-/** The seed's old label for the placeholder-art field, replaced only while a store still has it. */
-const LEGACY_VISUAL_LABEL = "Illustration style (TEE, HOODIE, CAP, or BEANIE)";
-export const VISUAL_LABEL_FIELD_LABEL = "Placeholder art (optional, used only when Commerce has no image)";
-
 /** Product fields added after first setup; they mirror seed/seed.json (template-rich-product-page-20261027). */
 export const ADDED_PRODUCT_FIELDS: readonly CreateFieldInput[] = [
   { slug: "summary", label: "Summary (shown beside the price)", type: "portableText", searchable: true },
@@ -57,32 +53,46 @@ export const ADDED_PRODUCT_BLOCK_TYPES: readonly ApplySeedBlockTypeInput[] = [
   },
 ];
 
-/**
- * Brings a store set up from an older seed to the current products schema.
- * A skip re-seed never touches an existing collection's fields, so without this
- * an older store would keep demanding apparel placeholder art and never gain
- * the summary and details fields (template-sells-anything-20261027).
- * It makes the details field's missing block types first, so it needs no
- * re-seed. Merchant label edits, block types and content are left alone;
- * re-running changes nothing.
- */
+/** Add rich product fields and their block types without re-seeding existing stores. */
 export async function ensureStorefrontProductFields(db: unknown): Promise<void> {
   const kyselyDb = db as Kysely<never>;
   const registry = new SchemaRegistry(kyselyDb as never);
   if (!(await registry.getCollection("products"))) return;
   const blockTypes = new BlockTypeRegistry(kyselyDb as never);
   for (const blockType of ADDED_PRODUCT_BLOCK_TYPES) await blockTypes.applySeedBlockType(blockType, "skip");
-  // EmDash refuses to change `required` through its schema API without a content
-  // migration; dropping it needs none, since no saved entry can become invalid.
-  await sql`
-    update _emdash_fields
-    set required = 0,
-        label = case when label = ${LEGACY_VISUAL_LABEL} then ${VISUAL_LABEL_FIELD_LABEL} else label end
-    where slug = 'visual_label'
-      and collection_id = (select id from _emdash_collections where slug = 'products')
-  `.execute(kyselyDb);
   for (const field of ADDED_PRODUCT_FIELDS) {
     if (!(await registry.getField("products", field.slug))) await registry.createField("products", field);
+  }
+}
+
+/** Step 011 also runs for stores that already recorded the earlier product-field upgrade. */
+export async function upgradeStorefrontProductMedia(db: unknown): Promise<void> {
+  const registry = new SchemaRegistry(db as never);
+  if (!(await registry.getCollection("products"))) return;
+  if (!(await registry.getField("products", "image"))) {
+    await registry.createField("products", { slug: "image", label: "Editorial image", type: "image" });
+  }
+  const legacy = await registry.getField("products", "visual_label");
+  if (!legacy || legacy.type !== "string") return;
+  if (legacy.label === "Illustration style (TEE, HOODIE, CAP, or BEANIE)" ||
+      legacy.label === "Placeholder art (optional, used only when Commerce has no image)") {
+    // The default label doesn't imply the field is unused. Include trashed products,
+    // drafts and historical snapshots; an unreadable snapshot also blocks deletion.
+    const saved = await sql`
+      select 1 from ec_products where trim(coalesce(visual_label, '')) <> ''
+      union all
+      select 1 from revisions where collection = 'products' and case
+        when json_valid(data) then trim(coalesce(json_extract(data, '$.visual_label'), '')) <> ''
+        else 1 end
+      limit 1`.execute(db as Kysely<never>);
+    if (!saved.rows.length) {
+      await registry.deleteField("products", legacy.slug);
+      return;
+    }
+  }
+  if (legacy.required) {
+    // Keep populated or renamed fields optional. EmDash's schema API cannot relax required.
+    await sql`update _emdash_fields set required = 0 where id = ${legacy.id}`.execute(db as Kysely<never>);
   }
 }
 

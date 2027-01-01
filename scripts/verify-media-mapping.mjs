@@ -30,7 +30,7 @@
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { extname, relative, resolve } from "node:path";
+import { dirname, extname, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { commerceProfile } from "../starter/src/features/commerce-profile/profiles.mjs";
 
@@ -359,6 +359,12 @@ function validateSeedMediaReference(ref, context) {
     return null;
   }
   if (isObject(ref)) {
+    if (isObject(ref.$media) && typeof ref.$media.file === "string") {
+      const file = ref.$media.file;
+      const target = resolveWithin(dirname(context.seedPath), file);
+      if (!file || !target || !existsSync(target)) return `seed product "${productLabel}" references missing seed media file "${file}"`;
+      return null;
+    }
     const candidate = ref.id ?? ref.mediaId ?? ref.storageKey ?? ref.url ?? ref.src ?? ref.path;
     if (typeof candidate === "string" && candidate.trim()) {
       return validateSeedMediaReference(candidate, context);
@@ -408,6 +414,7 @@ function validateSeedFile({ rootDir, seedPath, publicDir }) {
 
     if (explicitKey) {
       const err = validateSeedMediaReference(data[explicitKey], {
+        seedPath,
         rootDir,
         publicDir,
         seedMediaIds,
@@ -415,16 +422,6 @@ function validateSeedFile({ rootDir, seedPath, publicDir }) {
         productLabel,
       });
       if (err) failures.push(err);
-      continue;
-    }
-
-    if (typeof data.visual_label === "string" && data.visual_label.trim()) {
-      const stem = data.visual_label.trim().toLowerCase();
-      if (!SAFE_SEGMENT.test(stem) || !hasPublicAsset(publicDir, `merch/${stem}.svg`)) {
-        failures.push(
-          `seed product "${productLabel}" visual_label "${data.visual_label}" is missing required asset "starter/public/merch/${stem}.svg"`,
-        );
-      }
       continue;
     }
 
@@ -687,6 +684,10 @@ function scanStorefrontSources({ rootDir, srcDirs }) {
     // 3. Scan remaining string/template literals containing `/images/` outside checked tags.
     for (const literal of findStringLiterals(stripped)) {
       if (!/\/images\//u.test(literal.value)) continue;
+      // Raw source bytes for the seed uploader are not a storefront URL.
+      if (literal.value === "../../../public/images/products/*.svg" &&
+          stripped.slice(0, literal.start).endsWith("import.meta.glob<string>(") &&
+          stripped.slice(literal.end).startsWith(', { query: "?raw"')) continue;
       const idx = literal.start;
       if (checkedRanges.some(([start, end]) => idx >= start && idx < end)) continue;
       const classification = classifyStaticImageReference(stripped, idx);
