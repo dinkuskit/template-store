@@ -289,9 +289,11 @@ const siteTitle = await loadStoreSiteTitle();
   const variantJsonLd = JSON.parse(variantJsonLdData?.textContent ?? "{}") as Record<string, unknown>;
   const members = JSON.parse(document.querySelector("[data-variant-members]")?.textContent ?? "[]") as VariantPickerMember[];
   const choices = [...document.querySelectorAll<HTMLInputElement>("[data-variant-choice]")];
+  let shown = choices.filter((input) => input.defaultChecked);
   function update(): void {
+    shown = choices.filter((input) => input.checked);
     const view = variantPickerView(members, Object.fromEntries(
-      choices.filter((input) => input.checked).map((input) => [input.dataset.variantOption ?? "", input.value]),
+      shown.map((input) => [input.dataset.variantOption ?? "", input.value]),
     ));
     for (const input of choices) {
       input.dataset.variantSoldOut = String(view.soldOut[input.dataset.variantOption ?? ""]?.[input.value] ?? true);
@@ -330,7 +332,14 @@ const siteTitle = await loadStoreSiteTitle();
       addStatus.textContent = "";
     }
   }
+  // Back can restore radios without a change event, even after pageshow.
+  // Leave the Add confirmation alone if the displayed choice still matches.
+  function syncChoice(): void {
+    if (choices.some((input) => input.checked !== shown.includes(input))) update();
+  }
   for (const input of choices) input.addEventListener("change", update);
+  syncChoice();
+  window.addEventListener("pageshow", () => requestAnimationFrame(syncChoice));
 
   // Elevated Product Detail Stage: proximity 3D tilt + RoughNotation two-pass ink underline on price
   const stageVisual = document.querySelector<HTMLElement>("[data-product-stage-visual]");
