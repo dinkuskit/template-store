@@ -50,3 +50,32 @@ test("variant availability is a retained polite status without moving picker foc
   await expect(status).not.toHaveAttribute("role");
   await expect(status).not.toHaveAttribute("aria-atomic");
 });
+
+test("Back from cart shows the offer for the restored size", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  expect((await request.get("/_emdash/api/setup/dev-bypass")).ok()).toBe(true);
+  await page.goto("/products/demo-hoodie");
+  const add = page.locator("[data-add-to-cart]");
+  const price = page.locator("[data-variant-price]");
+  const sku = page.locator("[data-product-sku]");
+  const offer = page.locator("[data-product-jsonld]");
+  for (const size of ["Medium", "Large"]) {
+    const option = page.locator(`[data-variant-choice][value="${size}"]`);
+    await option.check();
+    await expect(price).toHaveText("$60.00");
+    const id = await add.getAttribute("data-add-to-cart");
+    const code = await sku.innerText();
+    const json = await offer.textContent();
+    await page.locator("[data-guest-cart-nav]").click();
+    await expect(page).toHaveURL(/\/cart$/u);
+    await page.goBack();
+    await expect(option).toBeChecked();
+    await expect(add).toHaveAttribute("data-add-to-cart", id!);
+    await expect(price).toHaveText("$60.00");
+    await expect(sku).toHaveText(code);
+    await expect(page.locator("[data-product-status]")).toHaveText(size === "Large" ? "Out of stock" : "In stock");
+    if (size === "Large") await expect(add).toBeDisabled();
+    else await expect(add).toBeEnabled();
+    expect(await offer.textContent()).toBe(json);
+  }
+});
