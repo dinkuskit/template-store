@@ -181,12 +181,12 @@ describe("neutral seed copy", () => {
 describe("category pages on a shipping store", () => {
   it("show linked Commerce products with their availability and price, not as previews", () => {
     const catalog = readFileSync("starter/src/features/store-shell/MerchCatalog.astro", "utf8");
-    expect(catalog).toContain('const commerce = source === "preview" ? commerceProducts.get(item.id) : undefined;');
+    expect(catalog).toContain('const commerce = commerceProducts.get(item.id);');
     expect(catalog).toMatch(/: commerce\n\s+\? availabilityLabels\[commerce\.availability\.status\]/);
     expect(catalog).toContain("{commerce && <p class=\"merch-card__price\" data-product-price>");
     // The product's own Commerce image; merchant products without one keep the
     // "No image" placeholder, and only seeded demo products get a demo image.
-    expect(catalog).toContain("{commerce ? <ProductMedia image={commerce.image} productId={commerce.id} fallbackSrc={demoPlaceholderImage(commerce.sku, item.id)}");
+    expect(catalog).toContain("{commerce ? <ProductMedia image={productImage(commerce, item.image)} productId={commerce.id} fallbackSrc={demoPlaceholderImage(commerce.sku, item.id)}");
     expect(catalog).not.toContain("fallbackSrc={`/merch/");
     const page = readFileSync("starter/src/pages/categories/[slug].astro", "utf8");
     expect(page).toContain('profile === "shipping" && listedCategory');

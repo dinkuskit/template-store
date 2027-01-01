@@ -3,6 +3,7 @@ import { runMigrations } from "emdash/db";
 import { createDialect } from "emdash/db/sqlite";
 import { applySeed } from "emdash/seed";
 import { Kysely, sql } from "kysely";
+import { upgradeStorefrontProductMedia } from "../../starter/src/features/store-shell/product-schema-upgrade.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 let db: Kysely<never>;
@@ -64,6 +65,7 @@ describe("re-seeding a populated store from before the product-category labels",
     // The seed as it was on main before this change, applied with its content.
     const before = JSON.parse(readFileSync(new URL("../fixtures/seed-before-product-categories.json", import.meta.url), "utf8"));
     await applySeed(existing as never, before, { includeContent: true, onConflict: "skip", skipMediaDownload: true });
+    await upgradeStorefrontProductMedia(existing);
     // Merchant edits made after setup.
     await sql`update ec_categories set title = 'Caps & Hats' where slug = 'hats'`.execute(existing);
     await sql`update _emdash_taxonomy_defs set label = 'Journal topics' where name = 'tag'`.execute(existing);

@@ -57,6 +57,25 @@ export async function readCommerceCatalog(context?: InstalledCatalogContext): Pr
 /** Carts up to this many lines look items up one by one; larger carts read the catalog. */
 const SNAPSHOT_ITEM_LOOKUP_LIMIT = 8;
 
+/** Commerce's pictures take priority over an optional EmDash editorial image. */
+export function productImage(product: PublicCommerceProduct, editorial?: PublicCommerceImage | null) {
+  return product.image ?? product.gallery[0] ?? editorial ?? null;
+}
+
+/** Resolve a Media Library reference through the store's own public media URLs. */
+export function resolveStorefrontImage(image: PublicCommerceImage | null, context: { request: Request; runtime: unknown }) {
+  return resolveCommerceImage(image, {
+    origin: new URL(context.request.url).origin,
+    getPublicMediaUrl: (context.runtime as { getPublicMediaUrl?: (key: string) => string } | null)?.getPublicMediaUrl,
+    async getMedia(id) {
+      const result = await handleMediaGet(await getDb(), id);
+      const item = result.success ? result.data?.item : null;
+      if (!item?.storageKey || !item.mimeType) return null;
+      return { mimeType: item.mimeType, storageKey: item.storageKey, status: item.status };
+    },
+  });
+}
+
 /**
  * Resolve a cart thumbnail through the same media contract as ProductMedia.
  * No resolvable Commerce image means no thumbnail; the cart shows a neutral
@@ -68,22 +87,7 @@ async function resolveSnapshotThumbnail(
   context?: InstalledCatalogContext,
 ): Promise<GuestCartPublicThumbnail | null> {
   if (!listable || !image || !context) return null;
-  const resolved = await resolveCommerceImage(image, {
-    origin: new URL(context.request.url).origin,
-    getPublicMediaUrl: (
-      context.runtime as { getPublicMediaUrl?: (storageKey: string) => string } | null | undefined
-    )?.getPublicMediaUrl,
-    async getMedia(mediaId) {
-      try {
-        const result = await handleMediaGet(await getDb(), mediaId);
-        const item = result.success ? result.data?.item : null;
-        if (!item?.storageKey || !item.mimeType) return null;
-        return { mimeType: item.mimeType, storageKey: item.storageKey, status: item.status };
-      } catch {
-        return null;
-      }
-    },
-  });
+  const resolved = await resolveStorefrontImage(image, context);
   return resolved ? { src: resolved.src, alt: resolved.alt } : null;
 }
 

@@ -23,7 +23,6 @@ function product(id: string, itemId: string, category = "tees") {
       id: `01${id}`,
       title: id,
       description: "Description",
-      visual_label: "TEE",
       categories: [category],
     },
   };
@@ -99,19 +98,14 @@ describe("canonical product routes", () => {
     expect(pageCommerceItemId(page("canvas-cap", "01CAP"), new Map([["01CAP", "cat_cap"]]))).toBe("cat_cap");
   });
 
-  // template-sells-anything-20261027: a store may sell anything, so a migrated
-  // seed or nutrient product with no placeholder art is a product like any other.
-  it("keeps products of any kind, with or without placeholder art", () => {
-    const seeds = { id: "runtz-candy-kush", data: { id: "01RUNTZ", title: "Runtz Candy Kush", description: "Fruity.", categories: ["hats"] } };
+  it("ignores legacy artwork labels and reads only Media Library references", () => {
     const tee = product("everyday-tee", "item-1");
-    const result = readProductEntries([seeds, tee, {
-      id: "mycrobes", data: { id: "01MYC", title: "Mycrobes", categories: [], visual_label: "JAR" },
-    }], categories, new Map([["01RUNTZ", "wc-var-1938"], [tee.data.id, "item-1"], ["01MYC", "item-2"]]));
-    expect(result.errors).toEqual([]);
-    expect(result.products.map((entry) => [entry.id, entry.illustration])).toEqual([
-      ["runtz-candy-kush", null],
-      ["everyday-tee", "tee"],
-      ["mycrobes", null],
-    ]);
+    const old = { ...tee, data: { ...tee.data, visual_label: "TEE" } };
+    const read = (page: typeof tee) => readProductEntries([page], categories, links([page])).products[0];
+    expect(read(old)).toEqual(read(tee));
+    expect(read(old)?.image).toBeNull();
+    const image = { id: "media-tee", alt: "Cotton tee", src: "ignored" };
+    const withMedia = { ...old, data: { ...old.data, image } };
+    expect(read(withMedia)?.image).toEqual({ id: image.id, alt: image.alt, width: null, height: null, placeholder: false });
   });
 });

@@ -37,10 +37,10 @@ const PRODUCT_SVGS = [
 ] as const;
 
 const MERCH_SVGS = [
-  "starter/public/merch/tee.svg",
-  "starter/public/merch/hoodie.svg",
-  "starter/public/merch/cap.svg",
-  "starter/public/merch/beanie.svg",
+  "starter/seed/merch/tee.svg",
+  "starter/seed/merch/hoodie.svg",
+  "starter/seed/merch/cap.svg",
+  "starter/seed/merch/beanie.svg",
 ] as const;
 
 function assertValidSvgXml(svgSource: string, fileLabel: string): void {
@@ -110,7 +110,7 @@ describe("A2 — Pigment Drift product illustrations & living hero/card ink-wash
       resolve("starter/src/features/store-shell/MerchCatalog.astro"),
       "utf8",
     );
-    expect(merchCatalog).toContain('data-pigment-drift="product-media"');
+    expect(merchCatalog).toContain("<ProductMedia image={item.image}");
     expect(merchCatalog).toContain(".merch-card:hover");
 
     const storeFooter = readFileSync(

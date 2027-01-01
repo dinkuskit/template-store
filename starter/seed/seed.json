@@ -104,9 +104,9 @@
           }
         },
         {
-          "slug": "visual_label",
-          "label": "Placeholder art (optional, used only when Commerce has no image)",
-          "type": "string"
+          "slug": "image",
+          "label": "Editorial image",
+          "type": "image"
         },
         {
           "slug": "product_category",
@@ -596,7 +596,7 @@
           "title": "Everyday Tee",
           "categories": ["tees"],
           "description": "A clean, versatile tee for the everyday rotation.",
-          "visual_label": "TEE"
+          "image": { "$media": { "file": "merch/tee.svg", "alt": "Classic short-sleeve tee" } }
         }
       },
       {
@@ -607,7 +607,7 @@
           "title": "Boxy Tee",
           "categories": ["tees"],
           "description": "An easy silhouette with a relaxed feel.",
-          "visual_label": "TEE"
+          "image": { "$media": { "file": "merch/tee.svg", "alt": "Classic short-sleeve tee" } }
         }
       },
       {
@@ -618,7 +618,7 @@
           "title": "Pullover Hoodie",
           "categories": ["hoodies"],
           "description": "A comfortable layer for cooler days.",
-          "visual_label": "HOODIE"
+          "image": { "$media": { "file": "merch/hoodie.svg", "alt": "Pullover hoodie" } }
         }
       },
       {
@@ -629,7 +629,7 @@
           "title": "Canvas Cap",
           "categories": ["hats"],
           "description": "A simple finishing touch for casual days.",
-          "visual_label": "CAP"
+          "image": { "$media": { "file": "merch/cap.svg", "alt": "Canvas baseball cap" } }
         }
       },
       {
@@ -640,7 +640,7 @@
           "title": "Ribbed Beanie",
           "categories": ["hats"],
           "description": "A soft, close-fitting cold-weather staple.",
-          "visual_label": "BEANIE"
+          "image": { "$media": { "file": "merch/beanie.svg", "alt": "Ribbed knit beanie" } }
         }
       }
     ]

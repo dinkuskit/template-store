@@ -11,7 +11,7 @@ import {
   COMMERCE_PRODUCT_FIELD,
   PAGE_URL_PATTERN,
   PRODUCT_CATEGORY_FIELD_INPUT,
-  VISUAL_LABEL_FIELD_LABEL,
+  upgradeStorefrontProductMedia,
   ensureStorefrontCategoryProducts,
   ensureStorefrontProductCategory,
   ensureStorefrontPageAddresses,
@@ -41,7 +41,11 @@ describe("storefront product schema upgrade (template-sells-anything-20261027)",
     for (const field of ADDED_PRODUCT_FIELDS) {
       expect(seeded.find((entry: { slug: string }) => entry.slug === field.slug)).toEqual(field);
     }
-    expect(seeded.find((entry: { slug: string }) => entry.slug === "visual_label")).toEqual({ slug: "visual_label", label: VISUAL_LABEL_FIELD_LABEL, type: "string" });
+    expect(JSON.stringify(seeded)).not.toMatch(/visual_label|Placeholder art/);
+    for (const product of seedNow().content.products) {
+      expect(product.data).not.toHaveProperty("visual_label");
+      expect(product.data.image.$media.file).toMatch(/\.svg$/);
+    }
     expect(seeded.find((entry: { slug: string }) => entry.slug === PRODUCT_CATEGORY_FIELD_INPUT.slug)).toEqual(PRODUCT_CATEGORY_FIELD_INPUT);
     const categoryFields = seedNow().collections.find((collection: { slug: string }) => collection.slug === "categories").fields;
     expect(categoryFields.find((entry: { slug: string }) => entry.slug === CATEGORY_PRODUCTS_FIELD.slug)).toEqual(CATEGORY_PRODUCTS_FIELD);
@@ -52,15 +56,17 @@ describe("storefront product schema upgrade (template-sells-anything-20261027)",
   });
 
   // `pnpm search:upgrade` runs only the upgrade, with no re-seed, so these tests do too.
-  it("drops the old required placeholder art and adds summary, details and their block types with no re-seed", async () => {
+  it("makes populated legacy art optional and adds summary, details and their block types with no re-seed", async () => {
     const blockTypes = async () => (await sql<{ slug: string }>`select slug from _emdash_block_types order by slug`.execute(db)).rows.map((row) => row.slug);
     expect((await fields()).visual_label?.required).toBe(1);
     expect((await fields()).summary).toBeUndefined();
     expect(await blockTypes()).toEqual(["home_opener", "query_card", "rich_text"]);
 
     await ensureStorefrontProductFields(db);
+    await upgradeStorefrontProductMedia(db);
     const after = await fields();
-    expect(after.visual_label).toMatchObject({ required: 0, label: VISUAL_LABEL_FIELD_LABEL });
+    expect(after.visual_label?.required).toBe(0);
+    expect(after.image).toMatchObject({ required: 0, type: "image" });
     expect(after.summary?.type).toBe("portableText");
     expect(after.details?.type).toBe("blocks");
     expect(await blockTypes()).toEqual(["collapsible_section", "home_opener", "query_card", "rich_text", "spec_table"]);
@@ -69,11 +75,19 @@ describe("storefront product schema upgrade (template-sells-anything-20261027)",
       where t.slug in ('collapsible_section', 'spec_table') order by t.slug`.execute(db)).rows.map((row) => row.slug)).toEqual(["collapsible_section", "spec_table"]);
 
     // Re-running changes nothing, and a merchant's own labels survive.
-    await sql`update _emdash_fields set label = 'Art' where slug = 'visual_label'`.execute(db);
+    await sql`update _emdash_fields set label = 'Photo' where slug = 'image'`.execute(db);
     await sql`update _emdash_block_types set label = 'Specs' where slug = 'spec_table'`.execute(db);
     await ensureStorefrontProductFields(db);
-    expect((await fields()).visual_label).toMatchObject({ required: 0, label: "Art" });
+    await upgradeStorefrontProductMedia(db);
+    expect((await fields()).image?.label).toBe("Photo");
     expect((await sql<{ label: string }>`select label from _emdash_block_types where slug = 'spec_table'`.execute(db)).rows[0]?.label).toBe("Specs");
+  });
+
+  it("preserves a merchant's repurposed label and its saved values without requiring it", async () => {
+    await sql`update _emdash_fields set label = 'Art' where slug = 'visual_label'`.execute(db);
+    await upgradeStorefrontProductMedia(db);
+    expect((await fields()).visual_label).toMatchObject({ required: 0, label: "Art" });
+    expect((await sql`select visual_label from ec_products where slug = 'canvas-cap'`.execute(db)).rows).toEqual([{ visual_label: "CAP" }]);
   });
 
   // template-product-category-field-20261124: one standard category per product, empty until the owner picks it.
@@ -177,6 +191,7 @@ describe("storefront product schema upgrade (template-sells-anything-20261027)",
     const pageAddress = async () => (await sql<{ url_pattern: string | null }>`
       select url_pattern from _emdash_collections where slug = 'pages'`.execute(db)).rows[0]?.url_pattern;
     expect(seedNow().collections.find((collection: { slug: string }) => collection.slug === "pages").urlPattern).toBe(PAGE_URL_PATTERN);
+    await upgradeStorefrontProductMedia(db);
     await applySeed(db as never, seedNow(), options);
     expect(await pageAddress()).toBeNull();
     const redirects = (await sql<{ source: string; destination: string; type: number }>`

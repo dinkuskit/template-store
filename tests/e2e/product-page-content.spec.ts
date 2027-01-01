@@ -67,7 +67,14 @@ test("a product of any kind shows its rich summary, sections and gallery", async
   expect((await request.get("/_emdash/api/setup/dev-bypass")).ok()).toBe(true);
   const suffix = `${testInfo.project.name.replace(/[^a-z0-9]/giu, "-").toLowerCase()}-${randomUUID().slice(0, 8)}`;
 
-  // A seed packet: no apparel placeholder art, sold through Commerce with a gallery. Its page comes first;
+  const schema = await request.get("/_emdash/api/schema/collections/products/fields", { headers: csrf });
+  expect(schema.ok()).toBe(true);
+  const fields = unwrap<{ items: { slug: string; label: string }[] }>(await schema.json()).items;
+  expect(fields.map((field) => field.slug)).toContain("title");
+  expect(fields.map((field) => field.slug)).not.toContain("visual_label");
+  expect(fields.some((field) => field.label.includes("Placeholder art"))).toBe(false);
+
+  // A seed packet sold through Commerce with a gallery. Its page comes first;
   // Commerce creates the product for the page (no product without a page).
   const slug = `runtz-candy-kush-${suffix}`;
   const entry = await request.post("/_emdash/api/content/products", {
@@ -246,7 +253,7 @@ test("a product of any kind shows its rich summary, sections and gallery", async
   }
 });
 
-test("a published product with no placeholder art and no Commerce image says No image", async ({ page, request }, testInfo) => {
+test("a published product without media says No image", async ({ page, request }, testInfo) => {
   test.setTimeout(120_000);
   expect((await request.get("/_emdash/api/setup/dev-bypass")).ok()).toBe(true);
   const slug = `plain-nutrient-${testInfo.project.name.replace(/[^a-z0-9]/giu, "-").toLowerCase()}-${randomUUID().slice(0, 8)}`;
@@ -265,6 +272,7 @@ test("a published product with no placeholder art and no Commerce image says No 
     await expect(page.locator(`[data-product-page="${slug}"] h1`)).toHaveText("Aloe Vera Flakes");
     // The page shows its Commerce product, which has no image.
     await expect(page.locator(`[data-product-page="${slug}"] [data-commerce-image-placeholder="${itemId}"]`)).toHaveText("No image");
+    await expect(page.locator("[data-product-stage-visual] img")).toHaveCount(0);
     await expect(page.locator(".product-detail__description")).toHaveText("Organic.");
     await expect(page.locator("[data-product-details]")).toHaveCount(0);
     await expect(page.locator("[data-gallery-extras], .product-gallery--multiple")).toHaveCount(0);

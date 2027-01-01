@@ -29,9 +29,18 @@ test("products are visible in the canonical category catalog", async ({ page, re
   await expect(page.locator("[data-merch-item=dinkus-template-unpriced-product]")).toHaveCount(0);
   await expect(page.locator("[data-merch-item=everyday-tee]")).toHaveAttribute("data-merch-source", "managed");
   await expect(page.locator("[data-merch-item=canvas-cap]")).toHaveAttribute("data-merch-source", "unmanaged");
-  const illustrations = page.locator("[data-merch-catalog] .merch-card__visual img");
+  // Previously published Query Cards still address these files directly. Fresh
+  // product entries must instead resolve their own Media Library references.
+  for (const file of ["cap", "tee", "hoodie", "beanie"]) {
+    const legacy = await request.get(`/merch/${file}.svg`, { maxRedirects: 0 });
+    expect(legacy.status()).toBe(200);
+    expect(legacy.headers()["content-type"]).toMatch(/^image\/svg\+xml/);
+    expect(await legacy.text()).toContain("<svg");
+  }
+  const illustrations = page.locator("[data-merch-catalog] img[data-commerce-image][data-placeholder=false]");
   await expect(illustrations).toHaveCount(5);
   for (const image of await illustrations.all()) {
+    await expect(image).toHaveAttribute("src", /^\/_emdash\/api\/media\/file\//);
     await image.scrollIntoViewIfNeeded();
     await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth > 0)).toBe(true);
   }

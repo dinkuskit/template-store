@@ -59,7 +59,6 @@ const products = [
     data: {
       title: "Hat",
       description: "A <hat> for the shop",
-      visual_label: "CAP",
       id: "01HAT",
       categories: ["tees"],
     },
@@ -69,7 +68,6 @@ const products = [
     data: {
       title: "Cap",
       description: "A cap",
-      visual_label: "CAP",
       id: "01CAP",
       categories: ["tees"],
     },
@@ -79,7 +77,6 @@ const products = [
     data: {
       title: "Mug",
       description: "A mug",
-      visual_label: "TEE",
       id: "01MUG",
       categories: ["tees"],
     },
@@ -570,7 +567,7 @@ describe("installed Commerce feed facts", () => {
     const productCount = 20;
     const cmsProducts = Array.from({ length: productCount }, (_, index) => ({
       id: `item-${index}`,
-      data: { title: `Item ${index}`, description: `Desc ${index}`, visual_label: "CAP", id: `01ITEM${index}`, categories: ["tees"] },
+      data: { title: `Item ${index}`, description: `Desc ${index}`, id: `01ITEM${index}`, categories: ["tees"] },
     }));
     const catalogItems = Array.from({ length: productCount }, (_, index) => ({
       id: `commerce-item-${index}`,
