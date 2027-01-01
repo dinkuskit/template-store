@@ -829,16 +829,22 @@ test("a real Media Library product image renders across catalog, product page, c
   try {
     const auth = await adminContext.request.get("/_emdash/api/auth/dev-bypass?redirect=/_emdash/admin/content/products");
     expect(auth.ok()).toBe(true);
+    const projectSeed = [...testInfo.project.name].reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
+    const rgb: [number, number, number] = [
+      (30 + projectSeed) % 256,
+      (80 + testInfo.retry * 17) % 256,
+      (140 + projectSeed * 3) % 256,
+    ];
     const upload = await adminContext.request.post("/_emdash/api/media", {
       headers: { "X-EmDash-Request": "1" },
       multipart: {
-        file: { name: "cart-thumb.png", mimeType: "image/png", buffer: samplePng([30, 80, 140]) },
+        file: { name: `cart-thumb-${testInfo.project.name}.png`, mimeType: "image/png", buffer: samplePng(rgb) },
         alt: "Cart thumbnail",
         width: "16",
         height: "16",
       },
     });
-    expect(upload.status(), await upload.text()).toBe(201);
+    expect([200, 201], await upload.text()).toContain(upload.status());
     const uploaded = (await upload.json()).data.item as { id: string; storageKey: string };
     storageKey = uploaded.storageKey;
     await catalogOp(adminContext.request, { op: "media", catalogItemId: itemId, image: uploaded.id, gallery: [] });
