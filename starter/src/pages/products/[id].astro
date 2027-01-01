@@ -252,18 +252,20 @@ const siteTitle = await loadStoreSiteTitle();
                 <span>{value}</span><span class="product-variant__sold-out"> (sold out)</span>
               </label>)}
             </fieldset>)}
-            {variants.length > 0 && <noscript>
+            {selectedVariant && <noscript>
               <style is:inline>[data-product-variants]{display:none!important}</style>
-              <form method="get" action={Astro.url.pathname} class="product-options-fallback" data-product-options-fallback>
-                <label for="product-option">Product option</label>
-                <p id="product-option-help">View an option to check its price and availability before adding it.</p>
-                <select id="product-option" name="variant" aria-describedby="product-option-help">
-                  {variants.map(member => <option value={member.id} selected={member.id === selectedVariant?.id}>
-                    {member.selections.map(([, value]) => value).join(" / ")} — {member.priceText} · {availabilityLabels[member.availability.status]}
-                  </option>)}
-                </select>
-                <button type="submit">View option</button>
-              </form>
+              <div id="product-option" data-product-options-fallback>
+                {variants.length > 1 && <details>
+                  <summary>Change option</summary>
+                  {variants.map(member => member.id !== selectedVariant.id && (
+                    <a href={`?variant=${encodeURIComponent(member.id)}#product-option`}>
+                      <strong>{member.selections.map(([, value]) => value).join(" / ")}</strong>
+                      {member.priceText} · {availabilityLabels[member.availability.status]}
+                    </a>
+                  ))}
+                </details>}
+                <strong>Selected: {selectedVariant.selections.map(([, value]) => value).join(" / ")}</strong>
+              </div>
             </noscript>}
             {variantMembers.length > 0 && <script type="application/json" data-variant-members set:html={jsonLdScript(variantMembers)} />}
             {managed && <p class="product-detail__price" data-product-price><PriceDisplay regularText={managed.price.regularText} saleText={managed.price.saleText} /></p>}
@@ -426,13 +428,12 @@ const siteTitle = await loadStoreSiteTitle();
   .product-detail__status{font-size:1.25rem;font-weight:800;margin:2rem 0 .5rem;text-wrap:balance}
   .product-detail__notice{line-height:1.5;color:var(--store-muted)}
   .product-detail__back{display:inline-block;margin-top:2rem;color:inherit;font-weight:800;text-underline-offset:.25em}
-  .product-options-fallback{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin:1rem 0}
-  .product-options-fallback label{flex-basis:100%;font-weight:800}
-  .product-options-fallback p{flex-basis:100%;margin:0;color:var(--store-muted);line-height:1.5}
-  .product-options-fallback select{width:14rem;max-width:100%;min-height:44px;padding:.5rem;background:var(--store-surface);color:var(--store-ink);border:1.5px solid currentColor;border-radius:.4rem;font:inherit}
-  .product-options-fallback button{min-height:44px;padding:.7rem 1rem;border:1.5px solid currentColor;border-radius:.4rem;background:var(--store-surface);color:var(--store-ink);font:inherit;font-weight:800;cursor:pointer}
-  .product-options-fallback button:hover{background:var(--store-surface-subtle)}
-  .product-options-fallback button:active{transform:translateY(1px)}
+  #product-option{scroll-margin-top:7rem;line-height:1.5}
+  #product-option details{margin-bottom:1rem}
+  #product-option summary{cursor:pointer;min-height:44px;padding:.625rem 0;font-weight:800}
+  #product-option a{display:block;margin-top:.5rem;padding:.6rem .8rem;border:1px solid var(--store-ink-border);border-radius:.4rem;background:var(--store-surface);color:inherit;text-decoration:none}
+  #product-option a strong{display:block;text-decoration:underline;text-underline-offset:.15em}
+  #product-option a:hover{background:var(--store-surface-subtle)}
   .product-variants{display:flex;flex-wrap:wrap;gap:.5rem;border:0;padding:0;margin:1rem 0}.product-variants legend{font-weight:800;margin-bottom:.5rem}
   .product-variant{display:inline-flex;min-height:44px;gap:.35rem;align-items:center;padding:.45rem .8rem;border:1.5px solid var(--store-ink-border);border-radius:.4rem;background:var(--store-surface);box-shadow:2px 2px 0 var(--store-shadow);cursor:pointer}
   .product-variant__sold-out{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
