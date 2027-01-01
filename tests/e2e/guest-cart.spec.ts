@@ -2,12 +2,13 @@ import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
+import { deflateSync } from "node:zlib";
 
 import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
 
 import type { DinkusStorefrontActions } from "../../starter/src/features/guest-cart/webmcp";
 import { proofDatabase } from "./helpers/store-paths";
-import { COMMERCE_SKU_INDEX, listCatalog, openProductsList, sellProduct } from "./helpers/product-page";
+import { COMMERCE_SKU_INDEX, catalogOp, listCatalog, openProductsList, sellProduct } from "./helpers/product-page";
 
 // The cart lives in Commerce; the browser holds only its key in an HttpOnly cookie
 // (template-cart-real-form-20261113, template-cart-count-cookie-20261113).
@@ -787,4 +788,94 @@ test("the thank-you page trusts only the order behind the cart cookie", async ({
   await expect(shopper.locator("[data-guest-cart-line]")).toHaveCount(1);
   await shopper.screenshot({ path: resolve(root, "cart-kept.png"), fullPage: true, animations: "disabled" });
   await context.close();
+});
+
+function samplePng(rgb: [number, number, number]): Buffer {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const typeBuf = Buffer.from(type, "ascii");
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const body = Buffer.concat([typeBuf, data]);
+    let crc = 0xffffffff;
+    for (const byte of body) crc = crcTable[(crc ^ byte) & 0xff]! ^ (crc >>> 8);
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 0);
+    return Buffer.concat([len, body, crcBuf]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(16, 0);
+  header.writeUInt32BE(16, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: 16 }, () => rgb).flat())]);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(Buffer.concat(Array.from({ length: 16 }, () => row)))),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+test("a real Media Library product image renders across catalog, product page, cart, and checkout", async ({ browser }, testInfo) => {
+  test.setTimeout(180_000);
+  const { itemId, productPath } = await storeWithProduct(browser, testInfo, "media-thumb", false);
+  const adminContext = await browser.newContext({ viewport: testInfo.project.use.viewport });
+  let storageKey = "";
+  try {
+    const auth = await adminContext.request.get("/_emdash/api/auth/dev-bypass?redirect=/_emdash/admin/content/products");
+    expect(auth.ok()).toBe(true);
+    const upload = await adminContext.request.post("/_emdash/api/media", {
+      headers: { "X-EmDash-Request": "1" },
+      multipart: {
+        file: { name: "cart-thumb.png", mimeType: "image/png", buffer: samplePng([30, 80, 140]) },
+        alt: "Cart thumbnail",
+        width: "16",
+        height: "16",
+      },
+    });
+    expect(upload.status(), await upload.text()).toBe(201);
+    const uploaded = (await upload.json()).data.item as { id: string; storageKey: string };
+    storageKey = uploaded.storageKey;
+    await catalogOp(adminContext.request, { op: "media", catalogItemId: itemId, image: uploaded.id, gallery: [] });
+  } finally {
+    await adminContext.close();
+  }
+
+  const shopperContext = await browser.newContext({ viewport: testInfo.project.use.viewport });
+  try {
+    const shopper = await shopperContext.newPage();
+    const assertDecodedMediaImg = async (locator: ReturnType<Page["locator"]>) => {
+      await expect(locator).toBeVisible();
+      await expect(locator).toHaveAttribute("src", `/_emdash/api/media/file/${storageKey}`);
+      await locator.scrollIntoViewIfNeeded();
+      await expect.poll(() =>
+        locator.evaluate((el) => el instanceof HTMLImageElement && el.complete && el.naturalWidth > 0),
+      ).toBe(true);
+    };
+
+    await shopper.goto("/");
+    await assertDecodedMediaImg(shopper.locator(`[data-commerce-catalog] img[data-commerce-image="${itemId}"]`));
+
+    await shopper.goto(productPath);
+    await assertDecodedMediaImg(shopper.locator(`[data-product-page] img[data-commerce-image="${itemId}"]`));
+
+    const added = await shopper.request.post("/cart/add", {
+      form: { id: itemId, quantity: "1" },
+      headers: { origin: new URL(testInfo.project.use.baseURL!).origin },
+    });
+    expect(added.ok()).toBe(true);
+
+    await shopper.goto("/cart");
+    await assertDecodedMediaImg(shopper.locator(`[data-guest-cart-line="${itemId}"] img[data-guest-cart-thumbnail-img]`));
+
+    await shopper.goto("/checkout");
+    await assertDecodedMediaImg(shopper.locator(`[data-guest-cart-line="${itemId}"] img[data-guest-cart-thumbnail-img]`));
+  } finally {
+    await shopperContext.close();
+  }
 });

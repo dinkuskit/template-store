@@ -20,6 +20,7 @@ import { loadMerchantStoreSettings, saveMerchantStoreSettings } from "@dinkuskit
 import { DEMO_PRODUCTS } from "../../../../../starter/src/features/demo-catalog/demo-seed-policy.js";
 import { PLAYGROUND_INSTALLED_PLUGIN_IDS } from "../playground-plugins/registry-plugins.mjs";
 import { ensurePlaygroundSampleOrders, PLAYGROUND_SAMPLE_ORDER_SKUS } from "./demo-orders.js";
+import { ensurePlaygroundMediaAssets, linkPlaygroundDemoProductMedia } from "./media-seed.js";
 import { callCommerceRoute, ensureDemoCatalogThroughCommerce, type CommerceSeedRuntime } from "../../../../../starter/src/features/demo-catalog/demo-registry-seed.js";
 import { PLAYGROUND_TOUR_PAGE_ENTRY } from "../playground-tour/copy.js";
 
@@ -178,20 +179,28 @@ export async function ensurePlaygroundDemoCatalog(
     return { created: [], connected };
   }
 
-  // Phase 1: storage indexes (prerequisite for Commerce writes), merchant settings, and playground CMS pages.
+  // Phase 1: storage indexes (prerequisite for Commerce writes), merchant settings, playground CMS pages, and deterministic Media Library entries.
   await Promise.all([
     ensureCommerceStorageIndexes(db),
     ensureMerchantSettings(db),
     applySeed(db as Parameters<typeof applySeed>[0], { version: "1", content: { pages: [PLAYGROUND_CONNECT_PAGE_ENTRY, PLAYGROUND_TOUR_PAGE_ENTRY] } } as SeedFile, {
       includeContent: true, onConflict: "skip", skipMediaDownload: true,
     }),
+    ensurePlaygroundMediaAssets(db as never),
   ]);
 
-  // Phase 2: demo catalog creation and pretend DinkusKit connection touch disjoint storage and can run concurrently.
+  // Phase 2: demo catalog creation (with storage omitted so SVG upload is bypassed) and pretend DinkusKit connection.
+  const catalogRuntime: CommerceSeedRuntime = {
+    db: options.runtime.db,
+    getPluginRouteMeta: (pluginId, path) => options.runtime.getPluginRouteMeta(pluginId, path),
+    handlePluginApiRoute: (pluginId, method, path, request, user) =>
+      options.runtime.handlePluginApiRoute(pluginId, method, path, request, user),
+  };
   const [{ created, skus }, connected] = await Promise.all([
-    ensureDemoCatalogThroughCommerce(options.runtime, PLAYGROUND_COMMERCE_ID, options.origin),
+    ensureDemoCatalogThroughCommerce(catalogRuntime, PLAYGROUND_COMMERCE_ID, options.origin),
     ensureCommerceConnected(options.runtime, options.origin),
   ]);
+  await linkPlaygroundDemoProductMedia(db as never, options.runtime, PLAYGROUND_COMMERCE_ID, options.origin, skus, new Set(created));
 
   // Reuse SKU mappings returned by catalog creation; only scan catalog_items when a needed sample SKU wasn't created here.
   if (!PLAYGROUND_SAMPLE_ORDER_SKUS.every((sku) => skus.has(sku))) {
