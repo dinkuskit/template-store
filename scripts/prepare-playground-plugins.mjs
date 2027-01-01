@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { resolve } from "node:path";
 import { bundlePlugin } from "@emdash-cms/plugin-cli";
 import { ensurePlaygroundCommerceBuild, playgroundCommercePin } from "./lib/playground-commerce.mjs";
+import { stripNestedGit, writePinStamp } from "./lib/pinned-build.mjs";
 
 // The playground installs Payments and Ship as Registry plugins, as a real
 // store does. Each comes from its exact release tag and is packed with the
@@ -32,6 +33,11 @@ for (const [name, pin] of Object.entries(pins)) {
   const out = resolve(outRoot, name);
   const stampPath = resolve(out, "source.json");
   if (existsSync(stampPath) && JSON.parse(readFileSync(stampPath, "utf8")).commit === pin.commit) {
+    const cachedSource = resolve(sourceRoot, name);
+    if (existsSync(cachedSource)) {
+      writePinStamp(cachedSource, pin.commit);
+      stripNestedGit(cachedSource);
+    }
     console.log(`playground plugins: ${name} ${pin.tag} ready`);
     continue;
   }
@@ -50,6 +56,8 @@ for (const [name, pin] of Object.entries(pins)) {
   const build = resolve(out, "build");
   mkdirSync(build, { recursive: true });
   const artifact = await bundlePlugin({ dir: source, outDir: build });
+  writePinStamp(source, pin.commit);
+  stripNestedGit(source);
   const packed = resolve(out, "package");
   mkdirSync(packed, { recursive: true });
   const untar = spawnSync("tar", ["-xzf", artifact.tarballPath, "-C", packed], { stdio: "inherit" });
