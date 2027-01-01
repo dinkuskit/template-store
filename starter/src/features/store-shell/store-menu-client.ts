@@ -1,9 +1,4 @@
-/**
- * Phone menu toggle and dropdowns for the store header. Without this script
- * the header still works: phones show the full menu stacked and desktop
- * dropdowns open on hover and keyboard focus. With it, every open dropdown is
- * one this script opened, so aria-expanded always matches what is shown.
- */
+// StoreHeader starts the phone toggle before first paint. No JS: all links stacked.
 const DESKTOP = "(min-width: 48rem)";
 
 export function hydrateStoreMenu(root: ParentNode = document): void {
@@ -14,8 +9,7 @@ export function hydrateStoreMenu(root: ParentNode = document): void {
     const toggle = header.querySelector<HTMLButtonElement>("[data-store-menu-toggle]");
     const nav = header.querySelector<HTMLElement>("[data-store-main-nav]");
     const parents = [...header.querySelectorAll<HTMLElement>("[data-store-menu-parent]")];
-    // Dropdowns opened by a desktop mouse hover close when the mouse leaves;
-    // a click on the chevron keeps them open until dismissed.
+    // A chevron click pins a hovered dropdown.
     const hovered = new Set<HTMLElement>();
 
     const setParent = (parent: HTMLElement, open: boolean) => {
@@ -33,7 +27,13 @@ export function hydrateStoreMenu(root: ParentNode = document): void {
     };
 
     if (toggle) {
+      toggle.onclick = null;
       toggle.hidden = false;
+      // Keep early links visible, including the one holding focus.
+      if (toggle.getAttribute("aria-expanded") === "true") {
+        setMenu(true);
+        if (!desktop.matches) for (const parent of parents) setParent(parent, true);
+      }
       toggle.addEventListener("click", () => setMenu(!header.hasAttribute("data-menu-open")));
     }
     for (const parent of parents) {

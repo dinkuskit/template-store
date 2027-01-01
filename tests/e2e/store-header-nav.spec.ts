@@ -324,6 +324,40 @@ test("the seeded main menu leads from every store page to the shop and its categ
   }
 });
 
+test("the phone menu starts closed and works while the page modules are loading", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let resume!: () => void;
+  const held = new Promise<void>((resolve) => { resume = resolve; });
+  await page.route("**/*", async (route) => {
+    if (route.request().resourceType() === "script") await held;
+    await route.continue();
+  });
+  const menu = page.locator("[data-store-menu-toggle]");
+  const nav = page.locator("[data-store-main-nav]");
+  const hats = nav.getByRole("link", { name: "Hats" });
+  const searchTop = () => page.locator("#store-header-search-input").evaluate((el) => el.getBoundingClientRect().top);
+  let top: number;
+  try {
+    await page.goto("/", { waitUntil: "commit" });
+    await expect(page.locator("main")).toBeVisible();
+    expect(await page.locator("[data-menu-ready]").count()).toBe(0);
+    expect(await nav.isVisible()).toBe(false);
+    top = await searchTop();
+    await menu.press("Enter");
+    await expect(menu).toHaveAttribute("aria-expanded", "true");
+    await expect(hats).toBeVisible();
+    await hats.focus();
+  } finally {
+    resume();
+  }
+  await expect(page.locator("[data-store-header][data-menu-ready]")).toBeVisible();
+  await expect(hats).toBeVisible();
+  await expect(hats).toBeFocused();
+  await menu.press("Enter");
+  await expect(nav).toBeHidden();
+  expect(await searchTop()).toBe(top);
+});
+
 test("without JavaScript the main menu still opens on hover and shows in full on phones", async ({ browser, baseURL }, testInfo) => {
   const context = await browser.newContext({ ...testInfo.project.use, baseURL, javaScriptEnabled: false });
   try {
