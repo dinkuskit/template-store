@@ -18,7 +18,7 @@ Neutral EmDash `1.8.0` storefront starter (`pnpm@11.9.0`, Node `24.22.0` per `.n
 
 ## Verify before pushing
 
-- `bin/verify-web quick` (`pnpm run verify:quick`) — runs `astro check`, `store` Vitest project, all `tests/workflows/*.test.mjs`, `check-features.mjs`, `check-import-boundaries.mjs` (merchant code never imports an app, `scripts/` or `tests/`, and an app replaces only the store files it may), `check-worktree-text.mjs`, `verify-media-mapping.mjs`, `git diff --check`.
+- `bin/verify-web quick` (`pnpm run verify:quick`) — runs `astro check`, `store` Vitest project, all `tests/workflows/*.test.mjs`, `check-features.mjs`, `check-import-boundaries.mjs` (merchant code never imports an app, `scripts/` or `tests/`, the storefront in `starter/src/` has no JSX and never imports React, React DOM or `@cloudflare/kumo`, and an app replaces only the store files it may), `check-worktree-text.mjs`, `verify-media-mapping.mjs`, `git diff --check`.
 - `bin/verify-web runtime` — runs the deploy workerd tests. `pnpm test` runs both Vitest projects (`store` and `runtime`).
 - `bin/verify-web checks` — adds the Node build and preview crawl to quick. `bin/verify-web browser` runs only Playwright. Set `VERIFY_E2E_LANES=2` for two isolated local lanes in browser or full mode. An explicit CI shard takes precedence.
 - `pnpm exec playwright test <spec> --project=chromium-desktop` — targeted browser check (add `--project=chromium-mobile` for UI/layout edits).
