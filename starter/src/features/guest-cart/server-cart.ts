@@ -100,6 +100,8 @@ export const CART_ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
   PAYMENTS_UNAVAILABLE: "Checkout is not available yet.",
   CHECKOUT_PENDING: "Checkout could not start just now. Try again in a minute.",
   INVENTORY_UNAVAILABLE: "An item in your cart just sold out. Check your cart and try again.",
+  INVENTORY_ENGINE_UNBOUND: "Inventory is currently unavailable. Please try again shortly.",
+  INVENTORY_ENGINE_UNHEALTHY: "Inventory is currently unavailable. Please try again shortly.",
   UNAVAILABLE: "The cart is unavailable right now. Try again in a moment.",
 });
 
@@ -356,6 +358,15 @@ export async function releaseUnpaidCoupons(ctx: ServerCartContext, hold = ctx.co
 /** Asks what became of the cart's checkout. One that is over gives back the discount uses it held. */
 export async function settleCart(ctx: ServerCartContext, cartKey: string): Promise<SettleCheckoutResult> {
   const settled = await storeHost.settleCheckout({ cartKey });
+  // Commerce 0.11+ with boundForms answers ATTEMPT_MISMATCH (with attemptId: null) on a `{}` recovery read
+  // once an attempt has been released or no attempt is active, and ALREADY_PAID when the cart is paid.
+  if (settled.status === "conflict" && settled.code === "ATTEMPT_MISMATCH" && settled.attemptId === null) {
+    await releaseUnpaidCoupons(ctx);
+    return { status: "ended", orderId: null };
+  }
+  if (settled.status === "conflict" && settled.code === "ALREADY_PAID") {
+    return { status: "paid", orderId: settled.attemptId, checkout: undefined };
+  }
   if (settled.status === "ended") await releaseUnpaidCoupons(ctx);
   return settled;
 }

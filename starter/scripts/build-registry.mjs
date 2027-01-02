@@ -81,6 +81,13 @@ export function registryConfig(env, { starter = false } = {}) {
   if (adminEnabled !== "0" && adminEnabled !== "1") throw new Error("Invalid DINKUS_EMDASH_ADMIN_ENABLED");
   const accessOptions = registryAccessOptions(env);
   const emailFrom = storeEmailFrom(env, siteUrl.origin);
+  const inventoryId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+  const inventoryPoolId = env.DINKUS_INVENTORY_POOL_ID?.trim() || "primary";
+  const inventoryLocationId = env.DINKUS_INVENTORY_LOCATION_ID?.trim() || "location_1";
+  const inventoryReturnsId = env.DINKUS_INVENTORY_RETURNS_ID?.trim() || "location_2";
+  if (!inventoryId.test(inventoryPoolId) || !inventoryId.test(inventoryLocationId) || !inventoryId.test(inventoryReturnsId) || inventoryLocationId === inventoryReturnsId) {
+    throw new Error("Invalid Store Worker inventory binding configuration");
+  }
   return {
     $schema: "../../node_modules/wrangler/config-schema.json",
     name: workerName,
@@ -100,12 +107,21 @@ export function registryConfig(env, { starter = false } = {}) {
       DINKUS_EMAIL_FROM: emailFrom,
       DINKUS_REGISTRY_ACCESS_ENABLED: accessOptions ? "1" : "0",
       ...(accessOptions ? { DINKUS_REGISTRY_ACCESS_TEAM_DOMAIN: accessOptions.teamDomain } : {}),
+      INVENTORY_STORE: {
+        storeId: siteUrl.origin,
+        siteId: workerName,
+        poolId: inventoryPoolId,
+        locationId: inventoryLocationId,
+        returnsId: inventoryReturnsId,
+      },
     },
     assets: { binding: "ASSETS", directory: "../../dist/client", run_worker_first: true },
     d1_databases: [{ binding: "DB", database_name: databaseName, database_id: databaseId }],
     r2_buckets: [{ binding: "MEDIA", bucket_name: bucketName }],
     kv_namespaces: [{ binding: "SESSION", id: sessionId }],
     worker_loaders: [{ binding: "LOADER" }],
+    durable_objects: { bindings: [{ name: "INVENTORY_POOL", class_name: "InventoryPool" }] },
+    migrations: [{ tag: "v1", new_sqlite_classes: ["InventoryPool"] }],
     triggers: { crons: ["* * * * *"] },
     ratelimits: [{ name: "RATE_LIMITER", namespace_id: rateNamespace, simple: { limit: 120, period: 60 } }],
     // The store's Cloudflare sender (store-email-sender-20261122), sending from DINKUS_EMAIL_FROM.
@@ -144,6 +160,8 @@ export function starterBuildConfig(store) {
     [store.d1_databases.filter((entry) => entry.binding === "DB" || entry.database_name === "DB").length === 1, "exactly one D1 database called DB"],
     [store.secrets?.required?.includes("EMDASH_ENCRYPTION_KEY"), "secrets.required EMDASH_ENCRYPTION_KEY"],
     [store.worker_loaders?.some(({ binding }) => binding === "LOADER"), "worker_loaders LOADER"],
+    [store.durable_objects?.bindings?.some((entry) => entry?.name === "INVENTORY_POOL" && entry?.class_name === "InventoryPool"), "durable_objects INVENTORY_POOL bound to InventoryPool"],
+    [store.migrations?.some((entry) => Array.isArray(entry?.new_sqlite_classes) && entry.new_sqlite_classes.includes("InventoryPool")), "SQLite Durable Object migration for InventoryPool"],
     [store.send_email?.some(({ name }) => name === "EMAIL"), "send_email EMAIL"],
     [store.triggers?.crons?.includes("* * * * *"), "the one-minute cron trigger"],
     [store.main && typeof store.main === "string", "main"],
@@ -166,7 +184,10 @@ export function starterBuildConfig(store) {
 const LOCAL_PLUGIN_BUILDS = ["COMMERCE", "PAYMENTS", "SHIP", "REVIEWS", "COUPONS", "TAX"].map((name) => `DINKUS_PAIRED_${name}_DIR`);
 
 export function registryBuildEnv(env, config, { starter = false } = {}) {
-  const childEnv = { ...env, ...config.vars,
+  const stringVars = Object.fromEntries(
+    Object.entries(config.vars ?? {}).map(([key, value]) => [key, typeof value === "string" ? value : JSON.stringify(value)]),
+  );
+  const childEnv = { ...env, ...stringVars,
     DINKUS_HOSTING_PROFILE: "cloudflare", ASTRO_ADAPTER: "cloudflare",
     DINKUS_WRANGLER_CONFIG: configRelativePath,
     // A starter runs the npm plugins its package.json pins. A Registry store installs its plugins from the Registry

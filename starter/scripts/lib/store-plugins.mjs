@@ -9,10 +9,10 @@ import { PLUGIN_IDS } from "@dinkuskit/host";
 
 const projectRoot = resolve(import.meta.dirname, "../..");
 
-/** Each package's built sandbox file. Payments' package has no `exports`, so its file is named by path. */
+/** Each package's built sandbox file. */
 const SANDBOX_FILES = Object.freeze({
   commerce: "@dinkuskit/commerce/sandbox",
-  payments: "@dinkuskit/payments/dist/sandbox/plugin.mjs",
+  payments: "@dinkuskit/payments/sandbox",
   email: "@dinkuskit/email/sandbox",
 });
 

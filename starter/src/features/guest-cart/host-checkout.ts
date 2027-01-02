@@ -58,6 +58,8 @@ export const CHECKOUT_CONFLICT_STATUS = Object.freeze({
   PAYMENT_HELD: 409,
   COUPON_WINDOW_TOO_SHORT: 409,
   PROVIDER_UNAVAILABLE: 503,
+  INVENTORY_ENGINE_UNBOUND: 503,
+  INVENTORY_ENGINE_UNHEALTHY: 503,
 } as const);
 export type CheckoutConflictCode = keyof typeof CHECKOUT_CONFLICT_STATUS;
 export const CHECKOUT_ERROR_PRECEDENCE: readonly CheckoutConflictCode[] = Object.freeze([
@@ -69,6 +71,8 @@ export const CHECKOUT_ERROR_PRECEDENCE: readonly CheckoutConflictCode[] = Object
   "PAYMENT_HELD",
   "COUPON_WINDOW_TOO_SHORT",
   "PROVIDER_UNAVAILABLE",
+  "INVENTORY_ENGINE_UNBOUND",
+  "INVENTORY_ENGINE_UNHEALTHY",
 ]);
 export const isConflictCode = (code: unknown): code is CheckoutConflictCode =>
   typeof code === "string" && Object.hasOwn(CHECKOUT_CONFLICT_STATUS, code);

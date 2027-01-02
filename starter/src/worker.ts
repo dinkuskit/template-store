@@ -1,5 +1,6 @@
 import astroHandler from "@astrojs/cloudflare/entrypoints/server";
 import { createStoreHost } from "@dinkuskit/host";
+import { InventoryPool } from "@dinkuskit/inventory/store-worker";
 import {
   createScheduledHandler as createEmDashScheduledHandler,
   PluginBridge,
@@ -12,9 +13,14 @@ import {
   evaluatePublicBoundary,
   slashlessRedirectPath,
 } from "./features/security/public-boundary.js";
+import {
+  resolveStoreInventoryEngine,
+  runWithWorkerEnv,
+  warmStoreInventoryAuthority,
+} from "./features/store-host/inventory.js";
 import { providerOfWebhook } from "./features/store-host/webhook-paths.js";
 
-export { PluginBridge };
+export { InventoryPool, PluginBridge };
 
 export interface RateLimiterBinding {
   limit(options: { key: string }): Promise<{ success: boolean }>;
@@ -25,6 +31,10 @@ export interface WorkerEnv {
   DB?: unknown;
   MEDIA?: unknown;
   ASSETS?: { fetch(request: Request): Promise<Response> };
+  INVENTORY_POOL?: unknown;
+  INVENTORY_STORE?: unknown;
+  INVENTORY_AUTHORITY?: unknown;
+  DINKUS_INVENTORY_ENGINE_REQUIRED?: unknown;
   [key: string]: unknown;
 }
 
@@ -37,7 +47,11 @@ export interface WorkerExecutionContext {
  * Each minute runs EmDash's own work beside, then late payments, Ship's labels and the courier, one after the other.
  * Payment providers' notices are answered here too, before Astro.
  */
-const host = createStoreHost({ emdashScheduled: createEmDashScheduledHandler() });
+const host = createStoreHost({
+  emdashScheduled: createEmDashScheduledHandler(),
+  resolveInventoryEngine: resolveStoreInventoryEngine,
+  requireInventoryEngine: false,
+});
 
 function createErrorResponse(
   status: number,
@@ -182,21 +196,24 @@ export default {
       return locked;
     }
 
-    // 6. A payment provider's notice goes to the store's own code
-    const notice = await host.webhook(request, env, ctx);
-    if (notice) {
-      applyWorkerAnswerHeaders(notice.headers, env);
-      return notice;
-    }
+    // 6. Warm Store Worker inventory authority cache, then route payment webhooks and Astro inside worker env scope
+    await warmStoreInventoryAuthority(env).catch(() => null);
+    return runWithWorkerEnv(env, async () => {
+      const notice = await host.webhook(request, env, ctx);
+      if (notice) {
+        applyWorkerAnswerHeaders(notice.headers, env);
+        return notice;
+      }
 
-    // 7. Delegate to Astro Cloudflare server handler
-    const response = await fetchAstro(request, env, ctx);
+      // 7. Delegate to Astro Cloudflare server handler
+      const response = await fetchAstro(request, env, ctx);
 
-    // 8. Enforce security response headers, and keep a private answer out of the edge cache
-    const mutableResponse = new Response(response.body, response);
-    applySecurityHeaders(mutableResponse.headers, env);
-    settleEdgeCaching(mutableResponse.headers);
-    return mutableResponse;
+      // 8. Enforce security response headers, and keep a private answer out of the edge cache
+      const mutableResponse = new Response(response.body, response);
+      applySecurityHeaders(mutableResponse.headers, env);
+      settleEdgeCaching(mutableResponse.headers);
+      return mutableResponse;
+    });
   },
   scheduled: host.scheduled,
 };

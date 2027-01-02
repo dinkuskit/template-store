@@ -26,7 +26,7 @@ import {
   createSetOpeningBalance,
   type AdjustStockCommandV1,
   type CommandPrincipal,
-} from "@dinkuskit/inventory";
+} from "@dinkuskit/proof-inventory";
 
 import { presentStorefrontPrice } from "../../../../../starter/src/features/store-shell/index.js";
 import { ManagedProductAvailabilityError } from "./errors.js";
@@ -53,7 +53,7 @@ const OPENING_QUANTITY = "8";
 
 const PROVENANCE = {
   commerce: manifest.dinkuskit.sourcePins.commerce.commit,
-  inventory: "11c317bfd348e91d68cde932c0ab695df838d65c",
+  inventory: manifest.dinkuskit.sourcePins.inventory.commit,
 } as const;
 
 const binding = {

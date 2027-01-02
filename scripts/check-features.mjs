@@ -5,10 +5,6 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const featureMap = readFileSync(resolve(root, "FEATURE_MAP.md"), "utf8");
 const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
-const expectedPins = {
-  "@dinkuskit/inventory":
-    "github:dinkuskit/inventory#11c317bfd348e91d68cde932c0ab695df838d65c",
-};
 
 const failures = [];
 for (const feature of [
@@ -37,7 +33,7 @@ for (const [group, tagged] of [["sourcePins", false], ["playgroundPlugins", true
   }
 }
 // The store runs exact npm releases, and the source its tests take stand-ins and fixtures from is those same releases.
-for (const [name, plugin] of [["@dinkuskit/commerce", "commerce"], ["@dinkuskit/payments", "payments"], ["@dinkuskit/email", null], ["@dinkuskit/courier", null], ["@dinkuskit/host", null]]) {
+for (const [name, plugin] of [["@dinkuskit/commerce", "commerce"], ["@dinkuskit/inventory", "inventory"], ["@dinkuskit/payments", "payments"], ["@dinkuskit/email", null], ["@dinkuskit/courier", null], ["@dinkuskit/host", null]]) {
   const version = manifest.dependencies?.[name];
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u.test(version ?? "")) failures.push(`${name} must be pinned to one exact npm version`);
   if (plugin && manifest.dinkuskit?.sourcePins?.[plugin]?.tag !== `v${version}`) failures.push(`sourcePins.${plugin} must be the source of ${name} ${version}`);
@@ -152,13 +148,13 @@ for (const path of [
     failures.push(`required path is missing: ${path}`);
   }
 }
-for (const [name, expected] of Object.entries(expectedPins)) {
-  if (manifest.dependencies?.[name] !== expected) {
-    failures.push(`${name} must remain pinned to ${expected}`);
-  }
-}
 if (JSON.stringify(manifest.dependencies ?? {}).includes("@dinkuskit/blocks")) {
   failures.push("@dinkuskit/blocks must be absent from active dependencies");
+}
+for (const [name, range] of Object.entries({ ...manifest.dependencies, ...manifest.devDependencies })) {
+  if (/^github:/u.test(String(range))) {
+    failures.push(`${name} must not use a github: pin (${range})`);
+  }
 }
 
 function sourceFiles(directory) {

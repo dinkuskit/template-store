@@ -2,6 +2,8 @@
   "extends": "astro/tsconfigs/strict",
   "compilerOptions": {
     "baseUrl": ".",
+    "jsx": "react-jsx",
+    "jsxImportSource": "react",
     "paths": {
       "@dinkuskit/playground-commerce": [
         "./.artifacts/source-deps/playground-commerce/src/index.ts"
@@ -9,8 +11,8 @@
       "@dinkuskit/playground-commerce/features/checkout": [
         "./.artifacts/source-deps/playground-commerce/src/features/checkout/index.ts"
       ],
-      "@dinkuskit/inventory": [
-        "./node_modules/@dinkuskit/inventory/src/index.ts"
+      "@dinkuskit/proof-inventory": [
+        "./.artifacts/source-deps/proof-inventory/proof-entry.ts"
       ]
     }
   },

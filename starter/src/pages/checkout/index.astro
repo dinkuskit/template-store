@@ -181,6 +181,11 @@ if (Astro.request.method === "POST") {
         : await startServerCheckout(cartContext, read.contact, {
           reviewToken, held: checked?.held ?? null, news: read.news,
           addons: [...(checked?.answer ? [checked.answer] : []), ...(tax.kind === "answer" ? [tax.answer] : [])],
+          binding: {
+            expectedAttemptId: page.paymentHeld ? activeAttempt : null,
+            expectedCartVersion: activeVersion,
+            idempotencyKey: String(form?.get("idempotencyKey") ?? "") || `start-${page.cartId ?? "cart"}-${activeVersion ?? "v0"}`,
+          },
         });
       if (!started) {
         values = read.values;

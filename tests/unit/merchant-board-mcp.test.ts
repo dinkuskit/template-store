@@ -37,7 +37,7 @@ describe("merchant-hosted board and MCP access boundary", () => {
   it("exposes catalog and orders as separate non-destructive MCP plugins requiring content:edit_any", () => {
     const declared = dinkusMcp();
     expect(declared.map((entry) => entry.id)).toEqual([MCP_PLUGINS.catalog.id, MCP_PLUGINS.orders.id]);
-    expect(declared.every((entry) => entry.format === "native" && entry.version === "0.1.0")).toBe(true);
+    expect(declared.every((entry) => entry.format === "native" && entry.version === "0.2.0")).toBe(true);
 
     const stubRun = (data: unknown) =>
       (async () => ({ ok: true, data })) as unknown as NonNullable<Parameters<typeof createPlugin>[1]>;

@@ -1,4 +1,4 @@
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
@@ -9,7 +9,7 @@ import { headOf, stripNestedGit, writePinStamp } from "./lib/pinned-build.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const sourceRoot = resolve(root, ".artifacts/source-deps");
-const { playgroundPlugins } = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")).dinkuskit ?? {};
+const { playgroundPlugins, sourcePins } = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")).dinkuskit ?? {};
 
 function git(args, cwd = root, allowFailure = false) {
   const result = spawnSync("git", args, {
@@ -23,9 +23,14 @@ function git(args, cwd = root, allowFailure = false) {
   return result;
 }
 
+const ALLOWED_SOURCE_REPOS = new Set([
+  "https://github.com/dinkuskit/commerce.git",
+  "https://github.com/dinkuskit/inventory.git",
+]);
+
 async function prepare(name, { repository, commit } = {}) {
-  if (repository !== "https://github.com/dinkuskit/commerce.git" || !/^[0-9a-f]{40}$/u.test(commit)) {
-    throw new Error("package.json's playground Commerce pin must be the public git repository and a full commit.");
+  if (!ALLOWED_SOURCE_REPOS.has(repository) || !/^[0-9a-f]{40}$/u.test(commit)) {
+    throw new Error(`package.json's ${name} source pin must be a public DinkusKit git repository and a full commit.`);
   }
   const target = resolve(sourceRoot, name);
   if (headOf(target) !== commit) {
@@ -40,7 +45,7 @@ async function prepare(name, { repository, commit } = {}) {
     git(["checkout", "--detach", "FETCH_HEAD"], target);
     const verified = git(["rev-parse", "HEAD"], target, true);
     if (verified.status !== 0 || verified.stdout.trim() !== commit) {
-      throw new Error("Prepared Commerce source did not resolve to the exact pinned commit.");
+      throw new Error(`Prepared ${name} source did not resolve to the exact pinned commit.`);
     }
   }
   writePinStamp(target, commit);
@@ -49,3 +54,23 @@ async function prepare(name, { repository, commit } = {}) {
 }
 
 await prepare("playground-commerce", playgroundPlugins?.commerce);
+await prepare("proof-inventory", sourcePins?.inventory);
+// Proof-only domain barrel: omits Cloudflare/admin handlers that import zod outside node_modules.
+writeFileSync(
+  resolve(sourceRoot, "proof-inventory/proof-entry.ts"),
+  [
+    'export * from "./service/src/domain/opening-balance.ts";',
+    'export * from "./service/src/domain/location-registry.ts";',
+    'export * from "./service/src/domain/inventory-read.ts";',
+    'export * from "./service/src/features/managed-sku/index.ts";',
+    'export * from "./service/src/features/stock-adjustment/index.ts";',
+    'export * from "./service/src/features/stock-transfer/index.ts";',
+    'export * from "./service/src/features/stock-reservation/index.ts";',
+    'export * from "./service/src/features/checkout-inventory/index.ts";',
+    'export * from "./service/src/application/set-opening-balance.ts";',
+    'export * from "./service/src/application/location-registry.ts";',
+    'export * from "./service/src/application/read-inventory.ts";',
+    'export * from "./service/src/storage/inventory-store.ts";',
+    "",
+  ].join("\n"),
+);

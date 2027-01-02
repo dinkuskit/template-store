@@ -1,5 +1,6 @@
 import type { APIRoute } from "astro";
 import { storeHost } from "./index.js";
+import { resolveWorkerEnv, warmStoreInventoryAuthority } from "./inventory.js";
 
 export const prerender = false;
 const ADMINISTRATOR = 50;
@@ -12,6 +13,12 @@ const ADMINISTRATOR = 50;
 export const GET: APIRoute = async ({ locals }) => {
   const role = Number((locals as { user?: { role?: unknown } }).user?.role);
   const allowed = role >= ADMINISTRATOR;
-  return Response.json(allowed ? await storeHost.health() : { error: "Only an Administrator can see this." },
-    { status: allowed ? 200 : 403, headers: { "Cache-Control": "no-store" } });
+  if (!allowed) {
+    return Response.json({ error: "Only an Administrator can see this." },
+      { status: 403, headers: { "Cache-Control": "no-store" } });
+  }
+  const runtimeEnv = resolveWorkerEnv(locals);
+  if (runtimeEnv) await warmStoreInventoryAuthority(runtimeEnv).catch(() => null);
+  return Response.json(await storeHost.health(runtimeEnv ? { env: runtimeEnv } : undefined),
+    { status: 200, headers: { "Cache-Control": "no-store" } });
 };

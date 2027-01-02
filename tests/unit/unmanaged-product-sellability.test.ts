@@ -73,7 +73,7 @@ describe("unmanaged product sellability", () => {
     });
     expect(restored.provenance).toEqual({
       commerce: manifest.dinkuskit.sourcePins.commerce.commit,
-      inventory: "11c317bfd348e91d68cde932c0ab695df838d65c",
+      inventory: manifest.dinkuskit.sourcePins.inventory.commit,
     });
   });
 

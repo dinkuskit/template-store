@@ -17,8 +17,10 @@ function run(command, args, cwd) {
 
 /** Commerce's own build marks it as the Registry one; the others are packed the way the Registry packs them. */
 async function build(name, dir) {
-  if (name === "commerce") {
+  if (existsSync(resolve(dir, "package-lock.json"))) {
     run("npm", ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], dir);
+  }
+  if (name === "commerce") {
     run("npm", ["run", "build"], dir);
     return;
   }
