@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { encryptPluginSetting, resolvePluginEncryptionKeys } from "emdash";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { registryConfig, starterBuildConfig } from "../../starter/scripts/build-registry.mjs";
+import { registryConfig, starterBuildConfig, upgradeInventoryConfig } from "../../starter/scripts/build-registry.mjs";
 import { rateLimitNamespace } from "../../starter/scripts/deploy.mjs";
 import { ACCOUNT_ID, API_TOKEN, COMMERCE, deployStore, testKey } from "./helpers/deploy-store.js";
 
@@ -639,5 +639,76 @@ describe("the starter's wrangler.jsonc", () => {
       const id = Number(rateLimitNamespace(name));
       expect(Number.isInteger(id) && id >= 1 && id <= 4294967295).toBe(true);
     }
+  });
+
+  it("upgrades a retained pre-inventory wrangler.jsonc without losing existing bindings, migration tags, or comments", async () => {
+    const starter = store.config();
+    // Simulate a pre-PR retained wrangler.jsonc that already had its own DO binding and migration tag v1.
+    const preInventory = {
+      ...starter,
+      name: "camp-shop",
+      account_id: ACCOUNT_ID,
+      vars: { ...starter.vars, EMDASH_SITE_URL: "https://camp-shop.camp.workers.dev" },
+      d1_databases: [{ binding: "DB", database_name: "camp-shop-db", database_id: "11111111-1111-1111-1111-111111111111" }],
+      r2_buckets: [{ binding: "MEDIA", bucket_name: "camp-shop-media" }],
+      kv_namespaces: [{ binding: "SESSION", id: "d".repeat(32) }],
+      ratelimits: [{ name: "RATE_LIMITER", namespace_id: "12345", simple: { limit: 120, period: 60 } }],
+      durable_objects: { bindings: [{ name: "CUSTOM_DO", class_name: "CustomObject" }] },
+      migrations: [{ tag: "v1", new_sqlite_classes: ["CustomObject"] }],
+    };
+    const upgraded = upgradeInventoryConfig(preInventory);
+    expect(upgraded.changed).toBe(true);
+    expect(upgraded.config.durable_objects.bindings).toEqual([
+      { name: "CUSTOM_DO", class_name: "CustomObject" },
+      { name: "INVENTORY_POOL", class_name: "InventoryPool" },
+    ]);
+    expect(upgraded.config.migrations).toEqual([
+      { tag: "v1", new_sqlite_classes: ["CustomObject"] },
+      { tag: "v2", new_sqlite_classes: ["InventoryPool"] },
+    ]);
+    // Idempotent on repeat run
+    expect(upgradeInventoryConfig(upgraded.config).changed).toBe(false);
+    // Upgraded config passes starterBuildConfig cleanly
+    expect(starterBuildConfig(upgraded.config).durable_objects.bindings).toHaveLength(2);
+
+    // Full deploy on a retained pre-PR wrangler.jsonc (no durable_objects or migrations) upgrades in place cleanly.
+    const rawPath = join(store.root, "wrangler.jsonc");
+    const preText = readFileSync(rawPath, "utf8")
+      .replace(/\n\s*\/\/ Store Worker[\s\S]*?"migrations":[^\n]+\n/u, "\n");
+    expect(preText).not.toContain("INVENTORY_POOL");
+    writeFileSync(rawPath, preText);
+    expect(await store.deploy(["--yes"], { spawn })).toBeNull();
+    const after = store.config();
+    expect(after.durable_objects.bindings).toContainEqual({ name: "INVENTORY_POOL", class_name: "InventoryPool" });
+    expect(after.migrations).toContainEqual({ tag: "v1", new_sqlite_classes: ["InventoryPool"] });
+    expect(readFileSync(rawPath, "utf8")).toContain("// Every deploy keeps the Worker's saved key");
+  });
+
+  it("preserves an owner's saved custom INVENTORY_STORE binding in starterBuildConfig and rejects invalid ones", () => {
+    const starter = store.config();
+    const customStore = {
+      storeId: "https://shop.custom.example",
+      siteId: "custom-site",
+      poolId: "warehouse-west",
+      locationId: "loc-west-1",
+      returnsId: "loc-returns-9",
+    };
+    const filled = {
+      ...starter,
+      name: "camp-shop",
+      account_id: ACCOUNT_ID,
+      vars: { ...starter.vars, EMDASH_SITE_URL: "https://camp-shop.camp.workers.dev", INVENTORY_STORE: customStore },
+      d1_databases: [{ binding: "DB", database_name: "camp-shop-db", database_id: "11111111-1111-1111-1111-111111111111" }],
+      r2_buckets: [{ binding: "MEDIA", bucket_name: "camp-shop-media" }],
+      kv_namespaces: [{ binding: "SESSION", id: "d".repeat(32) }],
+      ratelimits: [{ name: "RATE_LIMITER", namespace_id: "12345", simple: { limit: 120, period: 60 } }],
+    };
+    expect(starterBuildConfig(filled).vars.INVENTORY_STORE).toEqual(customStore);
+
+    const invalid = {
+      ...filled,
+      vars: { ...filled.vars, INVENTORY_STORE: { ...customStore, returnsId: customStore.locationId } },
+    };
+    expect(() => starterBuildConfig(invalid)).toThrow("Invalid Store Worker inventory binding configuration");
   });
 });

@@ -22,6 +22,7 @@ import {
   INVENTORY_CSRF_COOKIE,
   INVENTORY_CSRF_HEADER,
   createInventoryCsrfToken,
+  readInventoryCsrfCookie,
   requireInventoryAdmin,
   verifyInventoryAdminCsrf,
 } from "../../starter/src/admin/inventory/auth.js";
@@ -32,9 +33,10 @@ import {
   createStoreWorkerInventoryEngine,
   forgetStoreInventoryCacheForTest,
   resolveStoreInventoryEngine,
+  saveStoreAuthority,
   warmStoreInventoryAuthority,
 } from "../../starter/src/features/store-host/inventory.js";
-import { InventoryPool as ExportedInventoryPool } from "../../starter/src/worker.js";
+import worker, { InventoryPool as ExportedInventoryPool } from "../../starter/src/worker.js";
 
 const BINDING = Object.freeze({
   storeId: "https://shop.example.test",
@@ -361,5 +363,60 @@ describe("Authenticated /_emdash/admin/inventory & API access control + CSRF", (
       displayName: "owner@example.test",
       surface: "admin",
     });
+  });
+
+  it("reuses a valid CSRF cookie across open tabs and rejects malformed cookies", () => {
+    const valid = createInventoryCsrfToken();
+    const withValid = new Request(`${origin}${INVENTORY_WORKBENCH_PATH}`, {
+      headers: { cookie: `other=1; ${INVENTORY_CSRF_COOKIE}=${valid}` },
+    });
+    expect(readInventoryCsrfCookie(withValid)).toBe(valid);
+
+    const withInvalid = new Request(`${origin}${INVENTORY_WORKBENCH_PATH}`, {
+      headers: { cookie: `${INVENTORY_CSRF_COOKIE}=short-bad-token` },
+    });
+    expect(readInventoryCsrfCookie(withInvalid)).toBeNull();
+    expect(readInventoryCsrfCookie(new Request(`${origin}${INVENTORY_WORKBENCH_PATH}`))).toBeNull();
+  });
+
+  it("isolates authority cache entries across distinct store bindings without cross-env bleed", async () => {
+    const storeA = {
+      INVENTORY_POOL: fakePool().namespace,
+      INVENTORY_STORE: BINDING,
+      DB: memoryD1(),
+    };
+    const storeB = {
+      INVENTORY_POOL: fakePool().namespace,
+      INVENTORY_STORE: { ...BINDING, storeId: "https://other-shop.example.test", siteId: "other-site" },
+      DB: memoryD1(),
+    };
+    await saveStoreAuthority(storeA, RECEIPT);
+    await warmStoreInventoryAuthority(storeB);
+
+    expect(resolveStoreInventoryEngine(storeA)).not.toBeUndefined();
+    expect(resolveStoreInventoryEngine(storeB)).toBeUndefined();
+  });
+
+  it("warms D1 inventory authority on cold-isolate scheduled ticks", async () => {
+    const db = memoryD1();
+    db.options.set(INVENTORY_AUTHORITY_OPTION, JSON.stringify(RECEIPT));
+    const { namespace } = fakePool();
+    const coldEnv = {
+      INVENTORY_POOL: namespace,
+      INVENTORY_STORE: BINDING,
+      DB: db,
+    };
+    forgetStoreInventoryCacheForTest();
+    expect(resolveStoreInventoryEngine(coldEnv)).toBeUndefined();
+
+    const kept: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) { kept.push(promise); },
+      passThroughOnException() {},
+    };
+    void worker.scheduled({ scheduledTime: Date.now(), cron: "* * * * *" }, coldEnv, ctx);
+    expect(kept).toHaveLength(1);
+    await kept[0];
+    expect(resolveStoreInventoryEngine(coldEnv)).not.toBeUndefined();
   });
 });

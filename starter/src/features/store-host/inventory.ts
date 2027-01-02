@@ -268,9 +268,7 @@ export async function saveStoreAuthority(env: unknown, receipt: DelegationReceip
   const validated = parseStoreAuthority(receipt);
   if (!validated) throw new Error("INVALID_DELEGATION_RECEIPT");
   await writeOptionToDb(env, INVENTORY_AUTHORITY_OPTION, JSON.stringify(validated));
-  const key = cacheKeyOf(env);
-  authorityCache.set(key, validated);
-  authorityCache.set(DEFAULT_CACHE_KEY, validated);
+  authorityCache.set(cacheKeyOf(env), validated);
 }
 
 /** Warms the isolate authority cache from the store database for synchronous host resolution. */
@@ -283,7 +281,6 @@ export async function warmStoreInventoryAuthority(env: unknown): Promise<Delegat
   }
   const saved = await readStoreAuthority(env);
   authorityCache.set(key, saved);
-  if (saved) authorityCache.set(DEFAULT_CACHE_KEY, saved);
   return saved;
 }
 
@@ -498,7 +495,7 @@ export function resolveStoreInventoryEngine(env: unknown): InventoryHoldEngine |
   const required = env.DINKUS_INVENTORY_ENGINE_REQUIRED === "1";
   const explicitAuthority = parseStoreAuthority(env.INVENTORY_AUTHORITY);
   const key = cacheKeyOf(env);
-  const cached = authorityCache.get(key) ?? authorityCache.get(DEFAULT_CACHE_KEY) ?? null;
+  const cached = authorityCache.has(key) ? (authorityCache.get(key) ?? null) : null;
   if (!required && !explicitAuthority && !cached) return undefined;
   return createStoreWorkerInventoryEngine(env);
 }

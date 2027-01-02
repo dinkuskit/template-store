@@ -78,6 +78,12 @@ export function createInventoryCsrfToken(): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** Reads an existing valid 64-hex CSRF cookie so multiple open admin tabs share one token safely. */
+export function readInventoryCsrfCookie(request: Request): string | null {
+  const token = readCookie(request.headers.get("cookie"), INVENTORY_CSRF_COOKIE)?.trim() ?? "";
+  return CSRF_TOKEN_PATTERN.test(token) ? token : null;
+}
+
 /** Serializes the `SameSite=Strict; HttpOnly` double-submit CSRF cookie scoped to `/_emdash`. */
 export function serializeInventoryCsrfCookie(token: string, isHttps: boolean): string {
   const secure = isHttps ? "; Secure" : "";

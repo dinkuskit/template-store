@@ -31,6 +31,34 @@ export function InventoryWorkbench({ apiPrefix, csrfToken, scope, initialStatus 
   const [handoffJson, setHandoffJson] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "error" | "info"; text: string } | null>(null);
+  const [receiptCopied, setReceiptCopied] = useState(false);
+
+  const receiptJson = useMemo(
+    () => (status.receipt ? JSON.stringify(status.receipt, null, 2) : ""),
+    [status.receipt],
+  );
+
+  async function copyReceipt() {
+    if (!receiptJson) return;
+    try {
+      await navigator.clipboard.writeText(receiptJson);
+      setReceiptCopied(true);
+      setFeedback({ kind: "info", text: "Delegation receipt JSON copied to clipboard." });
+    } catch {
+      setFeedback({ kind: "error", text: "Clipboard copy was blocked; select and copy the JSON receipt below." });
+    }
+  }
+
+  function downloadReceipt() {
+    if (!receiptJson || !status.receipt) return;
+    const blob = new Blob([`${receiptJson}\n`], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `delegation-receipt-${status.receipt.bundleId.replace(/[^A-Za-z0-9._-]/g, "_")}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
 
   const client = useMemo(
     () =>
@@ -138,7 +166,44 @@ export function InventoryWorkbench({ apiPrefix, csrfToken, scope, initialStatus 
           </form>
         </LayerCard>
       ) : (
-        <InventoryAdminApp client={client} scope={scope} />
+        <div style={{ display: "grid", gap: "16px" }}>
+          {status.receipt && (
+            <LayerCard>
+              <div style={{ display: "grid", gap: "10px", padding: "16px" }} data-delegation-receipt-panel>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
+                  <div>
+                    <Text as="h2" variant="heading3">Delegation Receipt (Generation {status.receipt.generation})</Text>
+                    <Text variant="secondary">
+                      Return this JSON receipt to the Standalone Stock Tracker to record delegation to this Store Worker.
+                    </Text>
+                  </div>
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                    <Button type="button" onClick={copyReceipt} data-copy-delegation-receipt>
+                      {receiptCopied ? "Copied receipt JSON" : "Copy receipt JSON"}
+                    </Button>
+                    <Button type="button" onClick={downloadReceipt} data-download-delegation-receipt>
+                      Download receipt JSON
+                    </Button>
+                  </div>
+                </div>
+                <pre
+                  data-delegation-receipt
+                  style={{
+                    margin: 0,
+                    padding: "12px",
+                    borderRadius: "6px",
+                    overflowX: "auto",
+                    fontSize: "12px",
+                    fontFamily: "monospace",
+                  }}
+                >
+                  {receiptJson}
+                </pre>
+              </div>
+            </LayerCard>
+          )}
+          <InventoryAdminApp client={client} scope={scope} />
+        </div>
       )}
     </main>
   );

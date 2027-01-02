@@ -82,12 +82,11 @@ export function registryConfig(env, { starter = false } = {}) {
   const accessOptions = registryAccessOptions(env);
   const emailFrom = storeEmailFrom(env, siteUrl.origin);
   const inventoryId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-  const inventoryPoolId = env.DINKUS_INVENTORY_POOL_ID?.trim() || "primary";
-  const inventoryLocationId = env.DINKUS_INVENTORY_LOCATION_ID?.trim() || "location_1";
-  const inventoryReturnsId = env.DINKUS_INVENTORY_RETURNS_ID?.trim() || "location_2";
-  if (!inventoryId.test(inventoryPoolId) || !inventoryId.test(inventoryLocationId) || !inventoryId.test(inventoryReturnsId) || inventoryLocationId === inventoryReturnsId) {
-    throw new Error("Invalid Store Worker inventory binding configuration");
-  }
+  const inventoryStore = resolveInventoryStoreVar(env, {
+    storeId: siteUrl.origin,
+    siteId: workerName,
+    pattern: inventoryId,
+  });
   return {
     $schema: "../../node_modules/wrangler/config-schema.json",
     name: workerName,
@@ -107,13 +106,7 @@ export function registryConfig(env, { starter = false } = {}) {
       DINKUS_EMAIL_FROM: emailFrom,
       DINKUS_REGISTRY_ACCESS_ENABLED: accessOptions ? "1" : "0",
       ...(accessOptions ? { DINKUS_REGISTRY_ACCESS_TEAM_DOMAIN: accessOptions.teamDomain } : {}),
-      INVENTORY_STORE: {
-        storeId: siteUrl.origin,
-        siteId: workerName,
-        poolId: inventoryPoolId,
-        locationId: inventoryLocationId,
-        returnsId: inventoryReturnsId,
-      },
+      INVENTORY_STORE: inventoryStore,
     },
     assets: { binding: "ASSETS", directory: "../../dist/client", run_worker_first: true },
     d1_databases: [{ binding: "DB", database_name: databaseName, database_id: databaseId }],
@@ -129,6 +122,96 @@ export function registryConfig(env, { starter = false } = {}) {
     // Wrangler then keeps the Worker's saved key on every deploy, or refuses to deploy without one.
     ...(starter ? { secrets: { required: ["EMDASH_ENCRYPTION_KEY"] } } : {}),
   };
+}
+
+/** Validates and preserves a saved `INVENTORY_STORE` object/JSON var, falling back to defaults when absent. */
+function resolveInventoryStoreVar(env, { storeId, siteId, pattern }) {
+  let saved = env.INVENTORY_STORE;
+  if (typeof saved === "string") {
+    const trimmed = saved.trim();
+    if (!trimmed) {
+      saved = undefined;
+    } else {
+      try { saved = JSON.parse(trimmed); }
+      catch { throw new Error("Invalid Store Worker inventory binding configuration"); }
+    }
+  }
+  if (saved !== undefined) {
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) {
+      throw new Error("Invalid Store Worker inventory binding configuration");
+    }
+    const readOrigin = (value, fallback) => {
+      if (value === undefined) return fallback;
+      if (typeof value !== "string" || value.trim() !== value) throw new Error("Invalid Store Worker inventory binding configuration");
+      let parsed;
+      try { parsed = new URL(value); }
+      catch { throw new Error("Invalid Store Worker inventory binding configuration"); }
+      if (parsed.protocol !== "https:" || parsed.origin !== value) {
+        throw new Error("Invalid Store Worker inventory binding configuration");
+      }
+      return value;
+    };
+    const readId = (value, fallback) => {
+      if (value === undefined) return fallback;
+      if (typeof value !== "string" || !pattern.test(value)) {
+        throw new Error("Invalid Store Worker inventory binding configuration");
+      }
+      return value;
+    };
+    const resolved = {
+      storeId: readOrigin(saved.storeId, storeId),
+      siteId: readId(saved.siteId, siteId),
+      poolId: readId(saved.poolId, env.DINKUS_INVENTORY_POOL_ID?.trim() || "primary"),
+      locationId: readId(saved.locationId, env.DINKUS_INVENTORY_LOCATION_ID?.trim() || "location_1"),
+      returnsId: readId(saved.returnsId, env.DINKUS_INVENTORY_RETURNS_ID?.trim() || "location_2"),
+    };
+    if (resolved.locationId === resolved.returnsId) {
+      throw new Error("Invalid Store Worker inventory binding configuration");
+    }
+    return resolved;
+  }
+  const poolId = env.DINKUS_INVENTORY_POOL_ID?.trim() || "primary";
+  const locationId = env.DINKUS_INVENTORY_LOCATION_ID?.trim() || "location_1";
+  const returnsId = env.DINKUS_INVENTORY_RETURNS_ID?.trim() || "location_2";
+  if (!pattern.test(poolId) || !pattern.test(locationId) || !pattern.test(returnsId) || locationId === returnsId) {
+    throw new Error("Invalid Store Worker inventory binding configuration");
+  }
+  return { storeId, siteId, poolId, locationId, returnsId };
+}
+
+/**
+ * Idempotently adds the Store Worker `INVENTORY_POOL` SQLite Durable Object binding and migration to a retained
+ * pre-inventory `wrangler.jsonc`, preserving existing bindings, routes, and prior migration tags.
+ */
+export function upgradeInventoryConfig(config) {
+  const existingBindings = Array.isArray(config.durable_objects?.bindings) ? config.durable_objects.bindings : [];
+  const hasPoolBinding = existingBindings.some((entry) => entry?.name === "INVENTORY_POOL");
+  const existingMigrations = Array.isArray(config.migrations) ? config.migrations : [];
+  const hasPoolMigration = existingMigrations.some(
+    (entry) =>
+      (Array.isArray(entry?.new_sqlite_classes) && entry.new_sqlite_classes.includes("InventoryPool")) ||
+      (Array.isArray(entry?.new_classes) && entry.new_classes.includes("InventoryPool")),
+  );
+
+  const patch = {};
+  if (!hasPoolBinding) {
+    patch.durable_objects = {
+      ...(config.durable_objects && typeof config.durable_objects === "object" ? config.durable_objects : {}),
+      bindings: [...existingBindings, { name: "INVENTORY_POOL", class_name: "InventoryPool" }],
+    };
+  }
+  if (!hasPoolMigration) {
+    const usedTags = new Set(existingMigrations.map((entry) => entry?.tag).filter((tag) => typeof tag === "string"));
+    let index = existingMigrations.length === 0 ? 1 : existingMigrations.length + 1;
+    let tag = `v${index}`;
+    while (usedTags.has(tag)) {
+      index += 1;
+      tag = `v${index}`;
+    }
+    patch.migrations = [...existingMigrations, { tag, new_sqlite_classes: ["InventoryPool"] }];
+  }
+  const changed = Object.keys(patch).length > 0;
+  return { config: changed ? { ...config, ...patch } : config, patch, changed };
 }
 
 /**

@@ -191,7 +191,14 @@ test("inventory admin workbench and API enforce administrator auth and CSRF on t
   expect(ownerPage.headers.get("cache-control")).toContain("no-store");
   expect(ownerPage.text).toContain('component-export="InventoryWorkbench"');
   expect(ownerPage.text).toContain("kumo-standalone");
-  expect(store.owner.has("dinkus_inv_csrf")).toBe(true);
+  const initialCsrf = store.owner.get("dinkus_inv_csrf");
+  expect(initialCsrf).toMatch(/^[0-9a-f]{64}$/i);
+
+  // Opening a second admin workbench tab reuses the existing valid CSRF cookie instead of rotating it.
+  const secondTab = await store.ask("GET", "/_emdash/admin/inventory", { jar: store.owner });
+  expect(secondTab.status).toBe(200);
+  expect(secondTab.headers.getSetCookie().some((cookie) => cookie.startsWith("dinkus_inv_csrf="))).toBe(false);
+  expect(store.owner.get("dinkus_inv_csrf")).toBe(initialCsrf);
 
   const ownerStatus = await store.ask("GET", "/_emdash/api/dinkus/inventory/status", { jar: store.owner });
   expect(ownerStatus.status).toBe(200);

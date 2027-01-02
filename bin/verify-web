@@ -85,6 +85,10 @@ if [[ "$MODE" == runtime || "$MODE" == full ]]; then
   pnpm exec vitest run --project runtime
 fi
 
+if [[ "$MODE" == browser ]]; then
+  node scripts/prepare-source-deps.mjs
+fi
+
 if [[ "$MODE" == browser || "$MODE" == full || "$MODE" == checks ]]; then
   node scripts/prepare-paired-reviews.mjs
 fi

@@ -69,7 +69,7 @@
     "typecheck": "astro sync --root starter && astro check",
     "pretest": "pnpm prepare:sources",
     "test": "vitest run",
-    "pretest:e2e": "pnpm prepare:reviews",
+    "pretest:e2e": "node scripts/prepare-source-deps.mjs && pnpm prepare:reviews",
     "test:e2e": "playwright test",
     "audit:features": "node scripts/check-features.mjs",
     "verify:media-mapping": "node scripts/verify-media-mapping.mjs",

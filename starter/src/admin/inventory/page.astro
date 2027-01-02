@@ -7,6 +7,7 @@ import {
 } from "../../features/store-host/inventory.js";
 import {
   createInventoryCsrfToken,
+  readInventoryCsrfCookie,
   requireInventoryAdmin,
   serializeInventoryCsrfCookie,
 } from "./auth.js";
@@ -26,10 +27,13 @@ if (!auth.ok) {
   });
 }
 
-const csrfToken = createInventoryCsrfToken();
+const existingCsrf = readInventoryCsrfCookie(Astro.request);
+const csrfToken = existingCsrf ?? createInventoryCsrfToken();
 Astro.response.headers.set("Cache-Control", "no-store");
 Astro.response.headers.set("X-Robots-Tag", "noindex, nofollow");
-Astro.response.headers.append("Set-Cookie", serializeInventoryCsrfCookie(csrfToken, Astro.url.protocol === "https:"));
+if (!existingCsrf) {
+  Astro.response.headers.append("Set-Cookie", serializeInventoryCsrfCookie(csrfToken, Astro.url.protocol === "https:"));
+}
 
 const runtimeEnv = resolveWorkerEnv(Astro.locals);
 const stub = readInventoryPoolStub(runtimeEnv);

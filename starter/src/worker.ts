@@ -47,8 +47,9 @@ export interface WorkerExecutionContext {
  * Each minute runs EmDash's own work beside, then late payments, Ship's labels and the courier, one after the other.
  * Payment providers' notices are answered here too, before Astro.
  */
+const emdashScheduled = createEmDashScheduledHandler();
 const host = createStoreHost({
-  emdashScheduled: createEmDashScheduledHandler(),
+  emdashScheduled: () => {},
   resolveInventoryEngine: resolveStoreInventoryEngine,
   requireInventoryEngine: false,
 });
@@ -215,5 +216,31 @@ export default {
       return mutableResponse;
     });
   },
-  scheduled: host.scheduled,
+  scheduled(controller: unknown, env: WorkerEnv, ctx: WorkerExecutionContext) {
+    // Run EmDash's scheduled handler synchronously on the tick, then warm D1 inventory authority inside
+    // the worker env scope before host payment, ship, and courier reconciliation runs on a cold isolate.
+    try {
+      void Promise.resolve(emdashScheduled(controller as never, env as never, ctx as never)).catch(() =>
+        console.error("[dinkus-host] EmDash's own schedule failed"),
+      );
+    } catch {
+      console.error("[dinkus-host] EmDash's own schedule failed");
+    }
+    const innerWaits: Promise<unknown>[] = [];
+    const proxyCtx: WorkerExecutionContext = {
+      waitUntil(promise: Promise<unknown>) {
+        innerWaits.push(promise);
+      },
+      passThroughOnException() {
+        ctx.passThroughOnException();
+      },
+    };
+    const run = runWithWorkerEnv(env, async () => {
+      await warmStoreInventoryAuthority(env).catch(() => null);
+      const result = host.scheduled(controller as never, env as never, proxyCtx as never);
+      await Promise.allSettled([Promise.resolve(result), ...innerWaits]);
+    });
+    ctx.waitUntil(run);
+    return run;
+  },
 };
