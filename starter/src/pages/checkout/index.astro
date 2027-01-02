@@ -40,7 +40,7 @@ let error: ContactFieldError | { field: null; message: string } | null = null;
 // The coupon box takes codes only when the Coupons plugin is installed (template-checkout-coupon-box-20261124).
 // A shopper can try a code before the store takes payments; it is checked again when checkout starts.
 let coupons: CouponBox = ssr.coupons;
-let couponDraft = "";
+let couponDraft: string | undefined;
 // The checkout form posts here: the server checks it, starts checkout from the saved cart and sends the shopper
 // to the payment page, with no script needed (template-cart-real-form-20261113).
 if (Astro.request.method === "POST") {

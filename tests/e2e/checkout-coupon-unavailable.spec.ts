@@ -91,16 +91,22 @@ test("checkout keeps an applied code, unchecked with its Remove control, when Co
   await shopper.screenshot({ path: resolve(root, "coupon-kept-unchecked.png"), fullPage: true, animations: "disabled" });
 
   // Explicitly removing the unchecked code clears it and starts nothing.
-  const removed = await shopper.request.post("/checkout", {
-    form: { ...contact, coupon: "FIELD25", couponRemove: "FIELD25" },
-    headers: { origin },
-    maxRedirects: 0,
-  });
+  const code = shopper.locator("[data-guest-cart-coupon]");
+  await code.fill("NEXT");
+  const response = shopper.waitForResponse((r) => r.url() === `${origin}/checkout` && r.request().method() === "POST");
+  await remove.press("Enter");
+  const removed = await response;
   expect(removed.status()).toBe(200);
   expect(removed.headers().location ?? "").not.toContain("checkout.stripe");
   const removedHtml = await removed.text();
   expect(removedHtml).not.toContain("data-guest-cart-coupon-unchecked");
   expect(removedHtml).not.toContain("FIELD25");
+  const discounts = shopper.getByRole("group", { name: "Discount codes" });
+  await expect(discounts).toBeFocused();
+  await expect(discounts).toHaveAccessibleDescription("No discount codes applied.");
+  await shopper.keyboard.press("Tab");
+  await expect(code).toBeFocused();
+  await expect(code).toHaveValue("NEXT");
 
   // With no code left, Pay behaves exactly as before.
   const nocode = await shopper.request.post("/checkout", {

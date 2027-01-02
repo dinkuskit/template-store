@@ -32,7 +32,7 @@ interface Props {
   error?: (ContactFieldError | Readonly<{ field: null; message: string }>) | null;
   /** The discount code box, when the Coupons plugin is installed (template-checkout-coupon-box-20261124). */
   coupons?: CouponBox | null;
-  /** A code left in the input when the shopper removed a different code. */
+  /** Only set on Apply or Remove. Remove keeps unsubmitted text. */
   couponDraft?: string;
 }
 
@@ -46,7 +46,7 @@ const {
   values = null,
   error = null,
   coupons = null,
-  couponDraft = "",
+  couponDraft,
 } = Astro.props;
 const couponsOn = Boolean(coupons?.on);
 const value = (name: string) => values?.[name] ?? "";
@@ -100,9 +100,11 @@ const fieldErrorSummary = error && error.field !== null
   : null;
 const hasTopAlert = Boolean((error && error.field === null) || page.error);
 const couponHasError = Boolean(coupons?.message || refused.length > 0);
+// Return to the group, not a submit button. The next Tab enters the code field.
+const focusCodes = couponDraft !== undefined && !error && !page.error && !couponHasError && !unchecked.length;
 const couponStatusText = applied.length > 0
   ? `Applied discount ${applied.length === 1 ? "code" : "codes"}: ${applied.join(", ")}.`
-  : "";
+  : focusCodes ? "No discount codes applied." : "";
 const canStart = Boolean(checkoutAdmission) && view.checkoutEnabled && !page.paymentHeld;
 const manifest = presentGuestCheckoutManifest({
   lines: view.lines,
@@ -254,7 +256,8 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
         </fieldset>
       </fieldset>
       {couponsOn && !page.openPayment ? (
-        <fieldset class="guest-cart-coupon" data-guest-cart-coupon-box data-coupons-on>
+        <fieldset class="guest-cart-coupon" data-guest-cart-coupon-box data-coupons-on
+          tabindex={focusCodes ? -1 : undefined} autofocus={focusCodes} aria-describedby="coupon-status">
           <legend class="sr-only">Discount codes</legend>
           <label for="guest-cart-coupon">Discount code</label>
           <input type="hidden" name="savings" value={shownSavings(coupons!.discountMinor, coupons!.freeShipping, view.needsDelivery)} />
@@ -264,7 +267,7 @@ const dataName = (field: string) => field === "postalCode" ? "postal-code" : fie
             <button type="submit" name="intent" value="apply" formnovalidate data-guest-cart-coupon-apply>Apply</button>
           </div>
           <div id="guest-cart-coupon-note" role="alert" aria-live="assertive" aria-atomic="true" data-guest-cart-coupon-error>{coupons!.message && <p>{coupons!.message}</p>}{refused.map((result) => <p data-guest-cart-coupon-reason={result.reason}><strong>{result.code}</strong>{coupons!.message === result.message ? "" : `: ${result.message}`}</p>)}</div>
-          <p class="sr-only" data-guest-cart-coupon-status role="status" aria-live="polite" aria-atomic="true">{couponStatusText}</p>
+          <p id="coupon-status" class="sr-only" data-guest-cart-coupon-status role="status" aria-live="polite" aria-atomic="true">{couponStatusText}</p>
           {(kept.length > 0 || unchecked.length > 0) && (
             <ul class="guest-cart-coupon__applied" data-guest-cart-coupons-applied>
               {kept.map(({ code, off, freeShipping }) => (
