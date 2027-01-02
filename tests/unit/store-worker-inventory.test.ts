@@ -32,6 +32,7 @@ import {
   INVENTORY_WORKBENCH_PATH,
   createStoreWorkerInventoryEngine,
   forgetStoreInventoryCacheForTest,
+  lookupStoreAuthority,
   resolveStoreInventoryEngine,
   saveStoreAuthority,
   warmStoreInventoryAuthority,
@@ -418,5 +419,104 @@ describe("Authenticated /_emdash/admin/inventory & API access control + CSRF", (
     expect(kept).toHaveLength(1);
     await kept[0];
     expect(resolveStoreInventoryEngine(coldEnv)).not.toBeUndefined();
+  });
+
+  it("fails closed on D1 read errors and corrupt authority rows instead of downgrading to unmanaged", async () => {
+    const failingD1 = (message: string) => ({
+      prepare() {
+        const stmt = {
+          bind() { return stmt; },
+          async first() { throw new Error(message); },
+          async run() { throw new Error(message); },
+        };
+        return stmt;
+      },
+    });
+    const { namespace } = fakePool();
+    const holdRef = formatDeterministicCheckoutHoldRef({ orderId: "order_err", generation: 1, kind: "stock" });
+
+    // (a) Cold isolate D1 SELECT failure fails closed (not undefined/unmanaged)
+    const coldFailEnv = {
+      INVENTORY_POOL: namespace,
+      INVENTORY_STORE: BINDING,
+      DB: failingD1("D1_ERROR: database temporarily unavailable"),
+    };
+    expect(await lookupStoreAuthority(coldFailEnv)).toEqual({
+      kind: "error",
+      code: "INVENTORY_AUTHORITY_READ_FAILED",
+    });
+    await warmStoreInventoryAuthority(coldFailEnv);
+    const failedEngine = resolveStoreInventoryEngine(coldFailEnv);
+    expect(failedEngine).toBeDefined();
+    expect(failedEngine).not.toBeNull();
+    expect(await failedEngine!.capabilities()).toEqual({ ok: false, code: "INVENTORY_ENGINE_UNHEALTHY" });
+    expect(await failedEngine!.pin({
+      orderId: "order_err",
+      attemptId: "att_err",
+      operationKey: "op_err",
+      holdRef,
+      lines: [{ sku: "sku_1", quantity: 1 }],
+    })).toEqual({ ok: false, code: "INVENTORY_ENGINE_UNHEALTHY", retryable: true });
+
+    // Host surfaces D5 INVENTORY_ENGINE_UNHEALTHY (503) rather than unconfigured
+    const host = createStoreHost({
+      emdashScheduled: () => undefined,
+      withEmDashRuntime: async (work) => work(fakeRuntime() as never),
+      resolveInventoryEngine: resolveStoreInventoryEngine,
+      requireInventoryEngine: false,
+    });
+    const hostCaps = await host.capabilities({ env: coldFailEnv });
+    expect(hostCaps.inventoryHolds).toBe(false);
+    expect(hostCaps.inventory).toMatchObject({
+      status: "unhealthy",
+      code: "INVENTORY_ENGINE_UNHEALTHY",
+      shopperCode: "inventory_unavailable",
+    });
+
+    // (b) Transient D1 error on an already-activated store fails closed instead of downgrading to unmanaged
+    forgetStoreInventoryCacheForTest();
+    const db = memoryD1();
+    const liveEnv = { INVENTORY_POOL: namespace, INVENTORY_STORE: BINDING, DB: db };
+    await saveStoreAuthority(liveEnv, RECEIPT);
+    expect(resolveStoreInventoryEngine(liveEnv)).toBeDefined();
+    await warmStoreInventoryAuthority({ ...liveEnv, DB: failingD1("D1_ERROR: transient timeout") });
+    const duringOutage = resolveStoreInventoryEngine(liveEnv);
+    expect(duringOutage).toBeDefined();
+    expect(await duringOutage!.capabilities()).toEqual({ ok: false, code: "INVENTORY_ENGINE_UNHEALTHY" });
+    // Recovers cleanly once D1 is reachable again
+    expect(await warmStoreInventoryAuthority(liveEnv)).toEqual(RECEIPT);
+    const recovered = resolveStoreInventoryEngine(liveEnv);
+    expect(await recovered!.capabilities()).toMatchObject({ ok: true, active: true, generation: 1 });
+
+    // (c) Corrupt/unparseable stored authority row fails closed (not unmanaged)
+    forgetStoreInventoryCacheForTest();
+    const corruptDb = memoryD1();
+    corruptDb.options.set(INVENTORY_AUTHORITY_OPTION, "{not-valid-json");
+    const corruptEnv = { INVENTORY_POOL: namespace, INVENTORY_STORE: BINDING, DB: corruptDb };
+    expect(await lookupStoreAuthority(corruptEnv)).toEqual({
+      kind: "error",
+      code: "INVENTORY_AUTHORITY_CORRUPT",
+    });
+    await warmStoreInventoryAuthority(corruptEnv);
+    const corruptEngine = resolveStoreInventoryEngine(corruptEnv);
+    expect(corruptEngine).toBeDefined();
+    expect(await corruptEngine!.capabilities()).toEqual({ ok: false, code: "INVENTORY_ENGINE_UNHEALTHY" });
+
+    // (d) Genuine absent row and fresh-DB missing `options` table still resolve as unmanaged (undefined)
+    forgetStoreInventoryCacheForTest();
+    const emptyEnv = { INVENTORY_POOL: namespace, INVENTORY_STORE: BINDING, DB: memoryD1() };
+    expect(await lookupStoreAuthority(emptyEnv)).toEqual({ kind: "unmanaged" });
+    await warmStoreInventoryAuthority(emptyEnv);
+    expect(resolveStoreInventoryEngine(emptyEnv)).toBeUndefined();
+
+    forgetStoreInventoryCacheForTest();
+    const uninitializedEnv = {
+      INVENTORY_POOL: namespace,
+      INVENTORY_STORE: BINDING,
+      DB: failingD1("SQLITE_ERROR: no such table: options"),
+    };
+    expect(await lookupStoreAuthority(uninitializedEnv)).toEqual({ kind: "unmanaged" });
+    await warmStoreInventoryAuthority(uninitializedEnv);
+    expect(resolveStoreInventoryEngine(uninitializedEnv)).toBeUndefined();
   });
 });

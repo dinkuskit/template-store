@@ -4,8 +4,8 @@ import type { APIRoute } from "astro";
 import {
   INVENTORY_WORKBENCH_PATH,
   importStoreInventoryHandoff,
+  lookupStoreAuthority,
   readInventoryPoolStub,
-  readStoreAuthority,
   resolveWorkerEnv,
   warmStoreInventoryAuthority,
 } from "../../features/store-host/inventory.js";
@@ -103,7 +103,12 @@ export const ALL: APIRoute = async ({ request, locals, params, url }) => {
 
   if (subpath === "status" && (method === "GET" || method === "HEAD")) {
     const stub = readInventoryPoolStub(runtimeEnv);
-    const receipt = await warmStoreInventoryAuthority(runtimeEnv).catch(() => null);
+    const lookup = await lookupStoreAuthority(runtimeEnv);
+    if (lookup.kind === "error") {
+      return json({ ok: false, code: "UNAVAILABLE", message: "Store Worker inventory authority could not be verified." }, 503);
+    }
+    const receipt = lookup.kind === "active" ? lookup.receipt : null;
+    await warmStoreInventoryAuthority(runtimeEnv).catch(() => null);
     return json({
       ok: true,
       bound: Boolean(stub),
@@ -134,10 +139,14 @@ export const ALL: APIRoute = async ({ request, locals, params, url }) => {
     if (!stub) {
       return json({ code: "UNAVAILABLE", message: "Store Worker inventory Durable Object is not bound." }, 503);
     }
-    const authority = await readStoreAuthority(runtimeEnv);
-    if (!authority) {
+    const authorityLookup = await lookupStoreAuthority(runtimeEnv);
+    if (authorityLookup.kind === "error") {
+      return json({ code: "UNAVAILABLE", message: "Store Worker inventory authority could not be verified." }, 503);
+    }
+    if (authorityLookup.kind !== "active") {
       return json({ code: "UNAVAILABLE", message: "Store Worker inventory has not been activated via handoff import." }, 503);
     }
+    const authority = authorityLookup.receipt;
     const forwardUrl = new URL(`/${subpath}${url.search}`, "https://inventory.internal");
     const contentType = request.headers.get("content-type");
     const forwardRequest = new Request(forwardUrl, {

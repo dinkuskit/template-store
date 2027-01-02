@@ -202,8 +202,18 @@ export function resolveWorkerEnv(locals?: unknown): unknown {
   }
 }
 
+export type StoreAuthorityLookup =
+  | Readonly<{ kind: "active"; receipt: DelegationReceipt }>
+  | Readonly<{ kind: "unmanaged" }>
+  | Readonly<{ kind: "error"; code: "INVENTORY_AUTHORITY_READ_FAILED" | "INVENTORY_AUTHORITY_CORRUPT" }>;
+
+type DbOptionLookup =
+  | Readonly<{ kind: "value"; value: unknown }>
+  | Readonly<{ kind: "absent" }>
+  | Readonly<{ kind: "error" }>;
+
 const DEFAULT_CACHE_KEY = "__default__";
-const authorityCache = new Map<string, DelegationReceipt | null>();
+const authorityCache = new Map<string, StoreAuthorityLookup>();
 
 function cacheKeyOf(env: unknown): string {
   const binding = isRecord(env) ? parseStoreBinding(env.INVENTORY_STORE) : null;
@@ -214,26 +224,34 @@ export function forgetStoreInventoryCacheForTest(): void {
   authorityCache.clear();
 }
 
-async function readOptionFromDb(env: unknown, key: string): Promise<unknown> {
+function isMissingOptionsTable(error: unknown): boolean {
+  return /no such table:\s*["'`]?options["'`]?/i.test(errorMessage(error));
+}
+
+async function readOptionFromDb(env: unknown, key: string): Promise<DbOptionLookup> {
   if (isRecord(env)) {
-    if (!isD1Database(env.DB)) return null;
+    if (!isD1Database(env.DB)) return { kind: "absent" };
     try {
       const row = await env.DB.prepare("SELECT value FROM options WHERE name = ?1 LIMIT 1").bind(key).first();
-      return row ? row.value : null;
-    } catch {
-      return null;
+      return row && row.value !== undefined && row.value !== null
+        ? { kind: "value", value: row.value }
+        : { kind: "absent" };
+    } catch (error) {
+      return isMissingOptionsTable(error) ? { kind: "absent" } : { kind: "error" };
     }
   }
   try {
     const db = (await import("emdash/runtime")).getDb() as unknown;
     if (isKyselyDatabase(db)) {
       const row = await db.selectFrom("options").select("value").where("name", "=", key).executeTakeFirst();
-      return row ? row.value : null;
+      return row && row.value !== undefined && row.value !== null
+        ? { kind: "value", value: row.value }
+        : { kind: "absent" };
     }
-  } catch {
-    return null;
+    return { kind: "absent" };
+  } catch (error) {
+    return isMissingOptionsTable(error) ? { kind: "absent" } : { kind: "error" };
   }
-  return null;
 }
 
 async function writeOptionToDb(env: unknown, key: string, value: string): Promise<void> {
@@ -255,12 +273,35 @@ async function writeOptionToDb(env: unknown, key: string, value: string): Promis
   throw new Error("STORE_DATABASE_UNAVAILABLE");
 }
 
-/** Reads the persisted Store Worker delegation receipt from env or the store database. */
+/**
+ * Tri-state lookup of the persisted Store Worker delegation receipt:
+ * - `active`: valid receipt present in env or store database
+ * - `unmanaged`: query succeeded with no row (or fresh database without `options` table yet)
+ * - `error`: database read failed or stored authority value is corrupt (must fail closed, never unmanaged)
+ */
+export async function lookupStoreAuthority(env: unknown): Promise<StoreAuthorityLookup> {
+  if (
+    isRecord(env) &&
+    env.INVENTORY_AUTHORITY !== undefined &&
+    env.INVENTORY_AUTHORITY !== null &&
+    env.INVENTORY_AUTHORITY !== ""
+  ) {
+    const fromEnv = parseStoreAuthority(env.INVENTORY_AUTHORITY);
+    return fromEnv ? { kind: "active", receipt: fromEnv } : { kind: "error", code: "INVENTORY_AUTHORITY_CORRUPT" };
+  }
+  const option = await readOptionFromDb(env, INVENTORY_AUTHORITY_OPTION);
+  if (option.kind === "absent") return { kind: "unmanaged" };
+  if (option.kind === "error") return { kind: "error", code: "INVENTORY_AUTHORITY_READ_FAILED" };
+  const parsed = parseStoreAuthority(option.value);
+  return parsed ? { kind: "active", receipt: parsed } : { kind: "error", code: "INVENTORY_AUTHORITY_CORRUPT" };
+}
+
+/** Reads the persisted Store Worker delegation receipt from env or the store database, throwing on read/parse error. */
 export async function readStoreAuthority(env: unknown): Promise<DelegationReceipt | null> {
-  const fromEnv = isRecord(env) ? parseStoreAuthority(env.INVENTORY_AUTHORITY) : null;
-  if (fromEnv) return fromEnv;
-  const raw = await readOptionFromDb(env, INVENTORY_AUTHORITY_OPTION);
-  return parseStoreAuthority(raw);
+  const lookup = await lookupStoreAuthority(env);
+  if (lookup.kind === "active") return lookup.receipt;
+  if (lookup.kind === "unmanaged") return null;
+  throw new Error(lookup.code);
 }
 
 /** Persists a newly activated delegation receipt and updates the isolate cache. */
@@ -268,20 +309,15 @@ export async function saveStoreAuthority(env: unknown, receipt: DelegationReceip
   const validated = parseStoreAuthority(receipt);
   if (!validated) throw new Error("INVALID_DELEGATION_RECEIPT");
   await writeOptionToDb(env, INVENTORY_AUTHORITY_OPTION, JSON.stringify(validated));
-  authorityCache.set(cacheKeyOf(env), validated);
+  authorityCache.set(cacheKeyOf(env), { kind: "active", receipt: validated });
 }
 
 /** Warms the isolate authority cache from the store database for synchronous host resolution. */
 export async function warmStoreInventoryAuthority(env: unknown): Promise<DelegationReceipt | null> {
   const key = cacheKeyOf(env);
-  const fromEnv = isRecord(env) ? parseStoreAuthority(env.INVENTORY_AUTHORITY) : null;
-  if (fromEnv) {
-    authorityCache.set(key, fromEnv);
-    return fromEnv;
-  }
-  const saved = await readStoreAuthority(env);
-  authorityCache.set(key, saved);
-  return saved;
+  const lookup = await lookupStoreAuthority(env);
+  authorityCache.set(key, lookup);
+  return lookup.kind === "active" ? lookup.receipt : null;
 }
 
 /** Imports frozen Standalone Stock Tracker handoff parts into the bound `InventoryPool` DO and saves the receipt. */
@@ -309,6 +345,26 @@ export interface StoreWorkerInventoryEngineOptions {
   loadAuthority?: () => Promise<StoreAuthority | null>;
 }
 
+function createUnhealthyInventoryEngine(): InventoryHoldEngine {
+  return {
+    async capabilities(): Promise<InventoryCapabilitiesResult> {
+      return { ok: false, code: "INVENTORY_ENGINE_UNHEALTHY" };
+    },
+    async pin(): Promise<InventoryPinResult> {
+      return { ok: false, code: "INVENTORY_ENGINE_UNHEALTHY", retryable: true };
+    },
+    async release(): Promise<InventoryReleaseResult> {
+      return { ok: false, code: "INVENTORY_ENGINE_UNHEALTHY", retryable: true };
+    },
+    async consume(): Promise<InventoryConsumeResult> {
+      return { ok: false, code: "INVENTORY_ENGINE_UNHEALTHY", retryable: true };
+    },
+    async availability(): Promise<InventoryAvailabilityResult> {
+      return { ok: false, code: "INVENTORY_ENGINE_UNHEALTHY", retryable: true };
+    },
+  };
+}
+
 /**
  * Adapts the bound Store Worker `InventoryPool` SQLite Durable Object to `@dinkuskit/host`'s `InventoryHoldEngine`.
  * Returns null when the DO binding or `INVENTORY_STORE` config is missing so the host fails closed (`INVENTORY_ENGINE_UNBOUND`).
@@ -321,16 +377,34 @@ export function createStoreWorkerInventoryEngine(
   if (!stub) return null;
   const { pool, binding } = stub;
 
-  const resolveAuthority = async (): Promise<StoreAuthority | null> => {
-    if (options.authority !== undefined) return options.authority;
-    if (options.loadAuthority) return options.loadAuthority();
-    return readStoreAuthority(env);
+  const resolveAuthority = async (): Promise<
+    | Readonly<{ kind: "active"; authority: StoreAuthority }>
+    | Readonly<{ kind: "unmanaged" }>
+    | Readonly<{ kind: "error" }>
+  > => {
+    if (options.authority !== undefined) {
+      return options.authority ? { kind: "active", authority: options.authority } : { kind: "unmanaged" };
+    }
+    if (options.loadAuthority) {
+      try {
+        const loaded = await options.loadAuthority();
+        return loaded ? { kind: "active", authority: loaded } : { kind: "unmanaged" };
+      } catch {
+        return { kind: "error" };
+      }
+    }
+    const lookup = await lookupStoreAuthority(env);
+    if (lookup.kind === "active") return { kind: "active", authority: lookup.receipt };
+    if (lookup.kind === "unmanaged") return { kind: "unmanaged" };
+    return { kind: "error" };
   };
 
   return {
     async capabilities(): Promise<InventoryCapabilitiesResult> {
-      const authority = await resolveAuthority();
-      if (!authority) return { ok: true, active: false, generation: 0 };
+      const resolved = await resolveAuthority();
+      if (resolved.kind === "error") return { ok: false, code: "INVENTORY_ENGINE_UNHEALTHY" };
+      if (resolved.kind === "unmanaged") return { ok: true, active: false, generation: 0 };
+      const { authority } = resolved;
       try {
         const res = await pool.checkoutHoldCapabilities(authority, {
           protocolVersion: CHECKOUT_HOLD_PROTOCOL_VERSION,
@@ -352,8 +426,11 @@ export function createStoreWorkerInventoryEngine(
     },
 
     async pin(input: InventoryPinInput): Promise<InventoryPinResult> {
-      const authority = await resolveAuthority();
-      if (!authority) return { ok: false, code: "INVENTORY_ENGINE_UNHEALTHY" };
+      const resolved = await resolveAuthority();
+      if (resolved.kind !== "active") {
+        return { ok: false, code: "INVENTORY_ENGINE_UNHEALTHY", ...(resolved.kind === "error" ? { retryable: true } : {}) };
+      }
+      const { authority } = resolved;
       const parsed = parseDeterministicHoldRef(input.holdRef);
       if (!parsed || parsed.orderId !== input.orderId) {
         return { ok: false, code: "INVALID_HOLD_REF" };
@@ -410,8 +487,11 @@ export function createStoreWorkerInventoryEngine(
     },
 
     async release(input: InventoryReleaseInput): Promise<InventoryReleaseResult> {
-      const authority = await resolveAuthority();
-      if (!authority) return { ok: false, code: "INVENTORY_ENGINE_UNHEALTHY" };
+      const resolved = await resolveAuthority();
+      if (resolved.kind !== "active") {
+        return { ok: false, code: "INVENTORY_ENGINE_UNHEALTHY", ...(resolved.kind === "error" ? { retryable: true } : {}) };
+      }
+      const { authority } = resolved;
       try {
         const released = await pool.releaseCheckoutHold(
           authority,
@@ -434,8 +514,11 @@ export function createStoreWorkerInventoryEngine(
     },
 
     async consume(input: InventoryConsumeInput): Promise<InventoryConsumeResult> {
-      const authority = await resolveAuthority();
-      if (!authority) return { ok: false, code: "INVENTORY_ENGINE_UNHEALTHY" };
+      const resolved = await resolveAuthority();
+      if (resolved.kind !== "active") {
+        return { ok: false, code: "INVENTORY_ENGINE_UNHEALTHY", ...(resolved.kind === "error" ? { retryable: true } : {}) };
+      }
+      const { authority } = resolved;
       try {
         const consumed = await pool.consumeCheckoutHold(
           authority,
@@ -456,8 +539,11 @@ export function createStoreWorkerInventoryEngine(
     },
 
     async availability(input: InventoryAvailabilityInput): Promise<InventoryAvailabilityResult> {
-      const authority = await resolveAuthority();
-      if (!authority) return { ok: false, code: "INVENTORY_ENGINE_UNHEALTHY" };
+      const resolved = await resolveAuthority();
+      if (resolved.kind !== "active") {
+        return { ok: false, code: "INVENTORY_ENGINE_UNHEALTHY", ...(resolved.kind === "error" ? { retryable: true } : {}) };
+      }
+      const { authority } = resolved;
       const locationId = input.locationId ?? binding.locationId;
       const items: InventoryAvailabilityItem[] = [];
       try {
@@ -493,9 +579,17 @@ export function createStoreWorkerInventoryEngine(
 export function resolveStoreInventoryEngine(env: unknown): InventoryHoldEngine | null | undefined {
   if (!isRecord(env)) return undefined;
   const required = env.DINKUS_INVENTORY_ENGINE_REQUIRED === "1";
-  const explicitAuthority = parseStoreAuthority(env.INVENTORY_AUTHORITY);
+  const hasExplicitAuthority =
+    env.INVENTORY_AUTHORITY !== undefined && env.INVENTORY_AUTHORITY !== null && env.INVENTORY_AUTHORITY !== "";
+  const explicitAuthority = hasExplicitAuthority ? parseStoreAuthority(env.INVENTORY_AUTHORITY) : null;
+  if (hasExplicitAuthority && !explicitAuthority) {
+    return createUnhealthyInventoryEngine();
+  }
   const key = cacheKeyOf(env);
-  const cached = authorityCache.has(key) ? (authorityCache.get(key) ?? null) : null;
-  if (!required && !explicitAuthority && !cached) return undefined;
+  const cached = authorityCache.get(key);
+  if (cached?.kind === "error") {
+    return createUnhealthyInventoryEngine();
+  }
+  if (!required && !explicitAuthority && cached?.kind !== "active") return undefined;
   return createStoreWorkerInventoryEngine(env);
 }
