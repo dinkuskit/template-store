@@ -37,7 +37,10 @@ export interface StripeDouble {
 export interface AuthorizeNetDouble {
   tokens: Array<{ token: string; invoice: string }>;
   transactions: Array<Record<string, unknown>>;
+  publicClientKey: string | null;
+  nextChargeOutcome: "approved" | "declined" | "held" | "error";
   count(name: string): number;
+  add(changes?: Record<string, unknown>): Record<string, unknown>;
   pay(changes?: Record<string, unknown>): Record<string, unknown>;
   decline(): Record<string, unknown>;
   fetch(input: string, init: RequestInit): Promise<Response>;
@@ -57,6 +60,23 @@ async function openPages(directory: string, elsewhere: string[]) {
     let body = "";
     for await (const chunk of request) body += String(chunk);
     const url = `https://${request.headers.host}${request.url}`;
+    if (request.method === "GET" && url === "https://jstest.authorize.net/v3/AcceptUI.js") {
+      response.writeHead(200, { "content-type": "application/javascript; charset=utf-8" });
+      response.end(`(function(){
+  document.addEventListener("click", function(event) {
+    var btn = event.target && event.target.closest ? event.target.closest(".AcceptUI") : null;
+    if (!btn) return;
+    var handler = window[btn.getAttribute("data-responseHandler")];
+    if (typeof handler === "function") {
+      handler({
+        messages: { resultCode: "Ok", message: [{ code: "I_WC_01", text: "Successful." }] },
+        opaqueData: { dataDescriptor: "COMMON.ACCEPT.INAPP.PAYMENT", dataValue: "synthetic-accept-ui-nonce-001" }
+      });
+    }
+  });
+})();`);
+      return;
+    }
     if (request.method === "POST") posted.push({ url, body: new URLSearchParams(body) });
     const name = request.method === "GET" && url.startsWith("https://checkout.stripe.com/") ? "stripe"
       : request.method === "POST" && url === "https://test.authorize.net/payment/payment" ? "authorize-net" : null;

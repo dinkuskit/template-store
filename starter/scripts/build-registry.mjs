@@ -81,6 +81,12 @@ export function registryConfig(env, { starter = false } = {}) {
   if (adminEnabled !== "0" && adminEnabled !== "1") throw new Error("Invalid DINKUS_EMDASH_ADMIN_ENABLED");
   const accessOptions = registryAccessOptions(env);
   const emailFrom = storeEmailFrom(env, siteUrl.origin);
+  const inventoryId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+  const inventoryStore = resolveInventoryStoreVar(env, {
+    storeId: siteUrl.origin,
+    siteId: workerName,
+    pattern: inventoryId,
+  });
   return {
     $schema: "../../node_modules/wrangler/config-schema.json",
     name: workerName,
@@ -100,12 +106,15 @@ export function registryConfig(env, { starter = false } = {}) {
       DINKUS_EMAIL_FROM: emailFrom,
       DINKUS_REGISTRY_ACCESS_ENABLED: accessOptions ? "1" : "0",
       ...(accessOptions ? { DINKUS_REGISTRY_ACCESS_TEAM_DOMAIN: accessOptions.teamDomain } : {}),
+      INVENTORY_STORE: inventoryStore,
     },
     assets: { binding: "ASSETS", directory: "../../dist/client", run_worker_first: true },
     d1_databases: [{ binding: "DB", database_name: databaseName, database_id: databaseId }],
     r2_buckets: [{ binding: "MEDIA", bucket_name: bucketName }],
     kv_namespaces: [{ binding: "SESSION", id: sessionId }],
     worker_loaders: [{ binding: "LOADER" }],
+    durable_objects: { bindings: [{ name: "INVENTORY_POOL", class_name: "InventoryPool" }] },
+    migrations: [{ tag: "v1", new_sqlite_classes: ["InventoryPool"] }],
     triggers: { crons: ["* * * * *"] },
     ratelimits: [{ name: "RATE_LIMITER", namespace_id: rateNamespace, simple: { limit: 120, period: 60 } }],
     // The store's Cloudflare sender (store-email-sender-20261122), sending from DINKUS_EMAIL_FROM.
@@ -113,6 +122,96 @@ export function registryConfig(env, { starter = false } = {}) {
     // Wrangler then keeps the Worker's saved key on every deploy, or refuses to deploy without one.
     ...(starter ? { secrets: { required: ["EMDASH_ENCRYPTION_KEY"] } } : {}),
   };
+}
+
+/** Validates and preserves a saved `INVENTORY_STORE` object/JSON var, falling back to defaults when absent. */
+function resolveInventoryStoreVar(env, { storeId, siteId, pattern }) {
+  let saved = env.INVENTORY_STORE;
+  if (typeof saved === "string") {
+    const trimmed = saved.trim();
+    if (!trimmed) {
+      saved = undefined;
+    } else {
+      try { saved = JSON.parse(trimmed); }
+      catch { throw new Error("Invalid Store Worker inventory binding configuration"); }
+    }
+  }
+  if (saved !== undefined) {
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) {
+      throw new Error("Invalid Store Worker inventory binding configuration");
+    }
+    const readOrigin = (value, fallback) => {
+      if (value === undefined) return fallback;
+      if (typeof value !== "string" || value.trim() !== value) throw new Error("Invalid Store Worker inventory binding configuration");
+      let parsed;
+      try { parsed = new URL(value); }
+      catch { throw new Error("Invalid Store Worker inventory binding configuration"); }
+      if (parsed.protocol !== "https:" || parsed.origin !== value) {
+        throw new Error("Invalid Store Worker inventory binding configuration");
+      }
+      return value;
+    };
+    const readId = (value, fallback) => {
+      if (value === undefined) return fallback;
+      if (typeof value !== "string" || !pattern.test(value)) {
+        throw new Error("Invalid Store Worker inventory binding configuration");
+      }
+      return value;
+    };
+    const resolved = {
+      storeId: readOrigin(saved.storeId, storeId),
+      siteId: readId(saved.siteId, siteId),
+      poolId: readId(saved.poolId, env.DINKUS_INVENTORY_POOL_ID?.trim() || "primary"),
+      locationId: readId(saved.locationId, env.DINKUS_INVENTORY_LOCATION_ID?.trim() || "location_1"),
+      returnsId: readId(saved.returnsId, env.DINKUS_INVENTORY_RETURNS_ID?.trim() || "location_2"),
+    };
+    if (resolved.locationId === resolved.returnsId) {
+      throw new Error("Invalid Store Worker inventory binding configuration");
+    }
+    return resolved;
+  }
+  const poolId = env.DINKUS_INVENTORY_POOL_ID?.trim() || "primary";
+  const locationId = env.DINKUS_INVENTORY_LOCATION_ID?.trim() || "location_1";
+  const returnsId = env.DINKUS_INVENTORY_RETURNS_ID?.trim() || "location_2";
+  if (!pattern.test(poolId) || !pattern.test(locationId) || !pattern.test(returnsId) || locationId === returnsId) {
+    throw new Error("Invalid Store Worker inventory binding configuration");
+  }
+  return { storeId, siteId, poolId, locationId, returnsId };
+}
+
+/**
+ * Idempotently adds the Store Worker `INVENTORY_POOL` SQLite Durable Object binding and migration to a retained
+ * pre-inventory `wrangler.jsonc`, preserving existing bindings, routes, and prior migration tags.
+ */
+export function upgradeInventoryConfig(config) {
+  const existingBindings = Array.isArray(config.durable_objects?.bindings) ? config.durable_objects.bindings : [];
+  const hasPoolBinding = existingBindings.some((entry) => entry?.name === "INVENTORY_POOL");
+  const existingMigrations = Array.isArray(config.migrations) ? config.migrations : [];
+  const hasPoolMigration = existingMigrations.some(
+    (entry) =>
+      (Array.isArray(entry?.new_sqlite_classes) && entry.new_sqlite_classes.includes("InventoryPool")) ||
+      (Array.isArray(entry?.new_classes) && entry.new_classes.includes("InventoryPool")),
+  );
+
+  const patch = {};
+  if (!hasPoolBinding) {
+    patch.durable_objects = {
+      ...(config.durable_objects && typeof config.durable_objects === "object" ? config.durable_objects : {}),
+      bindings: [...existingBindings, { name: "INVENTORY_POOL", class_name: "InventoryPool" }],
+    };
+  }
+  if (!hasPoolMigration) {
+    const usedTags = new Set(existingMigrations.map((entry) => entry?.tag).filter((tag) => typeof tag === "string"));
+    let index = existingMigrations.length === 0 ? 1 : existingMigrations.length + 1;
+    let tag = `v${index}`;
+    while (usedTags.has(tag)) {
+      index += 1;
+      tag = `v${index}`;
+    }
+    patch.migrations = [...existingMigrations, { tag, new_sqlite_classes: ["InventoryPool"] }];
+  }
+  const changed = Object.keys(patch).length > 0;
+  return { config: changed ? { ...config, ...patch } : config, patch, changed };
 }
 
 /**
@@ -144,6 +243,8 @@ export function starterBuildConfig(store) {
     [store.d1_databases.filter((entry) => entry.binding === "DB" || entry.database_name === "DB").length === 1, "exactly one D1 database called DB"],
     [store.secrets?.required?.includes("EMDASH_ENCRYPTION_KEY"), "secrets.required EMDASH_ENCRYPTION_KEY"],
     [store.worker_loaders?.some(({ binding }) => binding === "LOADER"), "worker_loaders LOADER"],
+    [store.durable_objects?.bindings?.some((entry) => entry?.name === "INVENTORY_POOL" && entry?.class_name === "InventoryPool"), "durable_objects INVENTORY_POOL bound to InventoryPool"],
+    [store.migrations?.some((entry) => Array.isArray(entry?.new_sqlite_classes) && entry.new_sqlite_classes.includes("InventoryPool")), "SQLite Durable Object migration for InventoryPool"],
     [store.send_email?.some(({ name }) => name === "EMAIL"), "send_email EMAIL"],
     [store.triggers?.crons?.includes("* * * * *"), "the one-minute cron trigger"],
     [store.main && typeof store.main === "string", "main"],
@@ -166,7 +267,10 @@ export function starterBuildConfig(store) {
 const LOCAL_PLUGIN_BUILDS = ["COMMERCE", "PAYMENTS", "SHIP", "REVIEWS", "COUPONS", "TAX"].map((name) => `DINKUS_PAIRED_${name}_DIR`);
 
 export function registryBuildEnv(env, config, { starter = false } = {}) {
-  const childEnv = { ...env, ...config.vars,
+  const stringVars = Object.fromEntries(
+    Object.entries(config.vars ?? {}).map(([key, value]) => [key, typeof value === "string" ? value : JSON.stringify(value)]),
+  );
+  const childEnv = { ...env, ...stringVars,
     DINKUS_HOSTING_PROFILE: "cloudflare", ASTRO_ADAPTER: "cloudflare",
     DINKUS_WRANGLER_CONFIG: configRelativePath,
     // A starter runs the npm plugins its package.json pins. A Registry store installs its plugins from the Registry

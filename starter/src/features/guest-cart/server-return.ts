@@ -73,6 +73,8 @@ async function settle(ctx: ServerCartContext): Promise<CheckoutReturn | null> {
     case "pending":
       if (LEFT_BEHIND.has(settled.code)) return { kind: "account-changed", cart: cartKeyId(cartKey) };
       return settled.code === "NO_FORM" && settled.orderId ? formEnded(settled.orderId) : confirming(ctx.url);
+    case "conflict":
+      return settled.code === "ATTEMPT_MISMATCH" || settled.code === "ALREADY_PAID" ? null : confirming(ctx.url);
     // A key Commerce doesn't know reads as no cart below.
     case "refused":
     case "paid": return null;

@@ -101,9 +101,10 @@ test("the export stops on a missing file, one nobody listed, a link and names th
     assert.ok(gone);
     assert.throws(() => buildStarterArtifact(checkout(t, rest).root), new RegExp(`missing: ${name.replaceAll(".", "\\.")}`, "u"));
   }
-  for (const path of ["AGENTS.md", "notes.txt", ".env", ".npmrc", "src/key.pem", "bin/run", "tests/helper.mjs", "docs/deep/page.md"]) {
+  for (const path of ["AGENTS.md", "notes.txt", ".env", ".npmrc", "src/key.pem", "src/pages/Bad.tsx", "bin/run", "tests/helper.mjs", "docs/deep/page.md"]) {
     assert.throws(() => buildStarterArtifact(checkout(t, { ...STORE, [path]: "" }).root), /not on the list of files a merchant gets/u, path);
   }
+  assert.ok(isAllowed("src/admin/inventory/InventoryWorkbench.tsx"));
   const linked = checkout(t, STORE, { after: (root) => symlinkSync("../outside.txt", join(root, "starter/README.md")) });
   assert.throws(() => buildStarterArtifact(linked.root), /README\.md is a link/u);
   for (const pair of [["src/Shop.ts", "src/shop.ts"], ["src/Features/a.ts", "src/features/b.ts"]]) {
@@ -161,7 +162,6 @@ test("nothing that ties a store to this repository gets in", () => {
     ...["workspace:*", "github:dinkuskit/inventory#1", "file:../host.tgz", "link:../host", "git+https://example.test/a.git", "latest", "*", ">=1.0.0"].map((range) =>
       [withPackage({ dependencies: { ...PACKAGE.dependencies, extra: range } }), /is not a published version/u]),
     ...["@playwright/test", "better-sqlite3"].map((name) => [withPackage({ devDependencies: { [name]: "1.0.0" } }), /this repository's tests/u]),
-    [withPackage({ dependencies: { ...PACKAGE.dependencies, "@dinkuskit/inventory": "1.0.0" } }), /demonstrations/u],
     [withPackage({ dependencies: { emdash: "1.8.0" } }), /names no @dinkuskit\/host/u],
     [withPackage({ dinkuskit: { sourcePins: {} } }), /has "dinkuskit"/u],
     [withPackage({ patchedDependencies: { emdash: "patches/emdash.patch" } }), /has "patchedDependencies"/u],

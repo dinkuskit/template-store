@@ -111,6 +111,7 @@ for (const profile of ["stable", "beta"]) {
         { name: "checkout/guest/start", methods: ["POST"], public: true },
         { name: "checkout/guest/cart", methods: ["POST"], public: true },
         { name: "checkout/addons/start", methods: ["POST"], public: false },
+        { name: "checkout/cancel", methods: ["POST"], public: false },
         { name: "checkout/host", methods: ["POST"], public: false },
         { name: "checkout/session", methods: ["POST"], public: false },
         { name: "checkout/financial-event", methods: ["POST"], public: false },
@@ -119,6 +120,9 @@ for (const profile of ["stable", "beta"]) {
         { name: "courier/outbox", methods: ["POST"], public: false },
         { name: "checkout/cart-email", methods: ["POST"], public: false },
         { name: "orders/lookup", methods: ["POST"], public: true },
+        { name: "list", methods: ["POST"], public: false },
+        { name: "show", methods: ["POST"], public: false },
+        { name: "update-price", methods: ["POST"], public: false },
       ],
     );
     assert.ok(routes.every(r => r.path.startsWith(`/_emdash/api/plugins/${runtimeId}/`)));

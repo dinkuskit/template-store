@@ -60,10 +60,12 @@ function reasonAgainst(name, { from, build }) {
 const PLAYGROUND_NAME = /^playground(?:-[\w-]+)?(?:\.\w+)*$/u;
 /** Loads the pinned plugins' own test doubles by a path it works out; no store ships it. */
 const MAY_COMPUTE = /^packages\/host\/tests\//u;
+/** Authenticated admin surfaces under /_emdash/admin, kept strictly apart from shopper storefront routes. */
+const STORE_ADMIN = /^starter\/src\/admin\//u;
 /** What the store serves shoppers. */
-const STOREFRONT = /^starter\/src\//u;
+const STOREFRONT = /^starter\/src\/(?!admin\/)/u;
 /** What the storefront may not import, by name or by a path inside it. */
-const UI_PACKAGE = /^(?:react|react-dom|@cloudflare\/kumo)(?:\/|$)/u;
+const UI_PACKAGE = /^(?:react|react-dom|@cloudflare\/kumo|@dinkuskit\/inventory\/admin-ui)(?:\/|$)/u;
 /** Files only React's JSX is written in. */
 const UI_FILE = /\.[jt]sx$/u;
 /** Files that hold no code. Every other kind has to be one `importsOf` can read. */
@@ -299,13 +301,14 @@ export function checkImportBoundaries(root) {
   return { failures: [...new Set([...failures, ...apps.failures])], files: guarded.length, apps: apps.count };
 }
 
-/** Every JSX file and every React or Kumo import in the storefront, or in a file of this repository it reaches. */
+/** Every JSX file, React/Kumo/admin-ui import, or admin-surface import in the storefront, or in a file of this repository it reaches. */
 function checkStorefront(storefront, uiImports, edges, nameOf) {
   const failures = [], via = new Map(storefront.map((path) => [path, null]));
   for (const [path, first] of via) {
     const chain = [];
     for (let from = first; from; from = via.get(from)) chain.unshift(nameOf(from));
     const route = chain.length ? ` (reached from ${chain.join(" -> ")})` : "";
+    if (STORE_ADMIN.test(nameOf(path))) failures.push(`${nameOf(path)}: belongs to the admin workbench, which the storefront may not import${route}`);
     if (UI_FILE.test(path)) failures.push(`${nameOf(path)}: is a JSX file, which the storefront may not have; it is Astro, CSS and plain scripts${route}`);
     for (const { at, bare } of uiImports.get(path) ?? []) failures.push(`${at}imports ${bare}, which the storefront may not use; React and Kumo stay in EmDash's admin${route}`);
     for (const target of edges.get(path) ?? []) if (!via.has(target)) via.set(target, path);

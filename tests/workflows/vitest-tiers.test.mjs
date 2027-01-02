@@ -52,12 +52,13 @@ if [ "$*" = "$FAIL_AT" ]; then exit 9; fi
     "git diff --check",
   ];
   const runtime = ["pnpm exec vitest run --project runtime"];
+  const sourceDeps = "node scripts/prepare-source-deps.mjs";
   const reviews = "node scripts/prepare-paired-reviews.mjs";
   const build = "pnpm exec astro build --config apps/proof/astro.config.mjs";
   const browser = "pnpm exec playwright test";
   const crawl = "node bin/verify-site http://127.0.0.1:4640 --strict-crawl --demo-host";
   for (const [mode, commands] of Object.entries({
-    quick, runtime, browser: [reviews, browser],
+    quick, runtime, browser: [sourceDeps, reviews, browser],
     checks: [...quick, reviews, build, crawl],
     full: [...quick, ...runtime, reviews, build, browser, crawl],
   })) {

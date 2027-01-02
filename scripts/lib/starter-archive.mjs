@@ -28,6 +28,7 @@ const FOLDERS = [
   /^public\/(?:[\w-]+\/)*[\w.-]+\.(?:svg|png|jpe?g|webp|avif|ico|woff2?|txt)$/u,
   /^scripts\/(?:lib\/)?[\w-]+\.(?:mjs|ts|sh)$/u,
   /^src\/(?:[\w-]+\/|\[[\w-]+\]\/)*(?:[\w-]|\[(?:\.\.\.)?[\w-]+\])[\w.[\]-]*\.(?:astro|css|json|mjs|ts)$/u,
+  /^src\/admin\/(?:[\w-]+\/)*[\w.-]+\.tsx$/u,
   /^tests\/[\w-]+\.test\.mjs$/u,
 ];
 const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
@@ -250,7 +251,6 @@ export function notTheMerchants(files) {
     for (const [name, range] of Object.entries(pkg[field] ?? {})) {
       if (!PUBLISHED.test(range)) found.push(`package.json ${field}: ${name} ${range} is not a published version`);
       if (TEST_TOOLS.includes(name)) found.push(`package.json ${field}: ${name} is a tool of this repository's tests`);
-      if (name === "@dinkuskit/inventory") found.push(`package.json ${field}: ${name} is only for this repository's demonstrations`);
     }
   }
   if (pkg.dependencies?.["@dinkuskit/host"] === undefined) found.push("package.json names no @dinkuskit/host");
@@ -279,7 +279,7 @@ export function notTheMerchants(files) {
           : /packages\/host\b/u.test(line) ? "names packages/host" : null;
       if (why) found.push(`${path}:${index + 1} ${why}`);
     });
-    if (!/\.(?:astro|css|mjs|ts)$/u.test(path)) continue;
+    if (!/\.(?:astro|css|mjs|tsx?)$/u.test(path)) continue;
     for (const [, specifier] of contents.matchAll(SPECIFIER)) {
       if (!specifier.startsWith(".")) continue;
       const target = posix.normalize(posix.join(posix.dirname(path), specifier));

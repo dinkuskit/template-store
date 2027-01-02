@@ -22,8 +22,8 @@ export default defineConfig({
       "@dinkuskit/playground-commerce": fileURLToPath(
         new URL("./.artifacts/source-deps/playground-commerce/src/index.ts", import.meta.url),
       ),
-      "@dinkuskit/inventory": fileURLToPath(
-        new URL("./node_modules/@dinkuskit/inventory/src/index.ts", import.meta.url),
+      "@dinkuskit/proof-inventory": fileURLToPath(
+        new URL("./.artifacts/source-deps/proof-inventory/proof-entry.ts", import.meta.url),
       ),
     },
   },
@@ -46,7 +46,7 @@ export default defineConfig({
     ],
     server: {
       deps: {
-        inline: ["@astrojs/cloudflare", "@emdash-cms/cloudflare", "@dinkuskit/courier", "@dinkuskit/host"],
+        inline: ["@astrojs/cloudflare", "@emdash-cms/cloudflare", "@dinkuskit/courier", "@dinkuskit/host", "@dinkuskit/inventory"],
       },
     },
   },

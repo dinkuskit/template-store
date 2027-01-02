@@ -256,6 +256,7 @@ const UI = [
   ["React's JSX runtime", TAX, `import { jsx } from "react/jsx-runtime";`, `${TAX}:1: imports react/jsx-runtime, ${NOT_FOR_SHOPPERS}`],
   ["React's JSX dev runtime", TAX, `import { jsxDEV } from "react/jsx-dev-runtime";`, `${TAX}:1: imports react/jsx-dev-runtime, ${NOT_FOR_SHOPPERS}`],
   ["Kumo", TAX, `import { Button } from "@cloudflare/kumo";`, `${TAX}:1: imports @cloudflare/kumo, ${NOT_FOR_SHOPPERS}`],
+  ["Inventory admin UI", TAX, `import { InventoryAdminApp } from "@dinkuskit/inventory/admin-ui";`, `${TAX}:1: imports @dinkuskit/inventory/admin-ui, ${NOT_FOR_SHOPPERS}`],
   ["a type from React", TAX, `import type { FC } from "react";\nexport type C = FC;`, `${TAX}:1: imports react, ${NOT_FOR_SHOPPERS}`],
   ["React loaded as it runs", TAX, `export const load = () => import("react-dom");`, `${TAX}:1: imports react-dom, ${NOT_FOR_SHOPPERS}`],
   ["a page's frontmatter", CART, `---\nimport { Button } from "@cloudflare/kumo/components/button";\n---\n<Button />`, `${CART}:2: imports @cloudflare/kumo/components/button, ${NOT_FOR_SHOPPERS}`],
@@ -276,12 +277,23 @@ test("the storefront refuses React through a file of the store's in between, and
   ]);
 });
 
-test("React stays allowed where shoppers never get it: the store's build, and packages named like React", (t) => {
+test("React stays allowed where shoppers never get it: the store's build, authenticated admin workbench, and packages named like React", (t) => {
   assert.deepEqual(failuresOf(t, {
     "starter/scripts/admin-preview.mjs": `import { createElement } from "react";\nexport const preview = createElement;`,
+    "starter/src/admin/inventory/InventoryWorkbench.tsx": `import { Button } from "@cloudflare/kumo";\nimport { InventoryAdminApp } from "@dinkuskit/inventory/admin-ui";\nexport const View = () => <Button>{String(Boolean(InventoryAdminApp))}</Button>;`,
     "starter/lib/unused.tsx": "export const unused = () => <p />;",
     [TAX]: `import "react-helmet-async";\nexport const label = "react";`,
   }), []);
+});
+
+test("the storefront cannot import from starter/src/admin/ even indirectly", (t) => {
+  const failures = failuresOf(t, {
+    "starter/src/admin/inventory/InventoryWorkbench.tsx": `import { Button } from "@cloudflare/kumo";\nexport const View = () => <Button />;`,
+    [TAX]: `import "../../admin/inventory/InventoryWorkbench.tsx";`,
+  });
+  assert.ok(failures.some((line) => line.includes("belongs to the admin workbench, which the storefront may not import")), failures.join("\n"));
+  assert.ok(failures.some((line) => line.includes("is a JSX file, which the storefront may not have")), failures.join("\n"));
+  assert.ok(failures.some((line) => line.includes("imports @cloudflare/kumo")), failures.join("\n"));
 });
 
 test("the command names every import and exits 1", (t) => {

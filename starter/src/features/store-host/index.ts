@@ -1,10 +1,15 @@
 import { createStoreHost } from "@dinkuskit/host";
+import { resolveStoreInventoryEngine } from "./inventory.js";
 
 /**
  * The store's own code between Commerce, Payments, Ship and the courier (@dinkuskit/host), as the pages and routes use
  * it. The one-minute schedule is the Worker's (src/worker.ts), so this one has none.
  */
-export const storeHost = createStoreHost({ emdashScheduled: () => undefined });
+export const storeHost = createStoreHost({
+  emdashScheduled: () => undefined,
+  resolveInventoryEngine: resolveStoreInventoryEngine,
+  requireInventoryEngine: false,
+});
 
 /** How long a page may trust the last look at whether the store can take payments. */
 const OPEN_FOR_MS = 60_000;

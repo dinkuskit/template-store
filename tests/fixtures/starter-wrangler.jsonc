@@ -23,6 +23,11 @@
   },
   // Runs the store's plugins. Needs the Workers Paid plan.
   "worker_loaders": [{ "binding": "LOADER" }],
+  // Store Worker checkout-managed inventory ledger (SQLite Durable Object).
+  "durable_objects": {
+    "bindings": [{ "name": "INVENTORY_POOL", "class_name": "InventoryPool" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["InventoryPool"] }],
   "triggers": { "crons": ["* * * * *"] },
   // Sends only from a domain set up in Cloudflare Email Sending, never from workers.dev.
   "send_email": [{ "name": "EMAIL" }]

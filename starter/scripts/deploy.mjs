@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import ts from "typescript";
-import { registryBuildEnv, starterBuildConfig } from "./build-registry.mjs";
+import { registryBuildEnv, starterBuildConfig, upgradeInventoryConfig } from "./build-registry.mjs";
 import { registryConfigPath } from "./registry-access.mjs";
 import { decideKeyAction, DeployStop, holdSignals, KEY_NAME, localSecrets, readLocalKey, SETUP_TOKEN_NAME, withCleanup, withSecretsFile, workerKeyState } from "./lib/deploy-key.mjs";
 import { cloudflareAccount, commandRunner, needsWorkersPaid, pinnedWrangler, readStoreConfig, saveStoreBinding, saveStoreConfig, STORE_CONFIG } from "./lib/deploy-wrangler.mjs";
@@ -334,9 +334,10 @@ export async function runDeploy({
 
   const limiter = { name: "RATE_LIMITER", namespace_id: rateLimitNamespace(name), simple: { limit: 120, period: 60 } };
   const limited = config.ratelimits?.some((limit) => limit.name === limiter.name);
+  const inventoryUpgrade = upgradeInventoryConfig(config);
   // A mistake in wrangler.jsonc shows here, before anything exists, with stand-ins for what is not made yet.
   siteUrl = checkedBuildConfig({
-    ...config, name, account_id: accountId, vars: { ...config.vars, EMDASH_SITE_URL: siteUrl },
+    ...inventoryUpgrade.config, name, account_id: accountId, vars: { ...config.vars, EMDASH_SITE_URL: siteUrl },
     ...(limited ? {} : { ratelimits: [...(config.ratelimits ?? []), limiter] }),
     ...Object.fromEntries(missing.map((resource) => [resource.key, [
       ...(config[resource.key] ?? []).filter(({ binding }) => binding !== resource.binding), bindingEntry(resource, resource.unmade)]])),
@@ -365,6 +366,7 @@ export async function runDeploy({
     log(`Created the ${resource.what} ${resource.name}`);
   }
   if (!limited) saveStoreBinding(root, "ratelimits", limiter);
+  if (inventoryUpgrade.changed) saveStoreConfig(root, inventoryUpgrade.patch);
   if (config.vars?.EMDASH_SITE_URL !== siteUrl) saveStoreConfig(root, { vars: { EMDASH_SITE_URL: siteUrl } });
 
   // 4. Build, then check the live store again right before the upload: minutes have passed.

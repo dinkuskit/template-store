@@ -1,0 +1,68 @@
+---
+import {
+  INVENTORY_API_PREFIX,
+  readInventoryPoolStub,
+  resolveWorkerEnv,
+  warmStoreInventoryAuthority,
+} from "../../features/store-host/inventory.js";
+import {
+  createInventoryCsrfToken,
+  readInventoryCsrfCookie,
+  requireInventoryAdmin,
+  serializeInventoryCsrfCookie,
+} from "./auth.js";
+import { InventoryWorkbench } from "./InventoryWorkbench.tsx";
+
+export const prerender = false;
+
+const auth = requireInventoryAdmin(Astro.locals);
+if (!auth.ok) {
+  return new Response(auth.message, {
+    status: auth.status,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Robots-Tag": "noindex, nofollow",
+    },
+  });
+}
+
+const existingCsrf = readInventoryCsrfCookie(Astro.request);
+const csrfToken = existingCsrf ?? createInventoryCsrfToken();
+Astro.response.headers.set("Cache-Control", "no-store");
+Astro.response.headers.set("X-Robots-Tag", "noindex, nofollow");
+if (!existingCsrf) {
+  Astro.response.headers.append("Set-Cookie", serializeInventoryCsrfCookie(csrfToken, Astro.url.protocol === "https:"));
+}
+
+const runtimeEnv = resolveWorkerEnv(Astro.locals);
+const stub = readInventoryPoolStub(runtimeEnv);
+const receipt = await warmStoreInventoryAuthority(runtimeEnv).catch(() => null);
+const scope = stub
+  ? `${auth.user.id}:${stub.binding.siteId}:${stub.binding.poolId}`
+  : `${auth.user.id}:unbound`;
+const initialStatus = {
+  bound: Boolean(stub),
+  active: Boolean(stub && receipt),
+  receipt,
+};
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Store Inventory — EmDash Admin</title>
+  </head>
+  <body>
+    <InventoryWorkbench
+      client:only="react"
+      apiPrefix={INVENTORY_API_PREFIX}
+      csrfToken={csrfToken}
+      scope={scope}
+      initialStatus={initialStatus}
+    />
+  </body>
+</html>

@@ -15,18 +15,23 @@
     "sourcePins": {
       "commerce": {
         "repository": "https://github.com/dinkuskit/commerce.git",
-        "tag": "v0.10.0",
-        "commit": "2a5f39e61afb630245836fc9dcc45da8ed7b9136"
+        "tag": "v0.11.0",
+        "commit": "12e081ab4dc628dc437aba793d68d8dbb34ba1f8"
+      },
+      "inventory": {
+        "repository": "https://github.com/dinkuskit/inventory.git",
+        "tag": "v0.2.0",
+        "commit": "4428db1a990bb56210afe8da9386003311476711"
       },
       "payments": {
         "repository": "https://github.com/dinkuskit/payments.git",
-        "tag": "v0.7.0",
-        "commit": "2e42990169832bd5311029a70574b79463833a79"
+        "tag": "v0.8.0",
+        "commit": "0e358650f956b87d9392f30f8f13a53373388f84"
       },
       "ship": {
         "repository": "https://github.com/dinkuskit/ship.git",
-        "tag": "v0.5.0",
-        "commit": "232bbcdfda659abaf1f46d5b66308d68c6d07085"
+        "tag": "v0.6.0",
+        "commit": "e16cf57b4695a74b9f5e0c6fc2fb667539dc7e21"
       },
       "reviews": {
         "repository": "https://github.com/dinkuskit/reviews.git",
@@ -64,7 +69,7 @@
     "typecheck": "astro sync --root starter && astro check",
     "pretest": "pnpm prepare:sources",
     "test": "vitest run",
-    "pretest:e2e": "pnpm prepare:reviews",
+    "pretest:e2e": "node scripts/prepare-source-deps.mjs && pnpm prepare:reviews",
     "test:e2e": "playwright test",
     "audit:features": "node scripts/check-features.mjs",
     "verify:media-mapping": "node scripts/verify-media-mapping.mjs",
@@ -88,12 +93,13 @@
     "@astrojs/cloudflare": "14.1.7",
     "@astrojs/node": "11.2.2",
     "@astrojs/react": "6.0.1",
-    "@dinkuskit/commerce": "0.10.0",
+    "@cloudflare/kumo": "2.19.0",
+    "@dinkuskit/commerce": "0.11.0",
     "@dinkuskit/courier": "0.2.3",
-    "@dinkuskit/email": "0.2.3",
-    "@dinkuskit/host": "0.1.0",
-    "@dinkuskit/inventory": "github:dinkuskit/inventory#11c317bfd348e91d68cde932c0ab695df838d65c",
-    "@dinkuskit/payments": "0.7.0",
+    "@dinkuskit/email": "0.3.0",
+    "@dinkuskit/host": "0.2.0",
+    "@dinkuskit/inventory": "0.2.0",
+    "@dinkuskit/payments": "0.8.0",
     "@emdash-cms/cloudflare": "1.8.0",
     "astro": "7.5.3",
     "cross-spawn": "7.1.0",
@@ -111,6 +117,7 @@
     "@emdash-cms/sandbox-workerd": "0.9.11",
     "@playwright/test": "1.61.1",
     "@types/node": "26.1.1",
+    "@types/react": "19.2.18",
     "better-sqlite3": "12.11.1",
     "csv-parse": "6.1.0",
     "entities": "6.0.1",

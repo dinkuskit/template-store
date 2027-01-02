@@ -24,7 +24,7 @@ import type {
   StockTransferRecord,
   StoredCommandResult,
   StoredOpeningBalanceConfirmation,
-} from "@dinkuskit/inventory";
+} from "@dinkuskit/proof-inventory";
 
 type ListManagedSkusQuery = Parameters<InventoryStore["listManagedSkus"]>[0];
 
@@ -158,10 +158,36 @@ function receiptLocationIds(
 }
 
 class MemoryInventoryTransaction implements InventoryTransaction {
+  readonly admin: InventoryTransaction["admin"] = new Proxy({} as InventoryTransaction["admin"], {
+    get: () => () => {
+      throw new Error("Admin storage is unsupported in the proof memory store.");
+    },
+  });
+
   constructor(
     private readonly state: StoreState,
     private readonly poolId: string,
   ) {}
+
+  insertManagedSku(): void {
+    throw new Error("insertManagedSku is unsupported in the proof memory store.");
+  }
+
+  getCheckoutHoldOwner(): null {
+    return null;
+  }
+
+  getCheckoutHoldSlot(): null {
+    return null;
+  }
+
+  getCheckoutHoldOwnerByLinkedOperationId(): null {
+    return null;
+  }
+
+  commitCheckoutHoldMutation(): void {
+    throw new Error("commitCheckoutHoldMutation is unsupported in the proof memory store.");
+  }
 
   private assertPool(candidate: string): void {
     if (candidate !== this.poolId) {

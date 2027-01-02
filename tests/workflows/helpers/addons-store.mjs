@@ -326,6 +326,11 @@ export async function openStore({ mounts = [], installs = [] }) {
       const started = tax.kind === "unavailable" || !coupons.ok ? null : await startServerCheckout(ctx, contact, {
         reviewToken: reviewToken ?? page.reviewToken ?? "", held: coupons.held,
         addons: [...(coupons.answer ? [coupons.answer] : []), ...(tax.kind === "answer" ? [tax.answer] : [])],
+        binding: {
+          expectedAttemptId: page.paymentHeld && page.result.ok ? page.result.checkout.attemptId : null,
+          expectedCartVersion: page.result.ok ? page.result.cart.version : null,
+          idempotencyKey: `pay-${page.cartId ?? "cart"}-${page.result.ok ? (page.result.cart.version ?? "v0") : "v0"}`,
+        },
       });
       const read = started?.ok ? await readServerCart(ctx) : null;
       return { page, tax, coupons, started, pricing: read?.checkout.pricing };
