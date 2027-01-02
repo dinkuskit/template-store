@@ -27,9 +27,9 @@ const qtyInputId = `guest-cart-add-qty-${product.id}`;
       <div class="guest-cart-add__qty">
         <label for={qtyInputId}>Quantity</label>
         <div class="guest-cart-add__stepper">
-          <button type="button" class="guest-cart-add__step" data-add-to-cart-qty-step="-1" data-add-to-cart-qty-decrease aria-label="Decrease quantity">{"−"}</button>
+          <button type="button" hidden class="guest-cart-add__step" data-add-to-cart-qty-step="-1" data-add-to-cart-qty-decrease aria-label="Decrease quantity">{"−"}</button>
           <input id={qtyInputId} name="quantity" type="number" inputmode="numeric" required min="1" max={String(GUEST_CART_MAX_QUANTITY)} value="1" data-add-to-cart-qty />
-          <button type="button" class="guest-cart-add__step" data-add-to-cart-qty-step="1" data-add-to-cart-qty-increase aria-label="Increase quantity">+</button>
+          <button type="button" hidden class="guest-cart-add__step" data-add-to-cart-qty-step="1" data-add-to-cart-qty-increase aria-label="Increase quantity">+</button>
         </div>
       </div>
       <button
@@ -50,22 +50,21 @@ const qtyInputId = `guest-cart-add-qty-${product.id}`;
   .guest-cart-add__single{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.65rem}
   .guest-cart-add__qty{display:grid;gap:.3rem}
   .guest-cart-add__qty label{font-size:.9rem;font-weight:700}
-  .guest-cart-add__stepper{display:inline-flex;align-items:center;border:1.5px solid var(--store-ink-border);border-radius:.4rem;background:var(--store-surface);overflow:hidden}
-  .guest-cart-add__stepper input{width:3.25rem;padding:.45rem .35rem;border:0;border-inline:1.5px solid var(--store-ink-border);background:transparent;color:inherit;font:inherit;font-weight:700;text-align:center;-moz-appearance:textfield}
+  .guest-cart-add__stepper{display:flex;width:9rem;border:1.5px solid var(--store-ink-border);border-radius:.4rem;background:var(--store-surface);overflow:hidden}
+  .guest-cart-add__stepper input{flex:1;min-width:0;min-height:44px;border:0;border-inline:1.5px solid var(--store-ink-border);background:transparent;color:inherit;font:inherit;font-weight:700;text-align:center}
   .guest-cart-add__stepper :focus-visible{outline-offset:-3px}
-  .guest-cart-add__stepper input::-webkit-inner-spin-button,.guest-cart-add__stepper input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+  button[hidden]+input{border-inline:0}
+  button:not([hidden])+input{appearance:textfield}
+  button:not([hidden])+input::-webkit-inner-spin-button{display:none}
   .guest-cart-add button{padding:.7rem 1rem;border:0;border-radius:.4rem;background:var(--dinkus-action-background);color:var(--dinkus-action-color);font:inherit;font-weight:800;cursor:pointer}
-  .guest-cart-add button.guest-cart-add__step{padding:.45rem .65rem;border-radius:0;background:transparent;color:inherit;font-weight:800;line-height:1}
+  .guest-cart-add button.guest-cart-add__step{flex:0 0 44px;padding:0;border-radius:0;background:transparent;color:inherit}
   .guest-cart-add button:disabled,.guest-cart-add input:disabled{opacity:.5;cursor:not-allowed}
   .guest-cart-add [data-add-to-cart-status],.guest-cart-add [data-add-to-cart-alert]{margin:.85rem 0 0;color:var(--store-muted)}
   .guest-cart-add [data-add-to-cart-status]:empty,.guest-cart-add [data-add-to-cart-alert]:empty{margin:0;padding:0;background:transparent}
   .guest-cart-add [data-add-to-cart-alert]:not(:empty){color:var(--store-alert-ink);background:var(--store-alert);padding:.6rem .85rem;border-radius:.4rem}
-  @media(max-width:48rem){
-    .guest-cart-add__stepper input{min-height:44px}
-    .guest-cart-add button.guest-cart-add__step{min-width:44px;min-height:44px}
-  }
 </style>
 <script>
   import { hydrateServerCartForms } from "./cart-script.ts";
   hydrateServerCartForms();
+  for (const step of document.querySelectorAll<HTMLButtonElement>("[data-add-to-cart-qty-step]")) step.hidden = false;
 </script>
